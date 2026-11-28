@@ -335,5 +335,15 @@ END $$;
 -- -----------------------------------------------------------------------------
 -- 5. audit_logs: session inserts may only log for the signed-in user
 -- -----------------------------------------------------------------------------
-ALTER POLICY audit_logs_insert_service ON public.audit_logs
-  WITH CHECK (user_id IS NULL OR user_id = auth.uid());
+DO $$
+BEGIN
+  -- Production only has a service-role policy on audit_logs, so there is
+  -- nothing to tighten there. Databases built from these migrations have it.
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'audit_logs' AND policyname = 'audit_logs_insert_service'
+  ) THEN
+    ALTER POLICY audit_logs_insert_service ON public.audit_logs
+      WITH CHECK (user_id IS NULL OR user_id = auth.uid());
+  END IF;
+END $$;
