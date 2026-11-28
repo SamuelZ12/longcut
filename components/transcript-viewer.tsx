@@ -340,20 +340,6 @@ export function TranscriptViewer({
     }
   }, [handleUserScroll]);
 
-  const getSegmentTopic = (segment: TranscriptSegment): { topic: Topic; index: number } | null => {
-    for (let i = 0; i < topics.length; i++) {
-      const topic = topics[i];
-      const hasSegment = topic.segments.some(
-        (topicSeg) => segment.start >= topicSeg.start && segment.start < topicSeg.end
-      );
-      if (hasSegment) {
-        return { topic, index: i };
-      }
-    }
-    return null;
-  };
-
-
   const getHighlightedText = (segment: TranscriptSegment, segmentIndex: number): { highlightedParts: Array<{ text: string; highlighted: boolean; isCitation?: boolean; isSearchMatch?: boolean; isCurrentSearchMatch?: boolean }> } | null => {
     // Priority: Search > Citation/Topic
 
@@ -578,6 +564,7 @@ export function TranscriptViewer({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                     if (e.key === 'Enter') navigateSearch('next');
                     if (e.key === 'Escape') {
                       setIsSearchOpen(false);
@@ -826,7 +813,6 @@ export function TranscriptViewer({
                 return transcript.map((segment, index) => {
                   const highlightedText = getHighlightedText(segment, index);
                   const isCurrent = index === currentSegmentIndex;
-                  getSegmentTopic(segment);
 
                   const hasHighlight = highlightedText !== null;
                   const translation = translationsCache.get(index);
