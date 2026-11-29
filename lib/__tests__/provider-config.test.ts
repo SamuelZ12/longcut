@@ -35,8 +35,10 @@ function withEnv<T>(values: Record<string, string | undefined>, run: () => T) {
   }
 }
 
-test('provider-key normalization accepts MiniMax', () => {
+test('provider-key normalization accepts MiniMax and OpenAI', () => {
   assert.equal(normalizeProviderKey('MiniMax'), 'minimax');
+  assert.equal(normalizeProviderKey(' OpenAI '), 'openai');
+  assert.equal(normalizeProviderKey('azure'), undefined);
 });
 
 test('provider behavior forceFullTranscriptTopicGeneration is enabled only for Grok', () => {
@@ -60,10 +62,11 @@ test('provider behavior forceSmartModeOnClient is enabled for Grok and MiniMax o
   assert.equal(getProviderBehavior('gemini').forceSmartModeOnClient, false);
 });
 
-test('deterministic fallback order prefers Grok before Gemini before MiniMax', () => {
-  assert.deepEqual(getProviderFallbackOrder('minimax'), ['grok', 'gemini']);
-  assert.deepEqual(getProviderFallbackOrder('gemini'), ['grok', 'minimax']);
-  assert.deepEqual(getProviderFallbackOrder('grok'), ['gemini', 'minimax']);
+test('deterministic fallback order is Grok, Gemini, MiniMax, then OpenAI', () => {
+  assert.deepEqual(getProviderFallbackOrder('minimax'), ['grok', 'gemini', 'openai']);
+  assert.deepEqual(getProviderFallbackOrder('gemini'), ['grok', 'minimax', 'openai']);
+  assert.deepEqual(getProviderFallbackOrder('grok'), ['gemini', 'minimax', 'openai']);
+  assert.deepEqual(getProviderFallbackOrder('minimax', ['minimax', 'grok']), ['grok']);
 });
 
 test('provider default model returns MiniMax-M3 for MiniMax', () => {

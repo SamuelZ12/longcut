@@ -1,0 +1,138 @@
+import { z } from 'zod';
+import { initialAIAttempt } from '../initial-ai-context';
+import type { ProviderAdapter, ProviderGenerateParams, ProviderGenerateResult } from './types';
+
+const DEFAULT_MODEL = 'gpt-5-mini';
+const PROVIDER_NAME = 'openai';
+const SAMPLING_PARAMS = ['temperature', 'top_p'];
+
+type Payload = Record<string, unknown>;
+
+// OpenAI's json_schema response format needs an object at the root, so array
+// schemas travel inside { items } and are unwrapped from the reply.
+function buildPayload(params: ProviderGenerateParams): { payload: Payload; wrapped: boolean } {
+  const payload: Payload = {
+    model: params.model ?? DEFAULT_MODEL,
+    messages: [{ role: 'user', content: params.prompt }],
+  };
+
+  if (typeof params.temperature === 'number') payload.temperature = params.temperature;
+  if (typeof params.topP === 'number') payload.top_p = params.topP;
+  if (typeof params.maxOutputTokens === 'number') {
+    payload.max_completion_tokens = params.maxOutputTokens;
+  }
+
+  if (!params.zodSchema) return { payload, wrapped: false };
+
+  const schema = z.toJSONSchema(params.zodSchema) as Record<string, unknown>;
+  delete schema.$schema;
+  const wrapped = schema.type !== 'object';
+  payload.response_format = {
+    type: 'json_schema',
+    json_schema: {
+      name: params.schemaName?.trim() || 'ResponseSchema',
+      schema: wrapped
+        ? { type: 'object', properties: { items: schema }, required: ['items'] }
+        : schema,
+    },
+  };
+  return { payload, wrapped };
+}
+
+function unwrap(content: string): string {
+  try {
+    const parsed = JSON.parse(content);
+    if (parsed && typeof parsed === 'object' && 'items' in parsed) {
+      return JSON.stringify(parsed.items);
+    }
+  } catch {
+    // Leave unparseable content for the caller's own validation.
+  }
+  return content;
+}
+
+export function createOpenAIAdapter(): ProviderAdapter {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      'OPENAI_API_KEY is required to use the OpenAI provider. Set the environment variable and try again.'
+    );
+  }
+
+  const baseUrl =
+    process.env.OPENAI_BASE_URL?.replace(/\/$/, '') ?? 'https://api.openai.com/v1';
+
+  async function send(payload: Payload, signal: AbortSignal | undefined): Promise<any> {
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    const text = await response.text();
+    let body: any;
+    try {
+      body = text ? JSON.parse(text) : undefined;
+    } catch {
+      // Keep the HTTP status for non-JSON errors.
+    }
+    if (!response.ok) {
+      const message = body?.error?.message || response.statusText || 'Unknown error';
+      throw Object.assign(new Error(`OpenAI API error (${response.status}): ${message}`), {
+        status: response.status,
+        param: body?.error?.param,
+      });
+    }
+    if (!body) throw new Error('OpenAI API returned a non-JSON response.');
+    return body;
+  }
+
+  return {
+    name: PROVIDER_NAME,
+    defaultModel: DEFAULT_MODEL,
+    async generate(params: ProviderGenerateParams): Promise<ProviderGenerateResult> {
+      const startedAt = Date.now();
+      const signal =
+        params.timeoutMs && params.timeoutMs > 0 ? AbortSignal.timeout(params.timeoutMs) : undefined;
+      const { payload, wrapped } = buildPayload(params);
+
+      try {
+        const body = await initialAIAttempt(async () => {
+          try {
+            return await send(payload, signal);
+          } catch (error: any) {
+            // Reasoning models reject sampling parameters; resend without them.
+            if (error?.status !== 400 || !SAMPLING_PARAMS.includes(error.param)) throw error;
+            const rest = { ...payload };
+            delete rest.temperature;
+            delete rest.top_p;
+            return send(rest, signal);
+          }
+        });
+
+        const content = body.choices?.[0]?.message?.content;
+        if (typeof content !== 'string' || !content) {
+          throw new Error('OpenAI API returned an empty response.');
+        }
+
+        return {
+          content: wrapped ? unwrap(content) : content,
+          rawResponse: body,
+          provider: PROVIDER_NAME,
+          model: body.model ?? (payload.model as string),
+          usage: {
+            promptTokens: body.usage?.prompt_tokens,
+            completionTokens: body.usage?.completion_tokens,
+            totalTokens: body.usage?.total_tokens,
+            latencyMs: Date.now() - startedAt,
+          },
+        };
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'TimeoutError') {
+          throw new Error('OpenAI request timed out.');
+        }
+        throw error;
+      }
+    },
+  };
+}

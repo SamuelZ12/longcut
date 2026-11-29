@@ -88,15 +88,23 @@ function validateRequiredEnvVars(): ValidationResult {
   const hasGrokKey = !!process.env.XAI_API_KEY?.trim();
   const hasGeminiKey = !!process.env.GEMINI_API_KEY?.trim();
 
-  if (!hasMiniMaxKey && !hasGrokKey && !hasGeminiKey) {
+  const hasOpenAIKey = !!process.env.OPENAI_API_KEY?.trim();
+
+  if (!hasMiniMaxKey && !hasGrokKey && !hasGeminiKey && !hasOpenAIKey) {
     errors.push(
-      'Missing AI provider key: set MINIMAX_API_KEY for MiniMax, XAI_API_KEY for Grok, or GEMINI_API_KEY for Gemini.'
+      'Missing AI provider key: set MINIMAX_API_KEY for MiniMax, XAI_API_KEY for Grok, GEMINI_API_KEY for Gemini, or OPENAI_API_KEY for OpenAI.'
     );
   }
 
   if (preferredProvider === 'minimax' && !hasMiniMaxKey) {
     errors.push(
       'AI_PROVIDER is set to "minimax" but MINIMAX_API_KEY is missing.'
+    );
+  }
+
+  if (preferredProvider === 'openai' && !hasOpenAIKey) {
+    errors.push(
+      'AI_PROVIDER is set to "openai" but OPENAI_API_KEY is missing.'
     );
   }
 
