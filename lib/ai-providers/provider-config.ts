@@ -1,11 +1,12 @@
 import type { ProviderBehavior, ProviderKey } from './types';
 
-const PROVIDER_ORDER: ProviderKey[] = ['grok', 'gemini', 'minimax'];
+const PROVIDER_ORDER: ProviderKey[] = ['grok', 'gemini', 'minimax', 'openai'];
 
 const PROVIDER_DEFAULT_MODELS: Record<ProviderKey, string> = {
   grok: 'grok-4-1-fast-non-reasoning',
   gemini: 'gemini-2.5-flash-lite',
   minimax: 'MiniMax-M3',
+  openai: 'gpt-5-mini',
 };
 
 const PROVIDER_BEHAVIORS: Record<ProviderKey, ProviderBehavior> = {
@@ -21,22 +22,23 @@ const PROVIDER_BEHAVIORS: Record<ProviderKey, ProviderBehavior> = {
     forceFullTranscriptTopicGeneration: false,
     forceSmartModeOnClient: true,
   },
+  openai: {
+    forceFullTranscriptTopicGeneration: false,
+    forceSmartModeOnClient: true,
+  },
 };
 
 const PROVIDER_ENV_KEYS: Record<ProviderKey, string> = {
   grok: 'XAI_API_KEY',
   gemini: 'GEMINI_API_KEY',
   minimax: 'MINIMAX_API_KEY',
+  openai: 'OPENAI_API_KEY',
 };
 
 export function normalizeProviderKey(value?: string | null): ProviderKey | undefined {
   const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
 
-  if (normalized === 'grok' || normalized === 'gemini' || normalized === 'minimax') {
-    return normalized;
-  }
-
-  return undefined;
+  return PROVIDER_ORDER.find((key) => key === normalized);
 }
 
 export function getConfiguredProviderKey(preferred?: string): ProviderKey | undefined {

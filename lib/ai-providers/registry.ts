@@ -1,6 +1,7 @@
 import { createGeminiAdapter } from './gemini-adapter';
 import { createGrokAdapter } from './grok-adapter';
 import { createMiniMaxAdapter } from './minimax-adapter';
+import { createOpenAIAdapter } from './openai-adapter';
 import {
   getConfiguredProviderKey,
   getProviderFallbackOrder,
@@ -19,12 +20,14 @@ const providerFactories: Record<ProviderKey, ProviderFactory> = {
   grok: createGrokAdapter,
   gemini: createGeminiAdapter,
   minimax: createMiniMaxAdapter,
+  openai: createOpenAIAdapter,
 };
 
 const providerEnvGuards: Record<ProviderKey, () => string | undefined> = {
   grok: () => process.env.XAI_API_KEY,
   gemini: () => process.env.GEMINI_API_KEY,
   minimax: () => process.env.MINIMAX_API_KEY,
+  openai: () => process.env.OPENAI_API_KEY,
 };
 
 const providerCache: Partial<Record<ProviderKey, ProviderAdapter>> = {};

@@ -89,7 +89,7 @@ The app uses Next.js 15 App Router with two main pages:
 
 #### AI Provider Routing (`lib/ai-client.ts`, `lib/ai-providers/`)
 - **Provider Adapters**: Text generation routes through provider adapters configured via `AI_PROVIDER` / `NEXT_PUBLIC_AI_PROVIDER`
-- **Current Providers**: MiniMax, Grok, and Gemini are available through the provider registry
+- **Current Providers**: MiniMax, Grok, Gemini, and OpenAI are available through the provider registry
 - **Provider Config**: `lib/ai-providers/provider-config.ts` normalizes provider keys, resolves the preferred provider, and falls back based on available credentials
 - **Structured Output**: Shared provider interfaces preserve type-safe prompt and response handling across adapters
 - **Retry Logic**: Provider-specific clients handle overload and rate-limit retries according to adapter behavior
@@ -324,7 +324,7 @@ Required in `.env.local`:
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY`: Supabase anonymous key
 
 Also commonly needed:
-- `AI_PROVIDER`: Server-side text provider selection (`minimax`, `grok`, or `gemini`)
+- `AI_PROVIDER`: Server-side text provider selection (`minimax`, `grok`, `gemini`, or `openai`)
 - `NEXT_PUBLIC_AI_PROVIDER`: Set this to match `AI_PROVIDER` for consistent client/server provider behavior in Phase 1
 - `AI_DEFAULT_MODEL`: Optional text model override (current default: `MiniMax-M3`)
 - `NEXT_PUBLIC_AI_MODEL`: Optional client-side model hint; it does not select the server provider by itself
