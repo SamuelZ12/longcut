@@ -1,10 +1,18 @@
 import { z } from 'zod';
 import { initialAIAttempt } from '../initial-ai-context';
+import { getConfiguredProviderKey, getProviderDefaultModel } from './provider-config';
 import type { ProviderAdapter, ProviderGenerateParams, ProviderGenerateResult } from './types';
 
-const DEFAULT_MODEL = 'gpt-5-mini';
 const PROVIDER_NAME = 'openai';
+const DEFAULT_MODEL = getProviderDefaultModel(PROVIDER_NAME);
 const SAMPLING_PARAMS = ['temperature', 'top_p'];
+const UNSUPPORTED_CODES = ['unsupported_value', 'unsupported_parameter'];
+
+// AI_DEFAULT_MODEL names an OpenAI model only when OpenAI is the chosen provider.
+function resolveDefaultModel(): string {
+  const configured = process.env.AI_DEFAULT_MODEL?.trim();
+  return configured && getConfiguredProviderKey() === PROVIDER_NAME ? configured : DEFAULT_MODEL;
+}
 
 type Payload = Record<string, unknown>;
 
@@ -12,7 +20,7 @@ type Payload = Record<string, unknown>;
 // schemas travel inside { items } and are unwrapped from the reply.
 function buildPayload(params: ProviderGenerateParams): { payload: Payload; wrapped: boolean } {
   const payload: Payload = {
-    model: params.model ?? DEFAULT_MODEL,
+    model: params.model ?? resolveDefaultModel(),
     messages: [{ role: 'user', content: params.prompt }],
   };
 
@@ -62,29 +70,48 @@ export function createOpenAIAdapter(): ProviderAdapter {
   const baseUrl =
     process.env.OPENAI_BASE_URL?.replace(/\/$/, '') ?? 'https://api.openai.com/v1';
 
-  async function send(payload: Payload, signal: AbortSignal | undefined): Promise<any> {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal,
-    });
-    const text = await response.text();
-    let body: any;
-    try {
-      body = text ? JSON.parse(text) : undefined;
-    } catch {
-      // Keep the HTTP status for non-JSON errors.
-    }
-    if (!response.ok) {
-      const message = body?.error?.message || response.statusText || 'Unknown error';
+  // One upstream dispatch per attempt; the reply is parsed after the attempt settles.
+  function send(payload: Payload, signal: AbortSignal | undefined): Promise<string> {
+    return initialAIAttempt(async () => {
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      });
+      const text = await response.text();
+      if (response.ok) return text;
+
+      let error: any;
+      try {
+        error = JSON.parse(text)?.error;
+      } catch {
+        // Keep the HTTP status for non-JSON errors.
+      }
+      const message = error?.message || response.statusText || 'Unknown error';
       throw Object.assign(new Error(`OpenAI API error (${response.status}): ${message}`), {
         status: response.status,
-        param: body?.error?.param,
+        param: error?.param,
+        code: error?.code,
       });
+    });
+  }
+
+  async function sendDroppingUnsupportedSampling(payload: Payload, signal: AbortSignal | undefined) {
+    try {
+      return await send(payload, signal);
+    } catch (error: any) {
+      // Reasoning models reject sampling parameters; resend without them.
+      const unsupported =
+        error?.status === 400 &&
+        SAMPLING_PARAMS.includes(error.param) &&
+        UNSUPPORTED_CODES.includes(error.code);
+      if (!unsupported) throw error;
+      const rest = { ...payload };
+      delete rest.temperature;
+      delete rest.top_p;
+      return send(rest, signal);
     }
-    if (!body) throw new Error('OpenAI API returned a non-JSON response.');
-    return body;
   }
 
   return {
@@ -97,20 +124,15 @@ export function createOpenAIAdapter(): ProviderAdapter {
       const { payload, wrapped } = buildPayload(params);
 
       try {
-        const body = await initialAIAttempt(async () => {
-          try {
-            return await send(payload, signal);
-          } catch (error: any) {
-            // Reasoning models reject sampling parameters; resend without them.
-            if (error?.status !== 400 || !SAMPLING_PARAMS.includes(error.param)) throw error;
-            const rest = { ...payload };
-            delete rest.temperature;
-            delete rest.top_p;
-            return send(rest, signal);
-          }
-        });
+        const text = await sendDroppingUnsupportedSampling(payload, signal);
+        let body: any;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          throw new Error('OpenAI API returned a non-JSON response.');
+        }
 
-        const content = body.choices?.[0]?.message?.content;
+        const content = body?.choices?.[0]?.message?.content;
         if (typeof content !== 'string' || !content) {
           throw new Error('OpenAI API returned an empty response.');
         }

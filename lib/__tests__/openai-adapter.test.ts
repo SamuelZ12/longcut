@@ -59,7 +59,7 @@ test('OpenAI adapter resends without sampling parameters when the model rejects 
     (body) => {
       sent.push(body);
       return 'temperature' in body
-        ? Response.json({ error: { message: 'Unsupported value', param: 'temperature' } }, { status: 400 })
+        ? Response.json({ error: { message: 'Unsupported value', param: 'temperature', code: 'unsupported_value' } }, { status: 400 })
         : reply('ok');
     },
     async () => {
@@ -81,4 +81,41 @@ test('OpenAI adapter surfaces other API errors with their status', async () => {
       );
     }
   );
+});
+
+test('OpenAI adapter does not hide an invalid sampling value', async () => {
+  let calls = 0;
+  await withOpenAI(
+    () => {
+      calls++;
+      return Response.json({ error: { message: 'Invalid top_p', param: 'top_p', code: 'invalid_value' } }, { status: 400 });
+    },
+    async () => {
+      await assert.rejects(createOpenAIAdapter().generate({ prompt: 'q', topP: 5 }), /Invalid top_p/);
+      assert.equal(calls, 1);
+    }
+  );
+});
+
+test('OpenAI adapter uses AI_DEFAULT_MODEL only when OpenAI is the configured provider', async () => {
+  const saved = { p: process.env.AI_PROVIDER, m: process.env.AI_DEFAULT_MODEL, n: process.env.NEXT_PUBLIC_AI_PROVIDER };
+  const models: string[] = [];
+  process.env.AI_DEFAULT_MODEL = 'my-local-model';
+  delete process.env.NEXT_PUBLIC_AI_PROVIDER;
+  try {
+    await withOpenAI(
+      (body) => { models.push(body.model); return reply('ok'); },
+      async () => {
+        process.env.AI_PROVIDER = 'openai';
+        await createOpenAIAdapter().generate({ prompt: 'q' });
+        process.env.AI_PROVIDER = 'minimax';
+        await createOpenAIAdapter().generate({ prompt: 'q' });
+      }
+    );
+  } finally {
+    for (const [k, v] of [['AI_PROVIDER', saved.p], ['AI_DEFAULT_MODEL', saved.m], ['NEXT_PUBLIC_AI_PROVIDER', saved.n]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+  assert.deepEqual(models, ['my-local-model', 'gpt-5-mini']);
 });
