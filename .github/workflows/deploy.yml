@@ -5,14 +5,15 @@ on:
     branches: [main]
   workflow_dispatch:
 
-concurrency:
-  group: deploy
-  cancel-in-progress: false
-
 jobs:
   deploy:
     # Manual runs can pick any branch; only main goes to production.
     if: github.ref == 'refs/heads/main'
+    # The production environment holds the Cloudflare token and only admits main.
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -26,6 +27,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm test
       # NEXT_PUBLIC_* values are inlined into the client bundle at build time.
       - run: npx opennextjs-cloudflare build
         env:

@@ -12,8 +12,5 @@
     // OpenNext calls back into its own Worker for cache revalidation.
     { "binding": "WORKER_SELF_REFERENCE", "service": "longcut" }
   ],
-  "kv_namespaces": [
-    { "binding": "NEXT_INC_CACHE_KV", "id": "75f21cfa07404d39a4db41f016297989" }
-  ],
   "observability": { "enabled": true }
 }

@@ -90,7 +90,7 @@ The project is a Next.js 15 + React 19 application that routes text generation t
 
 ### Prerequisites
 
-- Node.js 18+ (Next.js 15 requires 18.18 or newer)
+- Node.js 22.12+ (required by Wrangler, which builds and deploys the Cloudflare Worker)
 - `npm` (repo uses package-lock.json), though `pnpm` or `yarn` also work
 - Supabase project (Auth + Postgres), a MiniMax API key for text generation, and a Gemini API key if you want image generation enabled
 
