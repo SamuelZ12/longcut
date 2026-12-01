@@ -331,4 +331,4 @@ Also commonly needed:
 - `GEMINI_API_KEY`: Still required for `app/api/generate-image/route.ts`
 
 ### Deployment
-Optimized for Vercel deployment with Next.js 15 and Turbopack for fast builds and hot module replacement.
+Runs on Cloudflare Workers through the OpenNext adapter (`@opennextjs/cloudflare`). Every push to `main` deploys through `.github/workflows/deploy.yml`; `npm run preview` runs the Worker build locally and `npm run deploy` deploys by hand. Server secrets are Worker secrets (`wrangler secret put`); `NEXT_PUBLIC_*` values are inlined at build time, so CI reads them from GitHub Actions variables. Code runs in workerd, not Node: avoid `fetch` options it rejects (`redirect: 'error'`), Node-only HTTP clients (Stripe uses its fetch client), and passing Next's request object to `new Request`.
