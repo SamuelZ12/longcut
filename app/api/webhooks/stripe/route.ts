@@ -38,7 +38,7 @@ async function handler(req: NextRequest) {
     }
 
     console.log('🔐 Attempting to verify webhook signature...');
-    const event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
+    const event = await stripe.webhooks.constructEventAsync(body, signature, webhookSecret);
     console.log(`✅ Signature verified successfully for event ${event.type}`);
     eventId = event.id;
 
