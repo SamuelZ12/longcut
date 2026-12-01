@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
 import { Geist, Geist_Mono } from "next/font/google";
-import { Analytics } from '@vercel/analytics/react';
 import { AuthProvider } from '@/contexts/auth-context';
 import { UserMenu } from '@/components/user-menu';
 import { ToastProvider } from '@/components/toast-provider';
@@ -67,7 +66,6 @@ export default function RootLayout({
           </div>
           <ToastProvider />
         </AuthProvider>
-        <Analytics />
       </body>
     </html>
   );
