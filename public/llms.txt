@@ -1,0 +1,22 @@
+# LongCut
+
+> LongCut (longcut.ai) turns long YouTube videos into topic-driven highlight reels. Paste a YouTube link and it builds timestamped highlights of the key ideas, a summary, a searchable transcript, and a chat that answers questions about the video with citations to the moment they come from.
+
+Base URL: https://longcut.ai/
+
+- To analyze a video, open `https://longcut.ai/analyze/<YouTube video ID>` or paste the link on the home page.
+- Each analyzed video has a public page at `https://longcut.ai/v/<slug>` with its highlights and summary. The sitemap lists them.
+- Plans: Free with an account (3 videos a month, highlights, chat, notes, transcript translation); Pro at $9.99 a month or $8.33 a month billed annually (100 videos a month, transcript export); top-up packs of 20 videos for $2.99 that never expire.
+- LongCut is open source under AGPL-3.0.
+
+## Pages
+
+- [Home](https://longcut.ai/): paste a YouTube link to start an analysis
+- [Pricing](https://longcut.ai/pricing): plans and top-up packs
+- [Sitemap](https://longcut.ai/sitemap.xml): every public video page
+
+## Optional
+
+- [Source code](https://github.com/SamuelZ12/longcut): the Next.js app
+- [Terms](https://longcut.ai/terms)
+- [Privacy](https://longcut.ai/privacy)
