@@ -20,6 +20,8 @@ function createStripeClient(): Stripe {
   return new Stripe(secretKey, {
     apiVersion: '2025-10-29.clover',
     typescript: true,
+    // Cloudflare Workers hang on Stripe's default Node http client; fetch works everywhere.
+    httpClient: Stripe.createFetchHttpClient(),
     appInfo: {
       name: 'LongCut',
       version: '1.0.0',

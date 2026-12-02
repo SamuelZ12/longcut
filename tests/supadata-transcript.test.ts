@@ -44,7 +44,7 @@ it('fetches native captions once and converts documented millisecond units, incl
   expect(new URL(url).searchParams.get('mode')).toBe('native');
   expect(new URL(url).searchParams.get('text')).toBe('false');
   expect(new URL(url).searchParams.get('lang')).toBe('en');
-  expect(options).toMatchObject({ redirect: 'error', cache: 'no-store', headers: { 'x-request-id': 'test-request' } });
+  expect(options).toMatchObject({ redirect: 'manual', cache: 'no-store', headers: { 'x-request-id': 'test-request' } });
 });
 
 it.each([
@@ -54,6 +54,7 @@ it.each([
   [500, { error: 'internal-error', details: 'sensitive upstream detail' }, 'dependency_failure', 'upstream_failure'],
   [429, {}, 'dependency_failure', 'upstream_failure'],
   [404, {}, 'dependency_failure', 'upstream_failure'],
+  [302, {}, 'dependency_failure', 'upstream_failure'],
   [202, { jobId: 'private-job-id' }, 'unknown_upstream_acceptance', 'unexpected_job'],
   [200, { jobId: 'private-job-id', ...nativeBody }, 'unknown_upstream_acceptance', 'unexpected_job'],
 ])('classifies HTTP %s intentionally, keeping billed failures visible', async (status, body, outcome, reason) => {

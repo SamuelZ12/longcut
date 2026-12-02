@@ -3,14 +3,17 @@ import { isIP } from 'node:net';
 import { headers } from 'next/headers';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
 
-/** Vercel overwrites this header at its edge. Never trust client-supplied XFF chains. */
+/**
+ * Cloudflare's edge sets cf-connecting-ip on every request to a Worker and
+ * overwrites any client copy. Never trust client-supplied XFF chains.
+ */
 export async function trustedRequestIp(): Promise<string> {
-  if (process.env.VERCEL !== '1') {
+  if (globalThis.navigator?.userAgent !== 'Cloudflare-Workers') {
     // Local development has one shared identity; forged headers cannot create budgets.
     if (process.env.NODE_ENV !== 'production') return '127.0.0.1';
     throw dependencyUnavailable('trusted-client-ip');
   }
-  const value = (await headers()).get('x-vercel-forwarded-for')?.trim();
+  const value = (await headers()).get('cf-connecting-ip')?.trim();
   if (!value || value.includes('%') || !isIP(value)) throw dependencyUnavailable('trusted-client-ip');
   if (isIP(value) === 4) return value;
   const normalized = new URL(`http://[${value}]/`).hostname.slice(1, -1);

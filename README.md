@@ -90,7 +90,7 @@ The project is a Next.js 15 + React 19 application that routes text generation t
 
 ### Prerequisites
 
-- Node.js 18+ (Next.js 15 requires 18.18 or newer)
+- Node.js 22.12+ (required by Wrangler, which builds and deploys the Cloudflare Worker)
 - `npm` (repo uses package-lock.json), though `pnpm` or `yarn` also work
 - Supabase project (Auth + Postgres), a MiniMax API key for text generation, and a Gemini API key if you want image generation enabled
 
@@ -155,7 +155,7 @@ The dev server reaches out to YouTube and your configured AI provider(s) directl
 - All state-changing requests must go through `csrfFetch` so that `withSecurity` can validate the token.
 - Rate limiting records are stored in the `rate_limits` table; clear it when resetting dev limits.
 - Topic generation mode (`smart` vs `fast`) is persisted per-profile and synced via `useModePreference`.
-- `middleware.ts` refreshes Supabase sessions and adds security headers—keep it enabled when deploying to Vercel.
+- `middleware.ts` refreshes Supabase sessions and adds security headers—keep it enabled in production.
 - Detailed architecture notes, prompts, and database expectations live in `CLAUDE.md`; review it before larger changes.
 
 ## Contributing

@@ -6,6 +6,9 @@ const nextConfig: NextConfig = {
     ignoreDuringBuilds: true,
   },
   images: {
+    // Thumbnails come from YouTube already sized and compressed, so serve
+    // them as-is rather than paying for a resizing service.
+    unoptimized: true,
     remotePatterns: [
       {
         protocol: 'https',
@@ -39,3 +42,6 @@ const nextConfig: NextConfig = {
 };
 
 export default nextConfig;
+
+import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
+initOpenNextCloudflareForDev();
