@@ -18,6 +18,16 @@ const nextConfig: NextConfig = {
       },
     ],
   },
+  async redirects() {
+    return [
+      {
+        source: '/:path*',
+        has: [{ type: 'host', value: 'longcut.ai' }],
+        destination: 'https://www.longcut.ai/:path*',
+        permanent: false,
+      },
+    ];
+  },
   webpack: (config, { isServer }) => {
     // Suppress the punycode deprecation warning
     if (!isServer) {

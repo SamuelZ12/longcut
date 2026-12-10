@@ -12,5 +12,10 @@
     // OpenNext calls back into its own Worker for cache revalidation.
     { "binding": "WORKER_SELF_REFERENCE", "service": "longcut" }
   ],
+  "routes": [
+    { "pattern": "www.longcut.ai", "custom_domain": true },
+    // Next redirects the apex to www (next.config.ts).
+    { "pattern": "longcut.ai", "custom_domain": true }
+  ],
   "observability": { "enabled": true }
 }
