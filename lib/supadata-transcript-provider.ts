@@ -66,7 +66,7 @@ export async function fetchSupadataTranscript(input: {
     url.searchParams.set('text', 'false');
     if (input.lang) url.searchParams.set('lang', input.lang);
     const response = await fetch(url.toString(), {
-      method: 'GET', cache: 'no-store', redirect: 'error', signal: controller.signal,
+      method: 'GET', cache: 'no-store', redirect: 'manual', signal: controller.signal,
       headers: { 'x-api-key': input.apiKey, 'x-request-id': input.requestId },
     });
     // A late response must not mutate an already-emitted timeout result.

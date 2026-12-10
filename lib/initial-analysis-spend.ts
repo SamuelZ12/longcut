@@ -179,8 +179,11 @@ export function withInitialAnalysis(name: Exclude<Operation, 'themes'>,
         p_video: videoId, p_identifiers: identity.identifiers }, request.signal) !== true) {
         throw new IntentError(409, 'ANALYSIS_INTENT_REQUIRED', 'This analysis request expired or was already used. Start a new analysis.');
       }
+      // Rebuild from parts: Cloudflare's Request constructor rejects Next's request object as input.
+      const withSignal = (signal: AbortSignal) => new NextRequest(request.url,
+        { method: request.method, headers: request.headers, body: request.body, signal });
       const fresh = (signal?: AbortSignal) => operation({ id: flowId, videoId, identity, signal: signal ?? request.signal }, name,
-        () => handler(signal ? new NextRequest(request, { signal }) : request));
+        () => handler(signal ? withSignal(signal) : request));
       return options.reuse ? await options.reuse(request, fresh) : await fresh();
     } catch (error) {
       const response = initialAnalysisErrorResponse(error);

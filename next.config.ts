@@ -6,6 +6,9 @@ const nextConfig: NextConfig = {
     ignoreDuringBuilds: true,
   },
   images: {
+    // Thumbnails come from YouTube already sized and compressed, so serve
+    // them as-is rather than paying for a resizing service.
+    unoptimized: true,
     remotePatterns: [
       {
         protocol: 'https',
@@ -14,6 +17,16 @@ const nextConfig: NextConfig = {
         pathname: '/**',
       },
     ],
+  },
+  async redirects() {
+    return [
+      {
+        source: '/:path*',
+        has: [{ type: 'host', value: 'longcut.ai' }],
+        destination: 'https://www.longcut.ai/:path*',
+        permanent: false,
+      },
+    ];
   },
   webpack: (config, { isServer }) => {
     // Suppress the punycode deprecation warning
@@ -39,3 +52,6 @@ const nextConfig: NextConfig = {
 };
 
 export default nextConfig;
+
+import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
+initOpenNextCloudflareForDev();
