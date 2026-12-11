@@ -295,7 +295,9 @@ export default function AnalyzePage() {
   }, []);
 
   // Takeaways generation state
-  const [, setTakeawaysContent] = useState<string | null>(null);
+  const [takeawaysContent, setTakeawaysContent] = useState<string | null>(null);
+  // Set once highlights create the video_analyses row for this run.
+  const [savedAnalysisVideoId, setSavedAnalysisVideoId] = useState<string | null>(null);
   const [, setIsGeneratingTakeaways] = useState<boolean>(false);
   const [, setTakeawaysError] = useState<string>("");
   const [showChatTab, setShowChatTab] = useState<boolean>(false);
@@ -705,6 +707,7 @@ export default function AnalyzePage() {
 
       // Reset takeaways-related states
       setTakeawaysContent(null);
+      setSavedAnalysisVideoId(null);
       setTakeawaysError("");
       setShowChatTab(false);
 
@@ -1096,22 +1099,6 @@ export default function AnalyzePage() {
           const summaryData = await summaryRes.json();
           const generatedTakeaways = summaryData.summaryContent;
           setTakeawaysContent(generatedTakeaways);
-
-          await backgroundOperation(
-            'update-takeaways',
-            async () => {
-              const updateRes = await persistAnalysisUpdate({
-                videoId: extractedVideoId,
-                summary: generatedTakeaways
-              });
-              if (updateRes.status === 503) stopPaidWork();
-
-              if (!updateRes.ok && updateRes.status !== 404 && updateRes.status !== 401 && updateRes.status !== 403) {
-                throw new Error('Failed to update takeaways');
-              }
-            }
-          );
-
           return generatedTakeaways;
         },
         (error) => {
@@ -1501,6 +1488,7 @@ export default function AnalyzePage() {
 
       const topicsData = await response.json();
       applyHighlightResponse(topicsData, transcript);
+      setSavedAnalysisVideoId(videoId);
       checkRateLimit();
       confirmShareReady(normalizedUrl);
     } catch (error) {
@@ -1543,6 +1531,16 @@ export default function AnalyzePage() {
   useEffect(() => {
     selectedThemeRef.current = selectedTheme;
   }, [selectedTheme]);
+
+  // A new analysis saves its summary once highlights have created the row,
+  // whichever of the two finishes first.
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId || !takeawaysContent || savedAnalysisVideoId !== videoId) return;
+    const controller = new AbortController();
+    persistAnalysisUpdate({ videoId, summary: takeawaysContent }, controller.signal).catch(() => {});
+    return () => controller.abort();
+  }, [userId, takeawaysContent, savedAnalysisVideoId, videoId, persistAnalysisUpdate]);
 
   const handleThemeSelect = useCallback(async (themeLabel: string | null) => {
     if (!videoId) return;

@@ -6,22 +6,22 @@ const state = vi.hoisted(() => ({
   cacheStatus: 503, limitStatus: 200, paidStatus: 200, cache: null as any,
   failNetwork: false, requests: [] as string[], paid: vi.fn(),
   saveFails: false, transcriptError: null as any,
-  persist: null as null | ((options?: RequestInit) => Promise<Response>),
-  search: new URLSearchParams(),
+  persist: null as null | ((options?: RequestInit, url?: string, body?: any) => Promise<Response>),
+  search: new URLSearchParams(), user: null as null | { id: string },
 }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ videoId: 'abcdefghijk' }), useSearchParams: () => state.search,
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
 }));
-vi.mock('@/contexts/auth-context', () => ({ useAuth: () => ({ user: null }) }));
+vi.mock('@/contexts/auth-context', () => ({ useAuth: () => ({ user: state.user }) }));
 vi.mock('@/lib/hooks/use-mode-preference', () => ({ useModePreference: () => ({ mode: 'fast', isLoading: false }) }));
 vi.mock('@/lib/hooks/use-translation', () => ({ useTranslation: () => ({ translationCache: new Map(), handleLanguageChange: () => {} }) }));
-vi.mock('@/lib/hooks/use-subscription', () => ({ useSubscription: () => ({}) }));
+vi.mock('@/lib/hooks/use-subscription', () => ({ useSubscription: () => ({ fetchSubscriptionStatus: async () => null }) }));
 vi.mock('@/lib/hooks/use-transcript-export', () => ({ useTranscriptExport: () => ({}) }));
 vi.mock('@/lib/notes-client', () => ({ fetchNotes: async () => [], saveNote: vi.fn() }));
-vi.mock('@/lib/csrf-client', () => ({ csrfFetch: { post: async (url: string, _body: unknown, options?: RequestInit) => {
+vi.mock('@/lib/csrf-client', () => ({ csrfFetch: { post: async (url: string, body: unknown, options?: RequestInit) => {
   if (url === '/api/analysis-intents') return fetch(url, { ...options, method: 'POST' });
-  if (state.persist) return state.persist(options);
+  if (state.persist) return state.persist(options, url, body);
   if (state.saveFails) throw new Error('connection refused');
   return Response.json({});
 } } }));
@@ -53,7 +53,7 @@ const cached = (summary: string | null = 'Existing summary') => ({
 });
 beforeEach(() => {
   Object.assign(state, { cacheStatus: 503, limitStatus: 200, paidStatus: 200,
-    cache: null, failNetwork: false, saveFails: false, persist: null, transcriptError: null, requests: [], search: new URLSearchParams() });
+    cache: null, failNetwork: false, saveFails: false, persist: null, transcriptError: null, requests: [], search: new URLSearchParams(), user: null });
   vi.clearAllMocks();
   sessionStorage.clear();
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -119,6 +119,26 @@ it('real miss stays passive; deliberate action reaches transcript and AI', async
   fireEvent.click(start);
   await waitFor(() => expect(state.paid).toHaveBeenCalledWith('/api/generate-summary'));
   expect(state.paid).toHaveBeenCalledWith('/api/transcript');
+});
+
+it('a summary made before highlights is saved once highlights create the row', async () => {
+  state.cacheStatus = 200;
+  state.user = { id: 'user-1' };
+  const saved: any[] = [];
+  state.persist = async (_options, url, body) => {
+    const rowExists = state.requests.includes('/api/video-analysis');
+    if (url === '/api/update-video-analysis' && rowExists) saved.push(body);
+    return Response.json({}, { status: rowExists ? 200 : 403 });
+  };
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  await waitFor(() => expect(state.paid).toHaveBeenCalledWith('/api/generate-summary'));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  expect(saved).toEqual([]);
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(saved.some(body => body.summary === 'Summary')).toBe(true));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  expect(saved.filter(body => body.summary)).toHaveLength(1);
 });
 
 it('cached missing summary stays public and passive until explicitly requested', async () => {
