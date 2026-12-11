@@ -17,7 +17,6 @@
     "typecheck": "tsc --noEmit",
     "knip": "knip",
     "check": "npm run typecheck && npm run lint && npm run knip && npm test",
-    "prepare": "git config core.hooksPath .githooks || true",
     "validate-env": "tsx scripts/validate-env.ts",
     "stripe:smoke": "node scripts/stripe-smoke.mjs",
     "stripe:setup-portal": "tsx scripts/setup-stripe-portal.ts",
