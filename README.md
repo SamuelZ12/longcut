@@ -111,8 +111,8 @@ Create `.env.local` in the repo root:
 | `MINIMAX_API_KEY` | yes* | MiniMax API key for text generation when `AI_PROVIDER=minimax` (recommended) |
 | `MINIMAX_API_BASE_URL` | optional | Override the MiniMax API base URL |
 | `XAI_API_KEY` | optional | xAI Grok API key for fallback or switching providers |
-| `OPENAI_API_KEY` | optional | OpenAI API key for text generation when `AI_PROVIDER=openai` |
-| `OPENAI_BASE_URL` | optional | Override the OpenAI API base URL, for example to use an OpenAI-compatible endpoint |
+| `OPENAI_API_KEY` | optional | OpenAI API key for text generation when `AI_PROVIDER=openai`. The default on the official OpenAI API is `gpt-6.1-terra` |
+| `OPENAI_BASE_URL` | optional | Override the OpenAI API base URL, for example to use an OpenAI-compatible endpoint. Set `AI_DEFAULT_MODEL` to a model supported by that endpoint |
 | `GEMINI_API_KEY` | yes** | Google Gemini API key for `app/api/generate-image/route.ts`; also usable as a text provider |
 | `NEXT_PUBLIC_SUPABASE_URL` | yes | Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | yes | Supabase anonymous key |
