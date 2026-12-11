@@ -1,5 +1,8 @@
 import type { ProviderBehavior, ProviderKey } from './types';
 
+export const OPENAI_API_BASE_URL = 'https://api.openai.com/v1';
+export const OPENAI_NATIVE_DEFAULT_MODEL = 'gpt-6.1-terra';
+
 const PROVIDER_ORDER: ProviderKey[] = ['grok', 'gemini', 'minimax', 'openai'];
 
 const PROVIDER_DEFAULT_MODELS: Record<ProviderKey, string> = {
@@ -63,7 +66,15 @@ export function getEffectiveProviderKey(preferred?: string): ProviderKey {
   return 'grok';
 }
 
+export function getOpenAIBaseUrl(): string {
+  return process.env.OPENAI_BASE_URL?.replace(/\/$/, '') ?? OPENAI_API_BASE_URL;
+}
+
 export function getProviderDefaultModel(key: ProviderKey): string {
+  if (key === 'openai' && getOpenAIBaseUrl() === OPENAI_API_BASE_URL) {
+    return OPENAI_NATIVE_DEFAULT_MODEL;
+  }
+
   return PROVIDER_DEFAULT_MODELS[key];
 }
 

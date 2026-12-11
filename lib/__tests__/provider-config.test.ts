@@ -114,3 +114,35 @@ test('effective provider resolves to MiniMax when only MINIMAX_API_KEY is presen
     }
   );
 });
+
+test('native OpenAI uses Terra unless model overrides are configured', () => {
+  withEnv(
+    {
+      AI_PROVIDER: 'openai',
+      OPENAI_BASE_URL: undefined,
+      AI_DEFAULT_MODEL: undefined,
+      AI_FAST_MODEL: undefined,
+      AI_PRO_MODEL: undefined,
+    },
+    () => {
+      assert.deepEqual(getProviderModelDefaults(), {
+        defaultModel: 'gpt-6.1-terra',
+        fastModel: 'gpt-6.1-terra',
+        proModel: 'gpt-6.1-terra',
+      });
+      process.env.AI_DEFAULT_MODEL = 'gpt-6-luna';
+      process.env.AI_PRO_MODEL = 'gpt-6.2-sol';
+      assert.deepEqual(getProviderModelDefaults(), {
+        defaultModel: 'gpt-6-luna',
+        fastModel: 'gpt-6-luna',
+        proModel: 'gpt-6.2-sol',
+      });
+    }
+  );
+});
+
+test('OpenAI-compatible endpoints retain their prior implicit model', () => {
+  withEnv({ OPENAI_BASE_URL: 'https://llm.example/v1/' }, () => {
+    assert.equal(getProviderDefaultModel('openai'), 'gpt-5-mini');
+  });
+});

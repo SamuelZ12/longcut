@@ -1,28 +1,44 @@
 import { z } from 'zod';
 import { initialAIAttempt } from '../initial-ai-context';
-import { getConfiguredProviderKey, getProviderDefaultModel } from './provider-config';
+import {
+  getConfiguredProviderKey,
+  getOpenAIBaseUrl,
+  getProviderDefaultModel,
+  OPENAI_API_BASE_URL,
+  OPENAI_NATIVE_DEFAULT_MODEL,
+} from './provider-config';
 import type { ProviderAdapter, ProviderGenerateParams, ProviderGenerateResult } from './types';
 
 const PROVIDER_NAME = 'openai';
-const DEFAULT_MODEL = getProviderDefaultModel(PROVIDER_NAME);
 const SAMPLING_PARAMS = ['temperature', 'top_p'];
 const UNSUPPORTED_CODES = ['unsupported_value', 'unsupported_parameter'];
 
 // AI_DEFAULT_MODEL names an OpenAI model only when OpenAI is the chosen provider.
-function resolveDefaultModel(): string {
+function resolveDefaultModel(defaultModel: string): string {
   const configured = process.env.AI_DEFAULT_MODEL?.trim();
-  return configured && getConfiguredProviderKey() === PROVIDER_NAME ? configured : DEFAULT_MODEL;
+  return configured && getConfiguredProviderKey() === PROVIDER_NAME ? configured : defaultModel;
 }
 
 type Payload = Record<string, unknown>;
 
 // OpenAI's json_schema response format needs an object at the root, so array
 // schemas travel inside { items } and are unwrapped from the reply.
-function buildPayload(params: ProviderGenerateParams): { payload: Payload; wrapped: boolean } {
+function buildPayload(
+  params: ProviderGenerateParams,
+  defaultModel: string,
+  nativeOpenAI: boolean
+): { payload: Payload; wrapped: boolean } {
+  const model = params.model ?? resolveDefaultModel(defaultModel);
   const payload: Payload = {
-    model: params.model ?? resolveDefaultModel(),
+    model,
     messages: [{ role: 'user', content: params.prompt }],
   };
+
+  // Terra accepts sampling controls only with reasoning disabled. This also
+  // keeps its reasoning tokens out of the caller's output budget.
+  if (nativeOpenAI && model === OPENAI_NATIVE_DEFAULT_MODEL) {
+    payload.reasoning_effort = 'none';
+  }
 
   if (typeof params.temperature === 'number') payload.temperature = params.temperature;
   if (typeof params.topP === 'number') payload.top_p = params.topP;
@@ -67,8 +83,9 @@ export function createOpenAIAdapter(): ProviderAdapter {
     );
   }
 
-  const baseUrl =
-    process.env.OPENAI_BASE_URL?.replace(/\/$/, '') ?? 'https://api.openai.com/v1';
+  const baseUrl = getOpenAIBaseUrl();
+  const defaultModel = getProviderDefaultModel(PROVIDER_NAME);
+  const nativeOpenAI = baseUrl === OPENAI_API_BASE_URL;
 
   // One upstream dispatch per attempt; the reply is parsed after the attempt settles.
   function send(payload: Payload, signal: AbortSignal | undefined): Promise<string> {
@@ -116,12 +133,12 @@ export function createOpenAIAdapter(): ProviderAdapter {
 
   return {
     name: PROVIDER_NAME,
-    defaultModel: DEFAULT_MODEL,
+    defaultModel,
     async generate(params: ProviderGenerateParams): Promise<ProviderGenerateResult> {
       const startedAt = Date.now();
       const signal =
         params.timeoutMs && params.timeoutMs > 0 ? AbortSignal.timeout(params.timeoutMs) : undefined;
-      const { payload, wrapped } = buildPayload(params);
+      const { payload, wrapped } = buildPayload(params, defaultModel, nativeOpenAI);
 
       try {
         const text = await sendDroppingUnsupportedSampling(payload, signal);
