@@ -27,7 +27,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: npm run check
       # NEXT_PUBLIC_* values are inlined into the client bundle at build time.
       - run: npx opennextjs-cloudflare build
         env:

@@ -22,7 +22,7 @@
  * const parsed = JSON.parse(cleaned); // Works!
  * ```
  */
-export function preprocessJsonResponse(raw: string): string {
+function preprocessJsonResponse(raw: string): string {
   if (!raw || typeof raw !== 'string') {
     return raw;
   }
@@ -61,7 +61,7 @@ export function preprocessJsonResponse(raw: string): string {
  * const parsed = JSON.parse(cleaned); // { key: "value" }
  * ```
  */
-export function extractJsonPayload(raw: string): string {
+function extractJsonPayload(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) {
     return trimmed;

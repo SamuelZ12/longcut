@@ -1,7 +1,7 @@
 /**
  * Format timestamp parts into a zero-padded string.
  */
-export function formatTimestampFromParts(hours: number, minutes: number, seconds: number): string {
+function formatTimestampFromParts(hours: number, minutes: number, seconds: number): string {
   const totalSeconds = Math.max(0, Math.floor(hours * 3600 + minutes * 60 + seconds));
   const normalizedHours = Math.floor(totalSeconds / 3600);
   const normalizedMinutes = Math.floor((totalSeconds % 3600) / 60);
@@ -24,7 +24,7 @@ export function formatTimestampFromParts(hours: number, minutes: number, seconds
 /**
  * Format seconds into a zero-padded timestamp string.
  */
-export function formatTimestampFromSeconds(totalSeconds: number): string {
+function formatTimestampFromSeconds(totalSeconds: number): string {
   const clamped = Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0;
   const hours = Math.floor(clamped / 3600);
   const minutes = Math.floor((clamped % 3600) / 60);

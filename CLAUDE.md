@@ -12,8 +12,11 @@ LongCut is a Next.js 15 application that transforms long YouTube videos into top
 npm run dev           # Start development server with Turbopack
 npm run build         # Build production bundle with Turbopack
 npm start            # Start production server
-npm run lint         # Run ESLint on the codebase
+npm run lint         # Run ESLint on the codebase (warnings fail)
+npm run check        # Type check, lint, dead-code check (knip) and tests
 ```
+
+Run `npm run check` before finishing any change; it must pass. CI runs the same command on every PR and before deploy. To run it as a pre-commit hook too, run `git config core.hooksPath .githooks` once per clone. When knip reports unused code, delete it rather than adding an ignore.
 
 ## Architecture & Structure
 

@@ -9,7 +9,7 @@ import { supadataNativeCacheIdentity } from '@/lib/supadata-transcript-provider'
 
 // Explicit opt-in to the approved matrix, also enforced by the database RPC.
 // No defaults and no caller-supplied numerical limits. This policy covers ONLY native transcripts.
-export const TRANSCRIPT_SPEND_POLICY = 'native-v1';
+const TRANSCRIPT_SPEND_POLICY = 'native-v1';
 type Tier = 'guest' | 'free' | 'topup' | 'pro' | 'unlimited';
 export type TranscriptEligibility =
   | { allowed: true; tier: Tier; identifiers: string[]; guest?: GuestAccessState }

@@ -4,7 +4,7 @@ import Stripe from 'stripe';
 import { getStripeClient } from '@/lib/stripe-client';
 import { addTopupCredits } from '@/lib/subscription-manager';
 
-export interface TopupValues {
+interface TopupValues {
   credits: number;
   amountCents: number;
 }
@@ -33,7 +33,7 @@ function normalizePaymentIntentId(
   return paymentIntent.id ?? null;
 }
 
-export async function extractTopupValuesFromSession(
+async function extractTopupValuesFromSession(
   session: Stripe.Checkout.Session
 ): Promise<TopupValues> {
   const stripe = getStripeClient();

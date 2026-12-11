@@ -1,4 +1,4 @@
-export const DEPENDENCY_UNAVAILABLE = 'DEPENDENCY_UNAVAILABLE';
+const DEPENDENCY_UNAVAILABLE = 'DEPENDENCY_UNAVAILABLE';
 export const SERVICE_UNAVAILABLE_MESSAGE = 'Analysis is temporarily unavailable. Please try again later.';
 
 export class DependencyUnavailableError extends Error {

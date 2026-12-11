@@ -2,13 +2,6 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
 
-const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
-
-export interface PeriodBounds {
-  start: Date;
-  end: Date;
-}
-
 export interface UsageBreakdown {
   counted: number;
   cached: number;
@@ -23,15 +16,6 @@ interface UsageInPeriodParams {
   start: Date;
   end: Date;
   client?: UsageTrackerClient;
-}
-
-/**
- * Returns the start and end of a rolling 30-day window from the given start date.
- */
-export function getPeriodBounds(subStart: Date): PeriodBounds {
-  const start = new Date(subStart);
-  const end = new Date(start.getTime() + THIRTY_DAYS_MS);
-  return { start, end };
 }
 
 /**

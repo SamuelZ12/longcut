@@ -1,21 +1,4 @@
-/**
- * Utility functions for handling promises and background operations
- */
 
-/**
- * Wraps a promise to handle errors gracefully without crashing
- * Returns a tuple of [data, error] similar to Go error handling
- */
-export async function safePromise<T>(
-  promise: Promise<T>
-): Promise<[T | null, Error | null]> {
-  try {
-    const data = await promise;
-    return [data, null];
-  } catch (error) {
-    return [null, error instanceof Error ? error : new Error(String(error))];
-  }
-}
 
 /**
  * Executes a background operation with proper error handling
@@ -53,30 +36,6 @@ export function awaitWithSignal<T>(promise: PromiseLike<T>, signal?: AbortSignal
       reject(error);
     });
     if (signal.aborted) abort();
-  });
-}
-
-/** Creates a timeout-wrapped promise with AbortController support. */
-export function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  controller?: AbortController
-): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timeoutId = setTimeout(() => {
-      controller?.abort();
-      reject(new Error(`Operation timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-
-    promise
-      .then((result) => {
-        clearTimeout(timeoutId);
-        resolve(result);
-      })
-      .catch((error) => {
-        clearTimeout(timeoutId);
-        reject(error);
-      });
   });
 }
 

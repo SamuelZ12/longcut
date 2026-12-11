@@ -3,21 +3,6 @@ import { headers } from 'next/headers';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export enum AuditAction {
-  // Authentication
-  LOGIN = 'LOGIN',
-  LOGOUT = 'LOGOUT',
-  SIGNUP = 'SIGNUP',
-  PASSWORD_RESET = 'PASSWORD_RESET',
-
-  // Video operations
-  VIDEO_ANALYSIS_CREATE = 'VIDEO_ANALYSIS_CREATE',
-  VIDEO_ANALYSIS_UPDATE = 'VIDEO_ANALYSIS_UPDATE',
-  VIDEO_FAVORITE_TOGGLE = 'VIDEO_FAVORITE_TOGGLE',
-
-  // AI operations
-  AI_GENERATION = 'AI_GENERATION',
-  AI_CHAT = 'AI_CHAT',
-
   // Subscription operations
   SUBSCRIPTION_CREATED = 'SUBSCRIPTION_CREATED',
   SUBSCRIPTION_UPDATED = 'SUBSCRIPTION_UPDATED',
@@ -29,7 +14,6 @@ export enum AuditAction {
   RATE_LIMIT_EXCEEDED = 'RATE_LIMIT_EXCEEDED',
   VALIDATION_FAILED = 'VALIDATION_FAILED',
   UNAUTHORIZED_ACCESS = 'UNAUTHORIZED_ACCESS',
-  SUSPICIOUS_ACTIVITY = 'SUSPICIOUS_ACTIVITY'
 }
 
 export interface AuditLogEntry {
