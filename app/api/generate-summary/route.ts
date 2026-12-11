@@ -4,6 +4,7 @@ import { TranscriptSegment, VideoInfo } from '@/lib/types';
 import { withSecurity } from '@/lib/security-middleware';
 import { RATE_LIMITS } from '@/lib/rate-limiter';
 import { generateAIResponse } from '@/lib/ai-client';
+import { getProviderModelDefaults } from '@/lib/ai-providers';
 import { summaryTakeawaysSchema } from '@/lib/schemas';
 import { normalizeTimestampSources } from '@/lib/timestamp-normalization';
 import { buildTakeawaysPrompt } from '@/lib/prompts/takeaways';
@@ -260,6 +261,7 @@ async function handler(request: NextRequest) {
 
     try {
       response = await generateAIResponse(prompt, {
+        model: getProviderModelDefaults().proModel,
         temperature: 0.6,
         zodSchema: summaryTakeawaysSchema
       });
