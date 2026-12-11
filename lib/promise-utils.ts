@@ -80,6 +80,10 @@ export function withTimeout<T>(
   });
 }
 
+// MiniMax took 97-150s for highlights in Dec 2026. Workers cancel server work
+// when the page disconnects, so the page must wait as long as generation takes.
+export const AI_GENERATION_TIMEOUT_MS = 5 * 60_000;
+
 /**
  * Manages multiple AbortControllers with cleanup
  */

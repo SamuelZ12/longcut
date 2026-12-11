@@ -42,7 +42,7 @@ import { AuthModal } from "@/components/auth-modal";
 import { TranscriptExportDialog } from "@/components/transcript-export-dialog";
 import { TranscriptExportUpsell } from "@/components/transcript-export-upsell";
 import { useAuth } from "@/contexts/auth-context";
-import { backgroundOperation, AbortManager, awaitWithSignal } from "@/lib/promise-utils";
+import { backgroundOperation, AbortManager, awaitWithSignal, AI_GENERATION_TIMEOUT_MS } from "@/lib/promise-utils";
 import { csrfFetch } from "@/lib/csrf-client";
 import { toast } from "sonner";
 import { hasSpeakerMetadata } from "@/lib/transcript-export";
@@ -818,7 +818,7 @@ export default function AnalyzePage() {
                 }
                 setShowChatTab(true);
                 setIsGeneratingTakeaways(true);
-                const summaryController = abortManager.current.createController('cached-summary', 60000);
+                const summaryController = abortManager.current.createController('cached-summary', AI_GENERATION_TIMEOUT_MS);
 
                 backgroundOperation(
                   'generate-cached-takeaways',
@@ -1067,7 +1067,7 @@ export default function AnalyzePage() {
 
       // Generate takeaways in the background. Highlight reels are intentionally
       // deferred until the user clicks the generate button.
-      const takeawaysController = abortManager.current.createController('takeaways', 60000);
+      const takeawaysController = abortManager.current.createController('takeaways', AI_GENERATION_TIMEOUT_MS);
 
       // Show takeaways tab and loading state immediately (optimistic UI)
       setShowChatTab(true);
@@ -1437,7 +1437,7 @@ export default function AnalyzePage() {
     }
 
     const requestKey = 'highlights';
-    const controller = abortManager.current.createController(requestKey, 60000);
+    const controller = abortManager.current.createController(requestKey, AI_GENERATION_TIMEOUT_MS);
     setHighlightGenerationError(null);
     setHighlightGenerationStartTime(Date.now());
     setIsGeneratingHighlights(true);

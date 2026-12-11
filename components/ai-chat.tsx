@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useCallback, RefObject, Fragment, useMemo 
 import { z } from "zod";
 import { chatFollowUpQuestionsSchema } from '@/lib/schemas';
 import { requestAnalysisIntent } from '@/lib/initial-analysis-client';
-import { AbortManager } from '@/lib/promise-utils';
+import { AbortManager, AI_GENERATION_TIMEOUT_MS } from '@/lib/promise-utils';
 import { ChatMessage, TranscriptSegment, Topic, Citation, NoteSource, NoteMetadata, VideoInfo, TranslationRequestHandler } from "@/lib/types";
 import { SelectionActions, SelectionActionPayload, triggerExplainSelection, EXPLAIN_SELECTION_EVENT } from "@/components/selection-actions";
 import { ChatMessageComponent } from "./chat-message";
@@ -713,7 +713,7 @@ export function AIChat({
           description: videoInfo?.description,
         };
 
-        const controller = initialRequests.current.createController('summary', 60000);
+        const controller = initialRequests.current.createController('summary', AI_GENERATION_TIMEOUT_MS);
         const flowId = await requestAnalysisIntent(videoId, controller.signal);
         controller.signal.throwIfAborted();
         const summaryResponse = await paidFetch("/api/generate-summary", {
