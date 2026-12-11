@@ -126,11 +126,15 @@ function convertToGeminiSchema(jsonSchema: any): any {
   return { type: SchemaType.STRING };
 }
 
+type GeminiGenerationConfig = GenerationConfig & {
+  thinkingConfig?: { thinkingLevel: 'low' };
+};
+
 function buildGenerationConfig(
   params: ProviderGenerateParams,
   modelName: GeminiModel
-): GenerationConfig & { thinkingConfig?: { thinkingLevel: 'low' } } {
-  const config: GenerationConfig & { thinkingConfig?: { thinkingLevel: 'low' } } = {};
+): GeminiGenerationConfig {
+  const config: GeminiGenerationConfig = {};
 
   if (modelName.startsWith('gemini-4')) {
     config.thinkingConfig = { thinkingLevel: 'low' };
