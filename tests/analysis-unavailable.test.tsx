@@ -137,6 +137,8 @@ it('a summary made before highlights is saved once highlights create the row', a
   expect(saved).toEqual([]);
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
   await waitFor(() => expect(saved.some(body => body.summary === 'Summary')).toBe(true));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  expect(saved.filter(body => body.summary)).toHaveLength(1);
 });
 
 it('cached missing summary stays public and passive until explicitly requested', async () => {

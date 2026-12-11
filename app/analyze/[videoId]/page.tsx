@@ -1099,22 +1099,6 @@ export default function AnalyzePage() {
           const summaryData = await summaryRes.json();
           const generatedTakeaways = summaryData.summaryContent;
           setTakeawaysContent(generatedTakeaways);
-
-          await backgroundOperation(
-            'update-takeaways',
-            async () => {
-              const updateRes = await persistAnalysisUpdate({
-                videoId: extractedVideoId,
-                summary: generatedTakeaways
-              });
-              if (updateRes.status === 503) stopPaidWork();
-
-              if (!updateRes.ok && updateRes.status !== 404 && updateRes.status !== 401 && updateRes.status !== 403) {
-                throw new Error('Failed to update takeaways');
-              }
-            }
-          );
-
           return generatedTakeaways;
         },
         (error) => {
@@ -1548,14 +1532,15 @@ export default function AnalyzePage() {
     selectedThemeRef.current = selectedTheme;
   }, [selectedTheme]);
 
-  // A summary that finishes before highlights has no row to save into yet.
-  // Save it once both exist; repeating the write is harmless.
+  // A new analysis saves its summary once highlights have created the row,
+  // whichever of the two finishes first.
+  const userId = user?.id;
   useEffect(() => {
-    if (!user || !takeawaysContent || savedAnalysisVideoId !== videoId) return;
+    if (!userId || !takeawaysContent || savedAnalysisVideoId !== videoId) return;
     const controller = new AbortController();
     persistAnalysisUpdate({ videoId, summary: takeawaysContent }, controller.signal).catch(() => {});
     return () => controller.abort();
-  }, [user, takeawaysContent, savedAnalysisVideoId, videoId, persistAnalysisUpdate]);
+  }, [userId, takeawaysContent, savedAnalysisVideoId, videoId, persistAnalysisUpdate]);
 
   const handleThemeSelect = useCallback(async (themeLabel: string | null) => {
     if (!videoId) return;
