@@ -35,7 +35,7 @@ export function getCSRFTokenFromCookie(request: NextRequest): string | null {
 /**
  * Get CSRF token from request header
  */
-export function getCSRFTokenFromHeader(request: NextRequest): string | null {
+function getCSRFTokenFromHeader(request: NextRequest): string | null {
   return request.headers.get(CSRF_TOKEN_HEADER);
 }
 
@@ -99,44 +99,3 @@ export function injectCSRFToken(response: NextResponse): { token: string; respon
 
   return { token, response };
 }
-
-/**
- * Double Submit Cookie Pattern Implementation
- * This ensures that the request comes from our own frontend
- */
-export class CSRFProtection {
-  private static instance: CSRFProtection;
-
-  static getInstance(): CSRFProtection {
-    if (!CSRFProtection.instance) {
-      CSRFProtection.instance = new CSRFProtection();
-    }
-    return CSRFProtection.instance;
-  }
-
-  /**
-   * Generate and store a CSRF token for a session
-   */
-  async createToken(): Promise<string> {
-    const token = generateCSRFToken();
-
-    // In production, you might want to store this in Redis or a database
-    // For now, we'll use the token directly
-    return token;
-  }
-
-  /**
-   * Verify a CSRF token against the stored session token
-   */
-  async verifyToken(sessionId: string, token: string): Promise<boolean> {
-    if (!token || !sessionId) {
-      return false;
-    }
-
-    // Additional validation can be added here
-    // For example, checking token expiry, IP address binding, etc.
-    return true;
-  }
-}
-
-export const csrfProtection = CSRFProtection.getInstance();

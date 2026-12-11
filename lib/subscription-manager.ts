@@ -150,7 +150,7 @@ export async function getUserSubscriptionStatus(
   };
 }
 
-export async function calculateUsageInPeriod(
+async function calculateUsageInPeriod(
   userId: string,
   periodStart: Date,
   periodEnd: Date,
@@ -307,73 +307,6 @@ interface ConsumeVideoCreditOptions {
 }
 
 /**
- * DEPRECATED: Use consumeVideoCreditAtomic instead to prevent race conditions
- * This function has a race condition between check and consume operations
- *
- * @deprecated
- */
-export async function consumeVideoCredit({
-  userId,
-  youtubeId,
-  subscription,
-  statsSnapshot,
-  videoAnalysisId,
-  counted = true,
-  identifier,
-  client,
-}: ConsumeVideoCreditOptions): Promise<{
-  success: boolean;
-  generationId?: string;
-  error?: string;
-  usedTopup?: boolean;
-}> {
-  const supabase = client ?? (await createClient());
-
-  const payload = {
-    user_id: userId,
-    identifier: identifier ?? `user:${userId}`,
-    youtube_id: youtubeId,
-    video_id: videoAnalysisId ?? null,
-    counted_toward_limit: counted,
-    subscription_tier: subscription.tier,
-  };
-
-  const { data, error } = await supabase
-    .from('video_generations')
-    .insert(payload)
-    .select('id')
-    .maybeSingle();
-
-  if (error || !data) {
-    console.error('Error recording video generation:', error);
-    return { success: false, error: 'FAILED_TO_RECORD_GENERATION' };
-  }
-
-  let usedTopup = false;
-
-  if (counted) {
-    const shouldConsumeTopup =
-      statsSnapshot.baseRemaining <= 0 &&
-      statsSnapshot.topupRemaining > 0 &&
-      subscription.tier === 'pro';
-
-    if (shouldConsumeTopup) {
-      const { data: rpcData, error: rpcError } = await supabase.rpc('consume_topup_credit', {
-        p_user_id: userId,
-      });
-
-      if (rpcError) {
-        console.error('Failed to decrement top-up credit:', rpcError);
-      } else {
-        usedTopup = Boolean(rpcData);
-      }
-    }
-  }
-
-  return { success: true, generationId: data.id, usedTopup };
-}
-
-/**
  * Atomically consumes a video credit with proper transaction handling
  * This prevents race conditions by locking the profile row during check-and-consume
  *
@@ -442,40 +375,6 @@ export async function consumeVideoCreditAtomic({
     usedTopup: Boolean(result.used_topup),
     reason: result.reason,
     deduplicated: Boolean(result.deduplicated),
-  };
-}
-
-export async function attachVideoAnalysisToGeneration(
-  generationId: string,
-  videoAnalysisId: string,
-  options?: { client?: DatabaseClient }
-): Promise<void> {
-  const supabase = options?.client ?? (await createClient());
-
-  const { error } = await supabase
-    .from('video_generations')
-    .update({ video_id: videoAnalysisId })
-    .eq('id', generationId);
-
-  if (error) {
-    console.error('Failed to link video generation with analysis:', error);
-  }
-}
-
-export async function getRemainingCredits(
-  userId: string,
-  options?: { client?: DatabaseClient; now?: Date }
-): Promise<{ base: number; topup: number; total: number } | null> {
-  const stats = await getUsageStats(userId, options);
-
-  if (!stats) {
-    return null;
-  }
-
-  return {
-    base: stats.baseRemaining,
-    topup: stats.topupRemaining,
-    total: stats.totalRemaining,
   };
 }
 
@@ -562,11 +461,6 @@ export async function createOrRetrieveStripeCustomer(
     console.error('Error creating Stripe customer:', error);
     return { customerId: '', error: 'FAILED_TO_CREATE_CUSTOMER' };
   }
-}
-
-export async function hasProSubscription(userId: string): Promise<boolean> {
-  const subscription = await getUserSubscriptionStatus(userId);
-  return subscription?.tier === 'pro' && subscription.status === 'active';
 }
 
 export function mapStripeSubscriptionToProfileUpdate(

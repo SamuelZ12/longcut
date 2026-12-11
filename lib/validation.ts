@@ -10,36 +10,12 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 
 // YouTube Video ID validation
 const YOUTUBE_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
-export const youtubeIdSchema = z.string()
+const youtubeIdSchema = z.string()
   .regex(YOUTUBE_ID_REGEX, 'Invalid YouTube video ID format')
   .max(11);
 
-// URL validation with YouTube specific checks
-export const youtubeUrlSchema = z.string()
-  .url('Invalid URL format')
-  .refine((url) => {
-    try {
-      const parsed = new URL(url);
-      return (
-        parsed.hostname === 'youtube.com' ||
-        parsed.hostname === 'www.youtube.com' ||
-        parsed.hostname === 'youtu.be' ||
-        parsed.hostname === 'm.youtube.com'
-      );
-    } catch {
-      return false;
-    }
-  }, 'URL must be a valid YouTube URL');
-
-// Sanitized text fields
-export const sanitizedTextSchema = z.string()
-  .min(1, 'Field cannot be empty')
-  .max(500, 'Field exceeds maximum length')
-  .transform((val) => val.trim())
-  .refine((val) => !/<[^>]*>/g.test(val), 'HTML tags are not allowed');
-
 // Video info validation
-export const videoInfoSchema = z.object({
+const videoInfoSchema = z.object({
   title: z.string().min(1).max(200).transform(val => val.trim()),
   author: z.string().max(100).transform(val => val.trim()).optional(),
   duration: z.number().int().min(0).max(86400), // Max 24 hours
@@ -50,7 +26,7 @@ export const videoInfoSchema = z.object({
 });
 
 // Transcript segment validation
-export const transcriptSegmentSchema = z.object({
+const transcriptSegmentSchema = z.object({
   text: z.string().max(500000),
   start: z.number().min(0),
   duration: z.number().min(0)
@@ -61,7 +37,7 @@ export const transcriptSchema = z.array(transcriptSegmentSchema)
   .max(50000, 'Transcript exceeds maximum segments');
 
 // Topic validation
-export const topicSchema = z.object({
+const topicSchema = z.object({
   id: z.string().max(50),
   title: z.string().min(1).max(100),
   translatedTitle: z.string().max(200).optional(),
@@ -96,31 +72,14 @@ const DEFAULT_AI_VALIDATION_MODEL =
   getProviderDefaultModel(getEffectiveProviderKey());
 
 // Model selection validation
+/** @public Read by validation.test.ts through a cache-busting dynamic import knip can't see. */
 export const modelSchema = z
   .string()
   .min(1)
   .max(100)
   .default(DEFAULT_AI_VALIDATION_MODEL);
 
-export const topicGenerationModeSchema = z.enum(['smart', 'fast']);
-
-// Chat message validation
-export const chatMessageSchema = z.object({
-  id: z.string(),
-  role: z.enum(['user', 'assistant']),
-  content: z.string().max(10000),
-  citations: z.array(z.object({
-    number: z.number(),
-    text: z.string().max(5000),
-    start: z.number().min(0),
-    end: z.number().min(0),
-    startSegmentIdx: z.number(),
-    endSegmentIdx: z.number(),
-    startCharOffset: z.number(),
-    endCharOffset: z.number()
-  })).optional(),
-  timestamp: z.date()
-});
+const topicGenerationModeSchema = z.enum(['smart', 'fast']);
 
 // API Request schemas
 export const videoAnalysisRequestSchema = z.object({
@@ -175,9 +134,9 @@ export const toggleFavoriteRequestSchema = z.object({
   isFavorite: z.boolean()
 });
 
-export const noteSourceSchema = z.enum(['chat', 'takeaways', 'transcript', 'custom']);
+const noteSourceSchema = z.enum(['chat', 'takeaways', 'transcript', 'custom']);
 
-export const noteMetadataSchema = z.object({
+const noteMetadataSchema = z.object({
   transcript: z.object({
     start: z.number().min(0),
     end: z.number().min(0).optional(),
@@ -207,38 +166,6 @@ export const noteInsertSchema = z.object({
 export const noteDeleteSchema = z.object({
   noteId: z.string().regex(UUID_REGEX, 'Invalid note ID')
 });
-
-export const checkVideoCacheRequestSchema = z.object({
-  videoId: youtubeIdSchema
-});
-
-export const updateVideoAnalysisRequestSchema = z.object({
-  videoId: youtubeIdSchema,
-  summary: z.string().nullable().optional(),
-  suggestedQuestions: z.array(z.string()).nullable().optional()
-});
-
-// Rate limiting validation
-export const rateLimitKeySchema = z.string()
-  .max(100)
-  .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid rate limit key format');
-
-// Sanitization helpers
-export function sanitizeHtml(html: string): string {
-  // Remove all HTML tags and attributes
-  return html.replace(/<[^>]*>/g, '');
-}
-
-export function sanitizeForDatabase(input: string): string {
-  // Escape special characters that could be used in SQL injection
-  return input
-    .replace(/'/g, "''")
-    .replace(/;/g, '')
-    .replace(/--/g, '')
-    .replace(/\/\*/g, '')
-    .replace(/\*\//g, '')
-    .trim();
-}
 
 // Validation error formatter
 export function formatValidationError(error: z.ZodError<any>): string {

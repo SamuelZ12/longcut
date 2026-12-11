@@ -1,10 +1,5 @@
 import type { ZodTypeAny } from 'zod';
-import {
-  availableProviders,
-  generateStructuredContent,
-  type ProviderGenerateParams,
-  type ProviderGenerateResult,
-} from './ai-providers';
+import { generateStructuredContent, type ProviderGenerateParams } from './ai-providers';
 
 export interface GenerateAIOptions {
   provider?: string;
@@ -62,17 +57,5 @@ export async function generateAIResponse(
   const providerParams = coerceProviderParams(prompt, options);
   const result = await generateStructuredContent(providerParams);
   return result.content;
-}
-
-export async function generateAIResult(
-  prompt: string,
-  options: GenerateAIOptions = {}
-): Promise<ProviderGenerateResult> {
-  const providerParams = coerceProviderParams(prompt, options);
-  return generateStructuredContent(providerParams);
-}
-
-export function listAvailableAIProviders() {
-  return availableProviders();
 }
 

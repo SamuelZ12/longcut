@@ -1,5 +1,4 @@
 import { createClient } from '@/lib/supabase/server';
-import type { SubscriptionTier } from '@/lib/subscription-manager';
 import crypto from 'crypto';
 import { trustedRequestIp } from '@/lib/trusted-request-ip';
 import { NextResponse } from 'next/server';
@@ -80,12 +79,4 @@ export function rateLimitResponse(result: RateLimitResult): NextResponse | null 
     'X-RateLimit-Remaining': String(result.remaining),
     'X-RateLimit-Reset': result.resetAt.toISOString(),
   } });
-}
-
-export function getPlanLimiter(tier: SubscriptionTier | 'anonymous'): RateLimitConfig {
-  switch (tier) {
-    case 'pro': return RATE_LIMITS.VIDEO_GENERATION_PRO;
-    case 'free': return RATE_LIMITS.VIDEO_GENERATION_FREE_REGISTERED;
-    default: return RATE_LIMITS.VIDEO_GENERATION_FREE_UNREGISTERED;
-  }
 }

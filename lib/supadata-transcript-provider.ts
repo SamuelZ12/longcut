@@ -9,7 +9,7 @@ type SupadataFailure =
   | { outcome: 'dependency_failure'; reason: 'upstream_failure' | 'malformed_content' | 'cancelled' }
   | { outcome: 'unknown_upstream_acceptance'; reason: 'unexpected_job' | 'timeout' | 'cancelled' | 'network_failure' };
 
-export interface SupadataMetadata {
+interface SupadataMetadata {
   source: 'supadata';
   mode: 'native';
   requestId: string;

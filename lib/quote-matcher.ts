@@ -20,7 +20,7 @@ export function normalizeWhitespace(text: string): string {
     .trim();
 }
 
-export function normalizeForMatching(text: string): string {
+function normalizeForMatching(text: string): string {
   return text
     .toLowerCase()
     // Remove most punctuation. This makes the match robust to missing commas, etc.
@@ -31,7 +31,7 @@ export function normalizeForMatching(text: string): string {
 }
 
 // Fast n-gram based similarity (0-1)
-export function calculateNgramSimilarity(str1: string, str2: string): number {
+function calculateNgramSimilarity(str1: string, str2: string): number {
   if (str1.length === 0 || str2.length === 0) return 0;
   
   const ngrams1 = new Set<string>();
@@ -65,7 +65,7 @@ export function calculateNgramSimilarity(str1: string, str2: string): number {
 }
 
 // Boyer-Moore-Horspool substring search
-export function boyerMooreSearch(text: string, pattern: string): number {
+function boyerMooreSearch(text: string, pattern: string): number {
   if (pattern.length === 0) return 0;
   if (pattern.length > text.length) return -1;
   
@@ -292,7 +292,7 @@ export function findTextInTranscript(
 }
 
 // Map a match position in the full text to segment boundaries
-export function mapMatchToSegments(
+function mapMatchToSegments(
   matchStart: number,
   matchLength: number,
   index: TranscriptIndex
@@ -341,7 +341,7 @@ export function mapMatchToSegments(
 }
 
 // Map normalized match back to original segments
-export function mapNormalizedMatchToSegments(
+function mapNormalizedMatchToSegments(
   normalizedMatchIdx: number,
   normalizedTargetText: string,
   index: TranscriptIndex

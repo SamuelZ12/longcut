@@ -80,7 +80,7 @@ export function availableProviders(): ProviderKey[] {
   });
 }
 
-export function getProvider(key?: string): ProviderAdapter {
+function getProvider(key?: string): ProviderAdapter {
   const resolvedKey = resolveProviderKey(key);
   console.log(`[AI Provider] Using provider: ${resolvedKey}`);
   return ensureProvider(resolvedKey);

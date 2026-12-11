@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "scripts/*.{ts,mjs}",
+    "open-next.config.ts",
+    "**/__tests__/**/*.{ts,tsx}",
+    "tests/**/*.{ts,tsx,mjs}"
+  ],
+  "ignoreDependencies": [
+    "eslint-config-next"
+  ],
+  "ignoreIssues": {
+    "components/ui/**": [
+      "exports",
+      "types"
+    ]
+  }
+}

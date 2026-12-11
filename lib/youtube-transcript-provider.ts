@@ -40,7 +40,7 @@ export interface TranscriptFetchResult {
 }
 
 /** What went wrong — helps us decide whether to retry with a different client */
-export type TranscriptErrorCode =
+type TranscriptErrorCode =
   | 'BOT_DETECTED'         // YouTube thinks we're a bot
   | 'AGE_RESTRICTED'       // Video needs login for age verification
   | 'VIDEO_UNAVAILABLE'    // Deleted, private, or region-locked
@@ -52,7 +52,7 @@ export type TranscriptErrorCode =
   | 'CAPTION_FETCH_FAILED' // Got caption URL but couldn't download it
   | 'UNKNOWN';
 
-export class TranscriptProviderError extends Error {
+class TranscriptProviderError extends Error {
   code: TranscriptErrorCode;
   constructor(code: TranscriptErrorCode, message: string) {
     super(message);

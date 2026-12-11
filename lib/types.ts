@@ -51,13 +51,6 @@ export interface TopicCandidate {
 
 export type TopicGenerationMode = 'smart' | 'fast';
 
-export interface VideoData {
-  videoId: string;
-  title: string;
-  transcript: TranscriptSegment[];
-  topics: Topic[];
-}
-
 export interface Citation {
   number: number;
   text: string;
@@ -141,7 +134,7 @@ export interface VideoInfo {
 }
 
 // Playback command types for centralized control
-export type PlaybackCommandType = 'SEEK' | 'PLAY_TOPIC' | 'PLAY_SEGMENT' | 'PLAY' | 'PAUSE' | 'PLAY_ALL' | 'PLAY_CITATIONS';
+type PlaybackCommandType = 'SEEK' | 'PLAY_TOPIC' | 'PLAY_SEGMENT' | 'PLAY' | 'PAUSE' | 'PLAY_ALL' | 'PLAY_CITATIONS';
 
 export interface PlaybackCommand {
   type: PlaybackCommandType;
@@ -152,15 +145,8 @@ export interface PlaybackCommand {
   autoPlay?: boolean;
 }
 
-// Translation state for client-side management
-export interface TranslationState {
-  enabled: boolean;
-  targetLanguage: string;
-  cache: Map<string, string>; // Cache for translated text
-}
-
 // Translation scenario types
-export type TranslationScenario = 'transcript' | 'chat' | 'topic' | 'general';
+type TranslationScenario = 'transcript' | 'chat' | 'topic' | 'general';
 
 // Translation request handler function signature
 export type TranslationRequestHandler = (

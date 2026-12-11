@@ -535,16 +535,3 @@ GUIDELINES:
     }
   }
 }
-
-/**
- * Extended translation function with context support
- */
-export async function translateWithContext(
-  texts: string[],
-  targetLanguage: string,
-  context: TranslationContext,
-  client?: LLMTranslateClient
-): Promise<string[]> {
-  const translationClient = client ?? new LLMTranslateClient();
-  return translationClient.translateBatch(texts, targetLanguage, context);
-}

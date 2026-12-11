@@ -10,7 +10,7 @@ import transcriptData from '../resources/transcripts/example_1.json';
 import videoInfoData from '../resources/videoInfo/example1.json';
 
 // Use the imported transcript data
-export const MOCK_TRANSCRIPT = transcriptData;
+const MOCK_TRANSCRIPT = transcriptData;
 
 /**
  * Get mock video info for a given video ID

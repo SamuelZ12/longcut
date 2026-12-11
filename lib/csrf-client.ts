@@ -67,7 +67,7 @@ export function clearCSRFToken(): void {
 /**
  * Make a fetch request with CSRF token included
  */
-export async function fetchWithCSRF(
+async function fetchWithCSRF(
   url: string,
   options: RequestInit = {}
 ): Promise<Response> {

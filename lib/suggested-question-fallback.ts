@@ -1,4 +1,4 @@
-export const PRIMARY_FALLBACKS = [
+const PRIMARY_FALLBACKS = [
   "What evidence backs the main claim?",
   "How do the key steps connect?",
   "Why does this insight matter now?",
@@ -6,12 +6,12 @@ export const PRIMARY_FALLBACKS = [
   "How can I apply this idea today?"
 ] as const;
 
-export const SUPPLEMENTAL_FALLBACKS = [
+const SUPPLEMENTAL_FALLBACKS = [
   "Which detail should I double-check in the transcript?",
   "Where does the speaker justify this idea?"
 ] as const;
 
-export const CYCLIC_FILLERS = [
+const CYCLIC_FILLERS = [
   "What detail should I revisit in the transcript?",
   "Which statement deserves closer scrutiny?"
 ] as const;
@@ -91,5 +91,3 @@ export function buildSuggestedQuestionFallbacks(
 
   return results.slice(0, count);
 }
-
-export const DEFAULT_SUGGESTED_QUESTION_FALLBACKS = buildSuggestedQuestionFallbacks(5);

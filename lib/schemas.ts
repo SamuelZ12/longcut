@@ -4,7 +4,7 @@ const timestampPattern = /^(?:\d{1,2}:)?\d{1,2}:\d{1,2}$/;
 // Strict [MM:SS-MM:SS] or [HH:MM:SS-HH:MM:SS] range, brackets required
 const timestampRangePattern = /^\[(?:\d{1,2}:)?\d{1,2}:\d{1,2}-(?:\d{1,2}:)?\d{1,2}:\d{1,2}\]$/;
 
-export const topicQuoteSchema = z.object({
+const topicQuoteSchema = z.object({
   // Enforce a strict bracketed timestamp range to improve provider compliance
   timestamp: z.string().regex(timestampRangePattern),
   text: z.string().max(20000)
@@ -33,7 +33,7 @@ export const chatResponseSchema = z.object({
   followUpQuestions: chatFollowUpQuestionsSchema,
 });
 
-export const summaryTakeawaySchema = z.object({
+const summaryTakeawaySchema = z.object({
   label: z.string().min(1).max(2000),
   insight: z.string().min(1).max(10000),
   timestamps: z.array(z.string().regex(timestampPattern)).min(1).max(2)
@@ -45,7 +45,7 @@ export const quickPreviewSchema = z.object({
   overview: z.string().min(1).max(30000)
 });
 
-export const topQuoteSchema = z.object({
+const topQuoteSchema = z.object({
   title: z.string().min(1),
   quote: z.string().min(1).max(20000),
   timestamp: z.string().regex(timestampPattern)

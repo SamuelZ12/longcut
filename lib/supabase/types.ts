@@ -8,7 +8,7 @@ export type SubscriptionStatus =
   | 'trialing'
   | null;
 
-export interface ProfilesRow {
+interface ProfilesRow {
   id: string;
   email: string | null;
   full_name: string | null;
@@ -26,5 +26,5 @@ export interface ProfilesRow {
   updated_at: string | null;
 }
 
-export type ProfilesInsert = Partial<ProfilesRow>;
+type ProfilesInsert = Partial<ProfilesRow>;
 export type ProfilesUpdate = ProfilesInsert;

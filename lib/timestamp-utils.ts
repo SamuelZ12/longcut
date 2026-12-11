@@ -3,13 +3,8 @@
 // More specific regex to avoid false matches with version numbers, ratios, etc.
 // Matches timestamps in context (whitespace, brackets, commas, or start/end of string)
 // Updated to handle comma-separated timestamps like (12:20, 28:02)
-export const TIMESTAMP_REGEX = /(?:^|\s|[\[(,])(\d{1,2}:\d{1,2}(?::\d{1,2})?)(?:[\]),]|\s|$)/g;
-
-export const TIMESTAMP_RANGE_REGEX = /\[?((?:\d{1,2}:)?\d{1,2}:\d{1,2})-((?:\d{1,2}:)?\d{1,2}:\d{1,2})\]?/;
+const TIMESTAMP_REGEX = /(?:^|\s|[\[(,])(\d{1,2}:\d{1,2}(?::\d{1,2})?)(?:[\]),]|\s|$)/g;
 export const STRICT_TIMESTAMP_RANGE_REGEX = /^\[?((?:\d{1,2}:)?\d{1,2}:\d{1,2})-((?:\d{1,2}:)?\d{1,2}:\d{1,2})\]?$/;
-
-// Legacy regex for backward compatibility (if needed)
-export const TIMESTAMP_REGEX_LEGACY = /(?:[\[(])?\b(\d{1,2}:\d{1,2}(?::\d{1,2})?)\b(?:[\])])?/g;
 
 /**
  * Parse timestamp string (MM:SS or HH:MM:SS) to seconds
@@ -31,20 +26,6 @@ export function parseTimestamp(timestamp: string): number | null {
   if (seconds < 0 || seconds >= 60) return null;
   
   return hours * 3600 + minutes * 60 + seconds;
-}
-
-/**
- * Format seconds to timestamp string (MM:SS or HH:MM:SS)
- */
-export function formatTimestamp(totalSeconds: number): string {
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = Math.floor(totalSeconds % 60);
-  
-  if (hours > 0) {
-    return `${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-  }
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`;
 }
 
 /**
@@ -70,14 +51,6 @@ export function extractTimestamps(text: string): Array<{ text: string; seconds: 
   }
   
   return timestamps;
-}
-
-/**
- * Check if a string looks like a timestamp
- */
-export function isTimestamp(text: string): boolean {
-  const trimmed = text.trim();
-  return parseTimestamp(trimmed) !== null;
 }
 
 export function parseTimestampRange(range: string): { start: number; end: number } | null {
