@@ -285,6 +285,25 @@ it('optional persistence has its own deadline and cannot hold primary highlights
   expect(screen.queryByRole('heading', { name: 'Service temporarily unavailable' })).toBeNull();
 });
 
+it('slow AI generation is awaited past 60 seconds', async () => {
+  vi.useFakeTimers(); state.cacheStatus = 200; state.cache = cached(null);
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+  const signals: Record<string, AbortSignal> = {};
+  vi.mocked(fetch).mockImplementation((input, options) => {
+    const url = String(input);
+    if (url === '/api/video-analysis' || url === '/api/generate-summary') {
+      state.paid(url); signals[url] = options!.signal!; return new Promise(() => {});
+    }
+    return originalFetch(input, options);
+  });
+  render(<AnalyzePage />); await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate missing summary' })); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate highlights' })); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(150000); });
+  expect(signals['/api/generate-summary'].aborted).toBe(false);
+  expect(signals['/api/video-analysis'].aborted).toBe(false);
+});
+
 it('optional questions deadline remains independent after primary highlights complete', async () => {
   vi.useFakeTimers(); state.cacheStatus = 200; state.cache = cached();
   const originalFetch = vi.mocked(fetch).getMockImplementation()!;
