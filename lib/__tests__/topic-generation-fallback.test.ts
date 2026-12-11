@@ -44,15 +44,6 @@ function withMockFetch<T>(mockFetch: typeof fetch, run: () => Promise<T>) {
   });
 }
 
-function createTranscript(durationSeconds: number) {
-  return [
-    {
-      start: 0,
-      duration: durationSeconds,
-      text: 'A short transcript segment for testing.',
-    },
-  ];
-}
 
 test('retryProviderBackedTopicGeneration tries another configured provider before giving up', async () => {
   const attemptedProviders: string[] = [];
@@ -148,12 +139,11 @@ test('generateStructuredContent keeps explicit provider attempts on one provider
   assert.match(requestedUrls[0], /minimax/i);
 });
 
-test('getProviderBackedTopicModel uses the fast model for short smart-video retries', () => {
+test('getProviderBackedTopicModel uses the pro model for smart mode', () => {
   assert.equal(
     getProviderBackedTopicModel({
       provider: 'grok' satisfies ProviderKey,
       mode: 'smart',
-      transcript: createTranscript(30),
     }),
     'grok-4-1-fast-non-reasoning'
   );

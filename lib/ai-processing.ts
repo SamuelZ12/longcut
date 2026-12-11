@@ -82,7 +82,6 @@ interface RetryProviderBackedTopicGenerationOptions<T> {
 interface ProviderBackedTopicModelOptions {
   provider: ProviderKey;
   mode: TopicGenerationMode;
-  transcript: TranscriptSegment[];
   fastModel?: string;
   proModel?: string;
 }
@@ -661,20 +660,9 @@ export function getProviderBackedTopicModel(
   options: ProviderBackedTopicModelOptions
 ): string {
   const providerModelDefaults = getProviderModelDefaults(options.provider);
-  const fastModel = options.fastModel ?? providerModelDefaults.fastModel;
-  const proModel = options.proModel ?? providerModelDefaults.proModel;
-  const videoDurationSeconds =
-    options.transcript.length > 0
-      ? options.transcript[options.transcript.length - 1].start +
-        options.transcript[options.transcript.length - 1].duration
-      : 0;
-  const isShortVideo = videoDurationSeconds <= 30 * 60;
-
-  if (options.mode !== 'smart') {
-    return fastModel;
-  }
-
-  return isShortVideo ? fastModel : proModel;
+  return options.mode === 'smart'
+    ? options.proModel ?? providerModelDefaults.proModel
+    : options.fastModel ?? providerModelDefaults.fastModel;
 }
 
 function filterExcludedTopics(
@@ -788,7 +776,6 @@ async function generateProviderBackedTopicsFromTranscript(
   const smartModeModel = getProviderBackedTopicModel({
     provider,
     mode,
-    transcript,
     fastModel,
     proModel
   });
@@ -1202,7 +1189,6 @@ export async function generateTopicsFromTranscript(
     getProviderBackedTopicModel({
       provider: providerRetryResult.providerUsed,
       mode,
-      transcript,
       fastModel: options.fastModel,
       proModel: options.proModel
     });

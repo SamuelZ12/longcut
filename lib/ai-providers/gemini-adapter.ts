@@ -8,11 +8,7 @@ import { initialAIAttempt } from '../initial-ai-context';
 import type { ProviderAdapter, ProviderGenerateParams, ProviderGenerateResult } from './types';
 
 const PROVIDER_NAME = 'gemini';
-const MODEL_CASCADE = [
-  'gemini-2.5-flash-lite',
-  'gemini-3-flash',
-  'gemini-3-pro',
-] as const;
+const MODEL_CASCADE = ['gemini-2.5-flash-lite', 'gemini-4-hydrogen'] as const;
 
 type GeminiModel = (typeof MODEL_CASCADE)[number];
 
@@ -130,10 +126,15 @@ function convertToGeminiSchema(jsonSchema: any): any {
   return { type: SchemaType.STRING };
 }
 
-function buildGenerationConfig(params: ProviderGenerateParams): GenerationConfig {
-  const config: GenerationConfig = {};
+function buildGenerationConfig(
+  params: ProviderGenerateParams,
+  modelName: GeminiModel
+): GenerationConfig & { thinkingConfig?: { thinkingLevel: 'low' } } {
+  const config: GenerationConfig & { thinkingConfig?: { thinkingLevel: 'low' } } = {};
 
-  if (typeof params.temperature === 'number') {
+  if (modelName.startsWith('gemini-4')) {
+    config.thinkingConfig = { thinkingLevel: 'low' };
+  } else if (typeof params.temperature === 'number') {
     config.temperature = params.temperature;
   }
   if (typeof params.topP === 'number') {
@@ -216,7 +217,7 @@ export function createGeminiAdapter(): ProviderAdapter {
 
       for (const modelName of models) {
         try {
-          const generationConfig = buildGenerationConfig(params);
+          const generationConfig = buildGenerationConfig(params, modelName);
           const model = genAI.getGenerativeModel({
             model: modelName,
             generationConfig,

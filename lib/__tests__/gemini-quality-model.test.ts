@@ -5,7 +5,6 @@ import { getProviderBackedTopicModel } from '../ai-processing';
 import { generateStructuredContent, getProviderModelDefaults } from '../ai-providers';
 import { createGeminiAdapter } from '../ai-providers/gemini-adapter';
 
-const shortTranscript = [{ text: 'A useful insight.', start: 0, duration: 600 }];
 const noModelOverrides = { AI_DEFAULT_MODEL: undefined, AI_FAST_MODEL: undefined, AI_PRO_MODEL: undefined };
 
 test('Gemini keeps Flash-Lite for fast work and uses Hydrogen for quality work', async () => {
@@ -21,7 +20,7 @@ test('Gemini keeps Flash-Lite for fast work and uses Hydrogen for quality work',
 test('smart highlights on a short video use the quality model', async () => {
   await withEnv({ AI_PROVIDER: 'gemini', ...noModelOverrides }, async () => {
     assert.equal(
-      getProviderBackedTopicModel({ provider: 'gemini', mode: 'smart', transcript: shortTranscript }),
+      getProviderBackedTopicModel({ provider: 'gemini', mode: 'smart' }),
       'gemini-4-hydrogen'
     );
   });

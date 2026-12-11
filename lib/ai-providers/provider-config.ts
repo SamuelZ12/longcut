@@ -12,6 +12,10 @@ const PROVIDER_DEFAULT_MODELS: Record<ProviderKey, string> = {
   openai: 'gpt-5-mini',
 };
 
+const PROVIDER_PRO_MODELS: Partial<Record<ProviderKey, string>> = {
+  gemini: 'gemini-4-hydrogen',
+};
+
 const PROVIDER_BEHAVIORS: Record<ProviderKey, ProviderBehavior> = {
   grok: {
     forceFullTranscriptTopicGeneration: true,
@@ -87,7 +91,8 @@ export function getProviderModelDefaults(preferred?: string): {
   const defaultModel =
     process.env.AI_DEFAULT_MODEL ?? getProviderDefaultModel(providerKey);
   const fastModel = process.env.AI_FAST_MODEL ?? defaultModel;
-  const proModel = process.env.AI_PRO_MODEL ?? fastModel;
+  const proModel =
+    process.env.AI_PRO_MODEL ?? PROVIDER_PRO_MODELS[providerKey] ?? fastModel;
 
   return {
     defaultModel,

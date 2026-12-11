@@ -132,7 +132,7 @@ export async function generateStructuredContent(
         try {
           const fallbackAdapter = ensureProvider(fallbackKey);
           console.log(`[AI Provider] Using fallback provider: ${fallbackKey}`);
-          return await fallbackAdapter.generate(rest);
+          return await fallbackAdapter.generate({ ...rest, model: undefined });
         } catch (fallbackError) {
           console.error(`[AI Provider] Fallback provider ${fallbackKey} also failed:`, fallbackError);
           // Throw the original error if fallback also fails
