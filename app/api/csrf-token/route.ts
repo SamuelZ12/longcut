@@ -7,7 +7,8 @@ import {
 import { withSecurity } from '@/lib/security-middleware';
 
 /**
- * Endpoint to get a CSRF token for authenticated sessions
+ * Endpoint to get a CSRF token. Guests need one too: /api/analysis-intents
+ * accepts guests and requires CSRF.
  */
 async function handler(request: NextRequest) {
   const existingToken = request.cookies.get('csrf-token')?.value ?? null;
@@ -25,8 +26,4 @@ async function handler(request: NextRequest) {
   return response;
 }
 
-// Only authenticated users need CSRF tokens
-export const GET = withSecurity(handler, {
-  requireAuth: true,
-  allowedMethods: ['GET']
-});
+export const GET = withSecurity(handler, { allowedMethods: ['GET'] });
