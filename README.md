@@ -88,6 +88,8 @@ The project is a Next.js 15 + React 19 application that routes text generation t
 
 ## Local Development
 
+LongCut’s `npm run check` command runs type checks, linting, dead-code checks, and tests.
+
 ### Prerequisites
 
 - Node.js 22.12+ (required by Wrangler, which builds and deploys the Cloudflare Worker)
