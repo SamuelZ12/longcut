@@ -152,6 +152,8 @@ The dev server reaches out to YouTube and your configured AI provider(s) directl
 
 ## Developer Notes
 
+LongCut’s `npm run check` command checks types, runs ESLint, looks for unused code, and runs the tests.
+
 - All state-changing requests must go through `csrfFetch` so that `withSecurity` can validate the token.
 - Rate limiting records are stored in the `rate_limits` table; clear it when resetting dev limits.
 - Topic generation mode (`smart` vs `fast`) is persisted per-profile and synced via `useModePreference`.
