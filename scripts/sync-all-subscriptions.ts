@@ -1,6 +1,12 @@
+import { failure, syncValues, storePlan } from './lib/subscription';
+import { errorMessage } from '../lib/error-message';
 import { getStripeClient } from '../lib/stripe-client';
 import { createServiceRoleClient } from '../lib/supabase/admin';
-import { mapStripeSubscriptionToProfileUpdate } from '../lib/subscription-manager';
+
+if (process.argv.length !== 2) {
+  console.error('❌ Usage: npx tsx scripts/sync-all-subscriptions.ts');
+  process.exit(1);
+}
 
 async function syncAllSubscriptions() {
   const stripe = getStripeClient();
@@ -8,18 +14,19 @@ async function syncAllSubscriptions() {
 
   console.log('\n🔄 Syncing all subscriptions from Stripe to database...\n');
 
-  // Get all pro users from database
-  const { data: profiles, error: fetchError } = await supabase
+  // Never claim to have synced everyone if the API truncated the response.
+  const { data: profiles, count, error: fetchError } = await supabase
     .from('profiles')
-    .select('id, email, subscription_tier, subscription_status, cancel_at_period_end, stripe_subscription_id')
+    .select('id, email, updated_at, subscription_tier, subscription_status, cancel_at_period_end, stripe_subscription_id, subscription_current_period_start, subscription_current_period_end', { count: 'exact' })
     .eq('subscription_tier', 'pro')
     .not('stripe_subscription_id', 'is', null);
 
   if (fetchError || !profiles) {
-    console.error('❌ Failed to fetch profiles:', fetchError);
+    failure('❌ Failed to fetch profiles:', fetchError);
     return;
   }
 
+  if (count !== profiles.length) throw new Error('Incomplete list of subscriptions; no changes made');
   console.log(`Found ${profiles.length} pro subscriptions in database\n`);
 
   let synced = 0;
@@ -31,7 +38,6 @@ async function syncAllSubscriptions() {
       console.log(`\n📊 Processing: ${profile.email || profile.id}`);
       console.log(`   Subscription ID: ${profile.stripe_subscription_id}`);
 
-      // Fetch from Stripe
       const subscription = await stripe.subscriptions.retrieve(profile.stripe_subscription_id!);
 
       const dbCancelFlag = Boolean(profile.cancel_at_period_end);
@@ -40,35 +46,32 @@ async function syncAllSubscriptions() {
       console.log(`   Stripe: status=${subscription.status}, cancel_at_period_end=${stripeCancelFlag}`);
       console.log(`   DB: status=${profile.subscription_status}, cancel_at_period_end=${dbCancelFlag}`);
 
-      // Check if there's a mismatch
-      const hasMismatch =
-        profile.subscription_status !== subscription.status ||
-        dbCancelFlag !== stripeCancelFlag;
-
-      if (hasMismatch) {
-        mismatches++;
-        console.log(`   ⚠️  MISMATCH DETECTED - syncing...`);
-
-        const updatePayload = mapStripeSubscriptionToProfileUpdate(subscription);
-
-        const { error: updateError } = await supabase
-          .from('profiles')
-          .update(updatePayload)
-          .eq('id', profile.id);
-
-        if (updateError) {
-          console.error(`   ❌ Update failed:`, updateError.message);
-          errors++;
-        } else {
-          console.log(`   ✅ Synced successfully`);
-          synced++;
-        }
-      } else {
-        console.log(`   ✓ Already in sync`);
+      const update = syncValues(profile.id, subscription);
+      if (!subscription.metadata?.userId) {
+        const owner = await supabase.from('profiles').select('id').eq('stripe_subscription_id', subscription.id).single();
+        if (owner.error) throw new Error(`${owner.error.code}: ${owner.error.message}`);
+        if (owner.data?.id !== profile.id) throw new Error('No unique subscription owner');
+      }
+      const samePeriod = (['subscription_current_period_start', 'subscription_current_period_end'] as const)
+        .every(field => Date.parse(profile[field]) === Date.parse(update[field] ?? '') || profile[field] === update[field]);
+      if (samePeriod && profile.subscription_tier === update.subscription_tier &&
+          profile.subscription_status === update.subscription_status && dbCancelFlag === update.cancel_at_period_end) {
+        console.log('   ✓ Already in sync');
+        continue;
       }
 
-    } catch (error: any) {
-      console.error(`   ❌ Error:`, error.message);
+      mismatches++;
+      console.log('   ⚠️  MISMATCH DETECTED - syncing...');
+      const { error } = await storePlan(supabase, profile, subscription.id, update);
+      if (error) {
+        console.error('   ❌ Update failed:', error.message);
+        errors++;
+      } else {
+        console.log('   ✅ Synced successfully');
+        synced++;
+      }
+    } catch (error) {
+      console.error(`   ❌ Error:`, errorMessage(error));
       errors++;
     }
   }
@@ -79,7 +82,8 @@ async function syncAllSubscriptions() {
   console.log(`   Mismatches found: ${mismatches}`);
   console.log(`   Successfully synced: ${synced}`);
   console.log(`   Errors: ${errors}`);
+  if (errors) process.exitCode = 1;
   console.log('\n' + '='.repeat(60) + '\n');
 }
 
-syncAllSubscriptions().catch(console.error);
+syncAllSubscriptions().catch(failure);

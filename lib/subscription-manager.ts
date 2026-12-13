@@ -1,5 +1,3 @@
-import { createClient } from '@/lib/supabase/server';
-import { getStripeClient } from '@/lib/stripe-client';
 import type Stripe from 'stripe';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { required } from './supabase/result';
@@ -57,7 +55,21 @@ type Subscription = Awaited<ReturnType<typeof getUserSubscriptionStatus>>;
 function billingPeriod(subscription: Subscription, now: Date) {
   const { tier, currentPeriodStart, currentPeriodEnd, userCreatedAt } = subscription;
   if (tier === 'pro' && currentPeriodStart && currentPeriodEnd) {
-    return { periodStart: currentPeriodStart, periodEnd: currentPeriodEnd };
+    // Annual subscribers renew once a year but receive a fresh allowance each month.
+    let periodStart = currentPeriodStart;
+    const days = (currentPeriodEnd.getTime() - periodStart.getTime()) / DAY_MS;
+    if ((days >= 365 && days <= 366 || subscription.status === 'trialing' && days > 31) && periodStart <= now) {
+      for (let month = 1; month < 12; month++) {
+        // Always use the original anchor day, so February 29 can be followed by March 31.
+        const boundary = new Date(currentPeriodStart);
+        boundary.setUTCMonth(currentPeriodStart.getUTCMonth() + month + 1, 0);
+        boundary.setUTCDate(Math.min(currentPeriodStart.getUTCDate(), boundary.getUTCDate()));
+        if (boundary >= currentPeriodEnd) break;
+        if (boundary > now) return { periodStart, periodEnd: boundary };
+        periodStart = boundary;
+      }
+    }
+    return { periodStart, periodEnd: currentPeriodEnd };
   }
   if (!userCreatedAt) return { periodStart: new Date(now.getTime() - CYCLE_MS), periodEnd: now };
   const signup = userCreatedAt.getTime();
@@ -178,115 +190,74 @@ export function consumeImageCreditAtomic(options: CreditOptions) {
   return consumeCredit('image', options);
 }
 
-export async function addTopupCredits(
-  userId: string,
-  amount: number,
-  options?: { client?: DatabaseClient }
-): Promise<{ success: boolean; error?: string }> {
-  if (amount <= 0) {
-    return { success: false, error: 'INVALID_AMOUNT' };
-  }
+type BillingSubscription = Pick<Stripe.Subscription, 'id' | 'status' | 'cancel_at_period_end'> & {
+  items?: Stripe.Subscription['items'];
+  current_period_start?: number | null;
+  current_period_end?: number | null;
+};
 
-  const supabase = options?.client ?? (await createClient());
+// The local status constraint has one non-terminal inactive state.
+// Keep the plan ID for reactivation, but release it for a terminal plan.
+const planStatus: Record<Stripe.Subscription.Status, SubscriptionStatus> = {
+  active: 'active', trialing: 'trialing', past_due: 'past_due', incomplete: 'incomplete',
+  unpaid: 'incomplete', paused: 'incomplete', canceled: null, incomplete_expired: null,
+};
 
-  const { error } = await supabase.rpc('increment_topup_credits', {
-    p_user_id: userId,
-    p_amount: amount,
-  });
+export const endedPlan: ProfilesUpdate = {
+  subscription_tier: 'free', subscription_status: null, stripe_subscription_id: null,
+  subscription_current_period_start: null, subscription_current_period_end: null, cancel_at_period_end: false,
+};
 
-  if (error) {
-    console.error('increment_topup_credits RPC failed, falling back to manual update:', error);
-
-    const { data: profile, error: fetchError } = await supabase
-      .from('profiles')
-      .select('topup_credits')
-      .eq('id', userId)
-      .maybeSingle();
-
-    if (fetchError || !profile) {
-      console.error('Error fetching profile for manual top-up:', fetchError);
-      return { success: false, error: 'PROFILE_NOT_FOUND' };
-    }
-
-    const { error: updateError } = await supabase
-      .from('profiles')
-      .update({ topup_credits: (profile.topup_credits ?? 0) + amount })
-      .eq('id', userId);
-
-    if (updateError) {
-      console.error('Failed to update top-up credits manually:', updateError);
-      return { success: false, error: 'TOPUP_UPDATE_FAILED' };
-    }
-  }
-
-  return { success: true };
-}
-
-export async function createOrRetrieveStripeCustomer(
-  userId: string,
-  email: string
-): Promise<{ customerId: string; error?: string }> {
-  const supabase = await createClient();
-
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('stripe_customer_id, email')
-    .eq('id', userId)
-    .maybeSingle();
-
-  if (profile?.stripe_customer_id) {
-    return { customerId: profile.stripe_customer_id };
-  }
-
-  try {
-    const stripe = getStripeClient();
-    const customer = await stripe.customers.create({
-      email: email || profile?.email,
-      metadata: {
-        supabase_user_id: userId,
-      },
-    });
-
-    const { error: updateError } = await supabase
-      .from('profiles')
-      .update({ stripe_customer_id: customer.id })
-      .eq('id', userId);
-
-    if (updateError) {
-      console.error('Failed to persist Stripe customer ID:', updateError);
-    }
-
-    return { customerId: customer.id };
-  } catch (error) {
-    console.error('Error creating Stripe customer:', error);
-    return { customerId: '', error: 'FAILED_TO_CREATE_CUSTOMER' };
-  }
-}
-
-export function mapStripeSubscriptionToProfileUpdate(
-  subscription: Stripe.Subscription
-): ProfilesUpdate {
-  const currentPeriodStart = (subscription as Stripe.Subscription & {
-    current_period_start?: number | null;
-  }).current_period_start;
-
-  const currentPeriodEnd = (subscription as Stripe.Subscription & {
-    current_period_end?: number | null;
-  }).current_period_end;
-
-  const periodStart = currentPeriodStart
-    ? new Date(currentPeriodStart * 1000).toISOString()
-    : null;
-  const periodEnd = currentPeriodEnd
-    ? new Date(currentPeriodEnd * 1000).toISOString()
-    : null;
-
+export function mapStripeSubscriptionToProfileUpdate(subscription: BillingSubscription): ProfilesUpdate {
+  const status = planStatus[subscription.status];
+  if (status === null) return endedPlan;
+  // Checkout creates one recurring line. Mixed-interval plans have no single item period.
+  const items = subscription.items?.data;
+  const item = items?.length === 1 ? items[0] : undefined;
+  const iso = (time?: number | null) => time ? new Date(time * 1000).toISOString() : null;
   return {
     stripe_subscription_id: subscription.id,
     subscription_tier: 'pro',
-    subscription_status: (subscription.status as SubscriptionStatus) ?? null,
-    subscription_current_period_start: periodStart,
-    subscription_current_period_end: periodEnd,
+    subscription_status: status ?? 'incomplete',
+    subscription_current_period_start: iso(subscription.current_period_start ?? item?.current_period_start),
+    subscription_current_period_end: iso(subscription.current_period_end ?? item?.current_period_end),
     cancel_at_period_end: subscription.cancel_at_period_end ?? false,
   };
+}
+
+// Order both the Stripe read and write after observing the profile version.
+// Checkout confirmation and the two activation webhooks can all arrive together.
+export async function updateSubscription(client: SupabaseClient, userId: string, plan: Stripe.Subscription, stripe: Stripe) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data: profile } = await required('subscription', () => client.from('profiles')
+      .select('stripe_subscription_id, stripe_customer_id, cancel_at_period_end, subscription_current_period_end, updated_at')
+      .eq('id', userId).maybeSingle<ProfilesUpdate>());
+    if (!profile) return null;
+    const current = profile.stripe_subscription_id;
+    const fresh = await stripe.subscriptions.retrieve(plan.id);
+    const customer = typeof fresh.customer === 'string' ? fresh.customer : fresh.customer.id;
+    if (!['active', 'trialing'].includes(fresh.status) || (fresh.metadata?.userId && fresh.metadata.userId !== userId)) return false;
+    if (current && current !== fresh.id) {
+      if (profile.stripe_customer_id !== customer) return false;
+      // A legacy profile can retain its terminal ID. Old replacement sessions
+      // carried a trial ending exactly at the outgoing plan's renewal.
+      const old = await stripe.subscriptions.retrieve(current);
+      const owner = typeof old.customer === 'string' ? old.customer : old.customer.id;
+      if (owner !== customer || (old.metadata?.userId && old.metadata.userId !== userId)) return false;
+      const end = Date.parse(profile.subscription_current_period_end ?? '');
+      const replaces = fresh.metadata?.replaces;
+      const matches = replaces ? replaces === current : !!fresh.trial_end && fresh.trial_end === Math.floor(end / 1000);
+      if (old.status !== 'canceled' && old.status !== 'incomplete_expired' &&
+          !(matches && profile.cancel_at_period_end && old.cancel_at_period_end)) return false;
+    }
+    const values = { ...mapStripeSubscriptionToProfileUpdate(fresh), stripe_customer_id: customer };
+    const write = client.from('profiles').update(values, { count: 'exact' }).eq('id', userId);
+    if (current) write.eq('stripe_subscription_id', current);
+    else write.is('stripe_subscription_id', null);
+    if (profile.updated_at) write.eq('updated_at', profile.updated_at);
+    else write.is('updated_at', null);
+    const { count } = await required('subscription', () => write);
+    if (count === 1) return values;
+  }
+  throw dependencyUnavailable('subscription-changed');
 }

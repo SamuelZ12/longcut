@@ -1,116 +1,31 @@
 #!/usr/bin/env tsx
-/**
- * Update Stripe Product Description Script
- *
- * This script updates the LongCut Pro product description to show the correct
- * video limit (100 videos per month instead of 40).
- *
- * Usage:
- *   tsx scripts/update-product-description.ts
- *
- * Prerequisites:
- * - STRIPE_SECRET_KEY must be set in .env.local
- */
+import type Stripe from 'stripe';
+import { initializeStripe, loadStripeEnv, stripeDashboard } from './lib/stripe';
 
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
-import Stripe from 'stripe';
+loadStripeEnv();
 
-// Load .env.local file manually
-try {
-  const envPath = resolve(process.cwd(), '.env.local');
-  const envFile = readFileSync(envPath, 'utf-8');
-  envFile.split('\n').forEach(line => {
-    const trimmed = line.trim();
-    if (trimmed && !trimmed.startsWith('#')) {
-      const [key, ...valueParts] = trimmed.split('=');
-      if (key && valueParts.length > 0) {
-        const value = valueParts.join('=');
-        if (!process.env[key]) {
-          process.env[key] = value;
-        }
-      }
-    }
-  });
-} catch {
-  console.error('⚠️  Warning: Could not load .env.local file');
-  console.error('   Make sure environment variables are set via system or .env.local\n');
-}
-
-/**
- * Initialize Stripe client
- */
-function initializeStripe(): Stripe {
-  const secretKey = process.env.STRIPE_SECRET_KEY;
-
-  if (!secretKey) {
-    console.error('❌ Error: STRIPE_SECRET_KEY is not set');
-    console.error('   Please add it to your .env.local file');
-    console.error('   Get your key from: https://dashboard.stripe.com/test/apikeys\n');
-    process.exit(1);
-  }
-
-  if (!secretKey.startsWith('sk_')) {
-    console.error('❌ Error: STRIPE_SECRET_KEY must start with "sk_"');
-    console.error('   Current value does not appear to be a valid Stripe secret key\n');
-    process.exit(1);
-  }
-
-  return new Stripe(secretKey, {
-    apiVersion: '2024-10-28.acacia' as any,
-    typescript: true,
-    appInfo: {
-      name: 'LongCut',
-      version: '1.0.0',
-    },
-  });
-}
-
-/**
- * Find the LongCut Pro product
- */
 async function findLongCutProProduct(stripe: Stripe): Promise<Stripe.Product | null> {
-  try {
-    const products = await stripe.products.list({ limit: 100 });
-    const proProduct = products.data.find(
-      p => p.name.includes('LongCut Pro') || p.name.includes('Pro')
-    );
-    return proProduct || null;
-  } catch (error) {
-    console.error('❌ Error fetching products:', error);
-    return null;
+  const id = process.env.STRIPE_PRO_PRICE_ID;
+  if (!id) throw new Error('Set STRIPE_PRO_PRICE_ID');
+  const { product, active, recurring } = await stripe.prices.retrieve(id, { expand: ['product'] });
+  if (!active || recurring?.interval !== 'month' || recurring.interval_count !== 1 || recurring.usage_type === 'metered') {
+    throw new Error('STRIPE_PRO_PRICE_ID must be an active monthly licensed price');
   }
+  return typeof product === 'object' && !product.deleted && product.active ? product : null;
 }
 
-/**
- * Update product description
- */
-async function updateProductDescription(
-  stripe: Stripe,
-  productId: string,
-  oldDescription: string
-): Promise<void> {
-  // Replace 40 with 100 in the description
-  const newDescription = oldDescription.replace(
-    /(\d+)\s+videos?\s+per\s+month/i,
-    '100 videos per month'
-  );
+async function updateProductDescription(stripe: Stripe, productId: string, oldDescription: string) {
+  const matches = oldDescription.match(/\b\d+\s+videos?\s+per\s+month\b/gi);
+  if (matches?.length === 1 && /^100\s/.test(matches[0])) return;
+  if (matches?.length !== 1 || !/^40\s/.test(matches[0])) throw new Error('Unexpected product description; review manually');
 
-  if (oldDescription === newDescription) {
-    console.log('⚠️  Description already appears to be correct or does not match expected pattern');
-    console.log(`   Current: ${oldDescription}\n`);
-    return;
-  }
-
+  const newDescription = oldDescription.replace(matches[0], '100 videos per month');
   console.log('📝 Updating product description...');
   console.log(`   Old: ${oldDescription}`);
   console.log(`   New: ${newDescription}\n`);
 
   try {
-    await stripe.products.update(productId, {
-      description: newDescription,
-    });
-
+    await stripe.products.update(productId, { description: newDescription });
     console.log('✅ Product description updated successfully!\n');
   } catch (error) {
     if (error instanceof Error) {
@@ -122,20 +37,15 @@ async function updateProductDescription(
   }
 }
 
-/**
- * Main execution function
- */
 async function main() {
   console.log('🚀 Update Stripe Product Description\n');
   console.log('This script will update the LongCut Pro product description.\n');
 
-  // Initialize Stripe
   const stripe = initializeStripe();
 
-  const isTestMode = process.env.STRIPE_SECRET_KEY?.includes('_test_');
-  console.log(`ℹ️  Mode: ${isTestMode ? 'TEST' : 'LIVE'}\n`);
+  const { mode, url } = stripeDashboard();
+  console.log(`ℹ️  Mode: ${mode}\n`);
 
-  // Find the LongCut Pro product
   console.log('🔍 Searching for LongCut Pro product...\n');
   const product = await findLongCutProProduct(stripe);
 
@@ -155,23 +65,17 @@ async function main() {
     process.exit(1);
   }
 
-  // Update the description
   await updateProductDescription(stripe, product.id, product.description);
 
   console.log('🎉 Update complete!\n');
   console.log('📚 Next steps:');
   console.log('   1. Verify the change in your Stripe Dashboard');
 
-  const dashboardUrl = isTestMode
-    ? `https://dashboard.stripe.com/test/products/${product.id}`
-    : `https://dashboard.stripe.com/products/${product.id}`;
-
-  console.log(`      ${dashboardUrl}`);
+  console.log(`      ${url}/products/${product.id}`);
   console.log('   2. Test the subscription update flow to see the new description\n');
   console.log('✨ Done!\n');
 }
 
-// Run the script
 main().catch((error) => {
   console.error('💥 Unexpected error during update:', error);
   process.exit(1);

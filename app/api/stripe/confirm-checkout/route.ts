@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { apiError, requestFields } from '@/lib/api-error';
 import { z } from 'zod';
 
-import { getStripeClient } from '@/lib/stripe-client';
+import { checkoutPlan, getStripeClient, isStripeError } from '@/lib/stripe-client';
 import { createServiceRoleClient } from '@/lib/supabase/admin';
 import { withUser, type Viewer } from '@/lib/security-middleware';
-import { mapStripeSubscriptionToProfileUpdate } from '@/lib/subscription-manager';
+import { updateSubscription } from '@/lib/subscription-manager';
 import { processTopupCheckout } from '@/lib/stripe-topup';
-import type { ProfilesUpdate } from '@/lib/supabase/types';
 
 const requestSchema = z.object({
   sessionId: z.string().min(1, 'Missing checkout session'),
@@ -14,108 +14,48 @@ const requestSchema = z.object({
 
 async function handler(req: NextRequest, { user }: Viewer) {
   try {
-    const body = await req.json();
-    const { sessionId } = requestSchema.parse(body);
+    const input = requestSchema.safeParse(await requestFields(req));
+    if (!input.success) return apiError(400, input.error.issues[0]?.message ?? 'Invalid request');
 
     const stripe = getStripeClient();
-    const session = await stripe.checkout.sessions.retrieve(sessionId, {
+    const session = await stripe.checkout.sessions.retrieve(input.data.sessionId, {
       expand: ['subscription'],
+    }).catch(error => {
+      if (isStripeError(error) && error.code === 'resource_missing') return null;
+      throw error;
     });
 
-    if (!session) {
-      return NextResponse.json({ error: 'Checkout session not found' }, { status: 404 });
-    }
+    if (!session) return apiError(404, 'Checkout session not found');
 
     const sessionUserId = session.metadata?.userId;
-    if (!sessionUserId || sessionUserId !== user.id) {
-      return NextResponse.json({ error: 'Session does not belong to this user' }, { status: 403 });
-    }
+    if (!sessionUserId || sessionUserId !== user.id) return apiError(403, 'Session does not belong to this user');
 
     const serviceClient = createServiceRoleClient();
 
     if (session.mode === 'payment' && session.metadata?.priceType === 'topup') {
       const topupResult = await processTopupCheckout(session, serviceClient);
 
-      if (!topupResult) {
-        return NextResponse.json(
-          { error: 'Unable to process top-up purchase' },
-          { status: 400 }
-        );
-      }
-
-      return NextResponse.json({
-        updated: !topupResult.alreadyApplied,
-        type: 'topup',
-        creditsAdded: topupResult.creditsAdded,
-        totalCredits: topupResult.totalCredits,
-        alreadyApplied: topupResult.alreadyApplied,
-      });
+      if (!topupResult) return apiError(400, 'Unable to process top-up purchase');
+      return NextResponse.json({ updated: topupResult.creditsAdded > 0, type: 'topup', ...topupResult });
     }
 
-    if (session.mode !== 'subscription' || !session.subscription) {
-      return NextResponse.json({ status: 'noop', updated: false, type: 'unknown' });
+    const subscription = await checkoutPlan(stripe, session);
+    if (!subscription) return NextResponse.json({ status: 'noop', updated: false, type: 'unknown' });
+
+    const values = await updateSubscription(serviceClient, user.id, subscription, stripe);
+    if (values === false) return NextResponse.json({ status: 'noop', updated: false, type: 'unknown' });
+    if (!values) {
+      return NextResponse.json({ error: 'Profile not found', status: 'subscription_pending' }, { status: 404 });
     }
-
-    const subscription =
-      typeof session.subscription === 'string'
-        ? await stripe.subscriptions.retrieve(session.subscription)
-        : session.subscription;
-
-    if (!subscription) {
-      return NextResponse.json({ error: 'Subscription details unavailable' }, { status: 404 });
-    }
-
-    const updatePayload = {
-      ...mapStripeSubscriptionToProfileUpdate(subscription),
-      stripe_customer_id:
-        typeof session.customer === 'string'
-          ? session.customer
-          : session.customer?.id ?? null,
-    } satisfies ProfilesUpdate;
-
-    const { error, count } = await (serviceClient.from('profiles') as any)
-      .update(updatePayload)
-      .eq('id', user.id)
-      .select('*', { count: 'exact', head: true });
-
-    if (error) {
-      console.error('Failed to persist subscription via confirmation endpoint:', error);
-      return NextResponse.json({ error: 'Failed to update subscription' }, { status: 500 });
-    }
-
-    if (count === 0) {
-      console.error(`⚠️ Profile not found for user ${user.id} during checkout confirmation`);
-      return NextResponse.json({
-        error: 'Profile not found',
-        status: 'subscription_pending'
-      }, { status: 404 });
-    }
-
-    const subscriptionPeriods = subscription as {
-      current_period_start?: number | null;
-      current_period_end?: number | null;
-    };
-
     return NextResponse.json({
-      updated: true,
-      type: 'subscription',
-      tier: 'pro',
-      status: subscription.status,
-      cancelAtPeriodEnd: subscription.cancel_at_period_end ?? false,
-      currentPeriodStart: subscriptionPeriods.current_period_start
-        ? new Date(subscriptionPeriods.current_period_start * 1000).toISOString()
-        : null,
-      currentPeriodEnd: subscriptionPeriods.current_period_end
-        ? new Date(subscriptionPeriods.current_period_end * 1000).toISOString()
-        : null,
+      updated: true, type: 'subscription', tier: 'pro', status: values.subscription_status,
+      cancelAtPeriodEnd: values.cancel_at_period_end,
+      currentPeriodStart: values.subscription_current_period_start,
+      currentPeriodEnd: values.subscription_current_period_end,
     });
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.issues[0]?.message ?? 'Invalid request' }, { status: 400 });
-    }
-
     console.error('Error confirming checkout session:', error);
-    return NextResponse.json({ error: 'Failed to confirm checkout' }, { status: 500 });
+    return apiError(500, 'Failed to confirm checkout');
   }
 }
 

@@ -8,7 +8,7 @@ export type SubscriptionStatus =
   | 'trialing'
   | null;
 
-interface ProfilesRow {
+export interface ProfilesRow {
   id: string;
   email: string | null;
   full_name: string | null;
