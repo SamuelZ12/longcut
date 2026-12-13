@@ -37,7 +37,7 @@ const dialogs = {
     title: 'Sign up to continue',
     description: 'You\'ve used your free preview. Create a free account to unlock monthly credits.',
     benefits: [
-      '5 video analyses every 30 days',
+      '3 video analyses every 30 days',
       'Save videos, notes, and highlights across devices',
       'Upgrade anytime for 100 videos/month + Top-Up credits',
     ],
