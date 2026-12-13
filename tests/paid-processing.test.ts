@@ -210,6 +210,34 @@ describe('paid admission', () => {
     expect(peak).toBeLessThanOrEqual(6);
   });
 
+  it.each([
+    ['User location is not supported for the API use.', 200, 2],
+    ['Invalid response schema.', 500, 1],
+  ] as const)('handles Gemini summary rejection: %s', async (message, status, attempts) => {
+    const actual = await vi.importActual<typeof import('@/lib/ai-client')>('@/lib/ai-client');
+    vi.stubEnv('AI_PROVIDER', 'gemini');
+    vi.stubEnv('GEMINI_API_KEY', 'mock');
+    vi.stubEnv('MINIMAX_API_KEY', 'mock');
+    vi.stubEnv('MINIMAX_API_BASE_URL', '');
+    vi.stubEnv('XAI_API_KEY', undefined);
+    const content = JSON.stringify([0, 1, 2, 3].map(i => ({ label: `Idea ${i}`, insight: 'Details', timestamps: [`00:0${i}`] })));
+    state.upstream.mockResolvedValueOnce(Response.json({ error: { message } }, { status: 400, statusText: 'Bad Request' }));
+    if (attempts === 2) state.upstream.mockResolvedValueOnce(Response.json({ choices: [{ message: { content } }] }));
+    state.text.mockImplementation(actual.generateAIResponse);
+    try {
+      const response = await summary(request('generate-summary'));
+      expect(response.status).toBe(status);
+      expect(state.upstream).toHaveBeenCalledTimes(attempts);
+      expect(state.rpc.mock.calls.filter(([name]) => name === 'reserve_initial_ai_attempt')).toHaveLength(attempts);
+      if (status === 200) {
+        expect(state.upstream.mock.calls[1][0]).toContain('minimax');
+        expect((await response.json()).summaryContent).toContain('**Idea 3**: Details [00:03]');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('keeps all four takeaways when the model overflows a clock component', async () => {
     state.text.mockResolvedValue(JSON.stringify(['00:60', '02:76', '1:60:02', '90m3s'].map((timestamp, i) => ({
       label: `Idea ${i}`, insight: 'Details', timestamps: [timestamp],
