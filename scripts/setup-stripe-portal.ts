@@ -65,7 +65,7 @@ async function main() {
   console.log('This script will configure the Stripe Customer Portal for your application.\n');
   const stripe = initializeStripe();
   const portal = await stripe.billingPortal.configurations.list({ is_default: true, limit: 1 });
-  if (!portal.data[0]?.active) throw new Error('Initialize the default customer portal in the Stripe Dashboard first');
+  if (!portal.data[0]?.active) throw new Error(`Initialize the default portal at ${stripeDashboard().url}/settings/billing/portal and rerun setup`);
   await configure(stripe, portal.data[0]);
 
   console.log('🎉 Setup complete!\n');

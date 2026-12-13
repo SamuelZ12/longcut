@@ -48,7 +48,7 @@ async function handler(req: NextRequest, { user }: Viewer) {
       return NextResponse.json({ error: 'Profile not found', status: 'subscription_pending' }, { status: 404 });
     }
     return NextResponse.json({
-      updated: true, type: 'subscription', tier: 'pro', status: subscription.status,
+      updated: true, type: 'subscription', tier: 'pro', status: values.subscription_status,
       cancelAtPeriodEnd: values.cancel_at_period_end,
       currentPeriodStart: values.subscription_current_period_start,
       currentPeriodEnd: values.subscription_current_period_end,

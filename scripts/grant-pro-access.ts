@@ -8,7 +8,7 @@ Usage:
   npx tsx scripts/grant-pro-access.ts <email> [options]
 
 Options:
-  --expires <date>    Set expiration date (YYYY-MM-DD), default: 2099-12-31
+  --expires <date>    Set usage period end (YYYY-MM-DD); revoke access manually
   --credits <number>  Add bonus top-up credits (Pro only feature)
   --dry-run           Show what would happen without making changes
   --help              Show this help message
@@ -17,8 +17,8 @@ Examples:
   # Grant lifetime Pro access
   npx tsx scripts/grant-pro-access.ts user@example.com
 
-  # Grant Pro access until specific date
-  npx tsx scripts/grant-pro-access.ts user@example.com --expires 2025-12-31
+  # Set a manual grant period end (does not revoke access)
+  npx tsx scripts/grant-pro-access.ts user@example.com --expires 2030-12-31
 
   # Grant Pro + 50 bonus credits
   npx tsx scripts/grant-pro-access.ts user@example.com --credits 50

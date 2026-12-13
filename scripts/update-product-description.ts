@@ -6,19 +6,18 @@ loadStripeEnv();
 
 async function findLongCutProProduct(stripe: Stripe): Promise<Stripe.Product | null> {
   const id = process.env.STRIPE_PRO_PRICE_ID;
-  if (!id) return null;
+  if (!id) throw new Error('Set STRIPE_PRO_PRICE_ID');
   const { product, active, recurring } = await stripe.prices.retrieve(id, { expand: ['product'] });
-  if (!active || recurring?.interval !== 'month' || recurring.interval_count !== 1) return null;
+  if (!active || recurring?.interval !== 'month' || recurring.interval_count !== 1 || recurring.usage_type === 'metered') {
+    throw new Error('STRIPE_PRO_PRICE_ID must be an active monthly licensed price');
+  }
   return typeof product === 'object' && !product.deleted && product.active ? product : null;
 }
 
 async function updateProductDescription(stripe: Stripe, productId: string, oldDescription: string) {
   const matches = oldDescription.match(/\b\d+\s+videos?\s+per\s+month\b/gi);
-  if (matches?.length !== 1 || !/^40\s/.test(matches[0])) {
-    console.log('⚠️  Description already appears to be correct or does not match expected pattern');
-    console.log(`   Current: ${oldDescription}\n`);
-    return;
-  }
+  if (matches?.length === 1 && /^100\s/.test(matches[0])) return;
+  if (matches?.length !== 1 || !/^40\s/.test(matches[0])) throw new Error('Unexpected product description; review manually');
 
   const newDescription = oldDescription.replace(matches[0], '100 videos per month');
   console.log('📝 Updating product description...');

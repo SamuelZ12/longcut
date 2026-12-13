@@ -14,37 +14,42 @@ async function main() {
   const stripe = dashboardClient(secretKey);
   const { mode } = stripeDashboard();
   console.log(`🚀 Creating new prices in ${mode} mode\n`);
-  async function product(explicit?: string, priceId?: string) {
-    const ref = explicit || (priceId && (await stripe.prices.retrieve(priceId)).product);
+  async function product(recurring: boolean, explicit?: string, priceId?: string) {
+    const price = !explicit && priceId ? await stripe.prices.retrieve(priceId) : null;
+    if (price && (!price.active || !!price.recurring !== recurring || price.recurring?.usage_type === 'metered')) {
+      throw new Error('Expected a licensed Pro price and one-time top-up price');
+    }
+    const ref = explicit || price?.product;
     if (!ref) throw new Error('Configure existing price IDs or set STRIPE_PRO_PRODUCT_ID and STRIPE_TOPUP_PRODUCT_ID');
     const item = await stripe.products.retrieve(typeof ref === 'string' ? ref : ref.id);
     if (!item.active) throw new Error('Inactive Stripe product');
     return item;
   }
-  const proProduct = await product(process.env.STRIPE_PRO_PRODUCT_ID, process.env.STRIPE_PRO_PRICE_ID);
-  const topupProduct = await product(process.env.STRIPE_TOPUP_PRODUCT_ID, process.env.STRIPE_TOPUP_PRICE_ID);
+  const [proProduct, topupProduct] = await Promise.all([
+    product(true, process.env.STRIPE_PRO_PRODUCT_ID, process.env.STRIPE_PRO_PRICE_ID),
+    product(false, process.env.STRIPE_TOPUP_PRODUCT_ID, process.env.STRIPE_TOPUP_PRICE_ID),
+  ]);
   if (proProduct.id === topupProduct.id) throw new Error('Top-ups and subscriptions require different products');
 
-  console.log(`📦 Found Pro product: ${proProduct.name} (${proProduct.id})`);
-  console.log('\nCreating monthly price: $9.99/month...');
-  const monthlyPrice = await stripe.prices.create({
-    product: proProduct.id, unit_amount: 999, currency: 'usd',
-    recurring: { interval: 'month' }, nickname: 'Pro Monthly - $9.99',
-  }, { idempotencyKey: `longcut/${proProduct.id}/monthly-999` });
-  console.log(`✅ Created: ${monthlyPrice.id}`);
-  console.log('Creating annual price: $99.99/year...');
-  const annualPrice = await stripe.prices.create({
-    product: proProduct.id, unit_amount: 9999, currency: 'usd',
-    recurring: { interval: 'year' }, nickname: 'Pro Annual - $99.99',
-  }, { idempotencyKey: `longcut/${proProduct.id}/annual-9999` });
-  console.log(`✅ Created: ${annualPrice.id}`);
-
-  console.log('Creating top-up price: $2.99...');
-  const topupPrice = await stripe.prices.create({
-    product: topupProduct.id, unit_amount: 299, currency: 'usd',
-    nickname: 'Top-Up Credits - $2.99', metadata: { credits: '20' },
-  }, { idempotencyKey: `longcut/${topupProduct.id}/topup-299` });
-  console.log(`✅ Created: ${topupPrice.id}`);
+  async function ensurePrice(product: string, unit_amount: number, interval?: 'month' | 'year') {
+    const credits = interval ? undefined : '20';
+    const key = `longcut/${product}/usd/${unit_amount}/${interval ?? credits}`;
+    const existing = await stripe.prices.list({ lookup_keys: [key], limit: 1 });
+    const price = existing.data[0] ?? await stripe.prices.create({
+      product, unit_amount, currency: 'usd', lookup_key: key,
+      ...(interval ? { recurring: { interval } } : { metadata: { credits: '20' } }),
+    }, { idempotencyKey: key });
+    const current = await stripe.prices.retrieve(price.id);
+    if (!current.active || current.product !== product || current.currency !== 'usd' || current.unit_amount !== unit_amount ||
+        current.recurring?.interval !== interval || current.recurring?.usage_type === 'metered' ||
+        (interval ? current.recurring?.interval_count !== 1 : current.metadata.credits !== credits)) {
+      throw new Error(`Check conflicting Stripe price ${current.id}`);
+    }
+    return current;
+  }
+  const monthlyPrice = await ensurePrice(proProduct.id, 999, 'month');
+  const annualPrice = await ensurePrice(proProduct.id, 9999, 'year');
+  const topupPrice = await ensurePrice(topupProduct.id, 299);
 
   console.log('\n🎉 Success! New prices created:\n');
   console.log(`Monthly Price ID:  ${monthlyPrice.id}`);

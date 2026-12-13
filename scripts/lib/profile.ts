@@ -76,9 +76,9 @@ async function updateProfile({ email, credits, dryRun, pro, expires }: ReturnTyp
     ? 'id, email, subscription_tier, subscription_status, subscription_current_period_end, topup_credits, stripe_customer_id, stripe_subscription_id'
     : 'id, email, subscription_tier, subscription_status, topup_credits';
   console.log(`\n🔍 Looking up user: ${email}`);
-  const { data: profile, error } = await client.from('profiles').select(`${fields}, updated_at`).eq('email', email).single<ProfilesRow>();
-  if (error && error.code !== 'PGRST116') throw error;
-  if (error || !profile) {
+  const { data: profile, error } = await client.from('profiles').select(`${fields}, updated_at`).eq('email', email).maybeSingle<ProfilesRow>();
+  if (error) throw error;
+  if (!profile) {
     console.error(`❌ Error: User not found with email: ${email}`);
     console.error('   Make sure the user has logged in at least once to create a profile.');
     process.exitCode = 1;
@@ -92,12 +92,12 @@ async function updateProfile({ email, credits, dryRun, pro, expires }: ReturnTyp
     if (profile.stripe_subscription_id) throw new Error('Cannot replace a Stripe subscription with a manual grant');
     updates.subscription_tier = 'pro';
     updates.subscription_status = 'active';
-    updates.subscription_current_period_start = start;
+    if (profile.subscription_tier !== 'pro') updates.subscription_current_period_start = start;
     updates.subscription_current_period_end = expires.toISOString();
     updates.cancel_at_period_end = false;
     console.log(`  Subscription Tier: ${profile.subscription_tier || 'none'} → pro`);
     console.log(`  Subscription Status: ${profile.subscription_status || 'none'} → active`);
-    console.log(`  Period Start: ${start}`);
+    if (updates.subscription_current_period_start) console.log(`  Period Start: ${start}`);
     console.log(`  Period End: ${profile.subscription_current_period_end || 'none'} → ${expires.toISOString()}`);
   }
   if (credits) {
@@ -120,7 +120,7 @@ async function updateProfile({ email, credits, dryRun, pro, expires }: ReturnTyp
   }
   const result = await write.select(fields).single<ProfilesRow>();
   if (result.error) {
-    console.error('❌ Error updating profile:', result.error);
+    console.error('❌ Error updating profile:', result.error.code === 'PGRST116' ? 'Profile changed; retry the command.' : result.error);
     process.exitCode = 1;
     return;
   }
@@ -130,7 +130,7 @@ async function updateProfile({ email, credits, dryRun, pro, expires }: ReturnTyp
   const endDay = expires.toISOString().slice(0, 10);
   console.log(endDay === lifetime
     ? '   (Lifetime access granted)'
-    : `   (Access expires: ${endDay})`);
+    : `   (Period ends: ${endDay}. Revoke manually; renewal grace does not expire access.)`);
 }
 
 export function runProfileCommand(command: Command, help: string) {

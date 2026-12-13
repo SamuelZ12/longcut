@@ -80,6 +80,7 @@ it.each([
   ['2024-02-29T12:00:00Z', '2024-02-29', '2024-03-31'],
   ['2024-04-30T23:00:00Z', '2024-04-30', '2024-05-31'],
   ['2025-01-18T00:00:00Z', '2024-12-31', '2025-01-31'],
+  ['2025-01-31T12:00:00Z', '2024-12-31', '2025-01-31'],
 ])('keeps the annual renewal and monthly usage dates separate on %s', async (at, start, end) => {
   const renewal = '2025-01-31T12:00:00.000Z';
   const profile = mapStripeSubscriptionToProfileUpdate({
@@ -132,3 +133,10 @@ it.each(['active', 'trialing', 'past_due'])(
     }
   },
 );
+
+it('keeps monthly allowances for legacy replacements on a long trial', async () => {
+  const options = account({ subscription_tier: 'pro', subscription_status: 'trialing',
+    subscription_current_period_start: '2026-01-04', subscription_current_period_end: '2026-07-23' }, 0);
+  const { summary } = await getSubscriptionSummary('a', options);
+  expect(summary.period).toEqual({ start: '2026-04-04T00:00:00.000Z', end: '2026-05-04T00:00:00.000Z' });
+});

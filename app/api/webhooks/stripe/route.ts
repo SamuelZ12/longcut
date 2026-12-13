@@ -55,6 +55,8 @@ async function dispatch(event: Stripe.Event, client: SupabaseClient, stripe: Str
     case 'checkout.session.completed':
       return checkout(event.data.object, client, stripe);
     case 'customer.subscription.created':
+    case 'customer.subscription.paused':
+    case 'customer.subscription.resumed':
     case 'customer.subscription.updated': {
       // Delivery order is independent of the subscription's current state.
       const current = await stripe.subscriptions.retrieve(event.data.object.id);
@@ -90,18 +92,26 @@ async function checkout(session: Stripe.Checkout.Session, client: SupabaseClient
   if (session.mode === 'payment') return processTopupCheckout(session, client);
   const userId = session.metadata?.userId;
   const subscription = await checkoutPlan(stripe, session);
-  if (!userId || !subscription || !await applyPlan(client, userId, subscription, stripe)) return;
+  if (!userId || !subscription) return;
+  const applied = await applyPlan(client, userId, subscription, stripe);
+  if (!applied) return;
   await AuditLogger.log({
     userId, action: 'SUBSCRIPTION_CREATED', resourceType: 'subscription', resourceId: subscription.id,
-    details: { tier: 'pro', status: subscription.status },
+    details: { tier: 'pro', status: applied.subscription_status },
   }, client);
 }
 
 async function subscriptionChanged(subscription: Stripe.Subscription, client: SupabaseClient, stripe: Stripe, activation = false) {
-  const { id, metadata, status, cancel_at_period_end } = subscription;
-  const values = mapStripeSubscriptionToProfileUpdate(subscription);
+  const { id, metadata, status } = subscription;
+  let values = mapStripeSubscriptionToProfileUpdate(subscription);
   if (values.subscription_tier === 'free') {
     const userId = await patchCurrent(client, subscription, endedPlan);
+    if (!userId && metadata?.userId) {
+      // Invalidate a concurrent first activation even if it has not installed
+      // its ID yet. The profiles trigger advances updated_at on every write.
+      checked(await client.from('profiles').update({ stripe_subscription_id: null })
+        .eq('id', metadata.userId).is('stripe_subscription_id', null));
+    }
     if (userId) await AuditLogger.log({
       userId, action: 'SUBSCRIPTION_CANCELED', resourceType: 'subscription', resourceId: id,
       details: { downgradedToFree: true },
@@ -110,7 +120,10 @@ async function subscriptionChanged(subscription: Stripe.Subscription, client: Su
   }
   let userId = metadata?.userId;
   if (activation && userId) {
-    if (!['active', 'trialing'].includes(status) || !await applyPlan(client, userId, subscription, stripe)) return;
+    if (!['active', 'trialing'].includes(status)) return;
+    const applied = await applyPlan(client, userId, subscription, stripe);
+    if (!applied) return;
+    values = applied;
   } else {
     userId = await patchCurrent(client, subscription, values);
     if (!userId) {
@@ -121,7 +134,7 @@ async function subscriptionChanged(subscription: Stripe.Subscription, client: Su
   }
   return AuditLogger.log({
     userId, action: 'SUBSCRIPTION_UPDATED', resourceType: 'subscription', resourceId: id,
-    details: { status, cancelAtPeriodEnd: cancel_at_period_end },
+    details: { status: values.subscription_status, cancelAtPeriodEnd: values.cancel_at_period_end },
   }, client);
 }
 
@@ -130,7 +143,9 @@ async function invoicePaid(invoice: Stripe.Invoice, client: SupabaseClient, stri
   const subscriptionId = stripeId(ref ?? invoice.parent?.subscription_details?.subscription);
   if (!subscriptionId) return;
   const plan = await stripe.subscriptions.retrieve(subscriptionId);
-  const userId = await patchCurrent(client, plan, mapStripeSubscriptionToProfileUpdate(plan));
+  const values = mapStripeSubscriptionToProfileUpdate(plan);
+  if (values.subscription_tier === 'free') return subscriptionChanged(plan, client, stripe);
+  const userId = await patchCurrent(client, plan, values);
   if (!paid && userId) {
     await AuditLogger.log({
       userId, action: 'PAYMENT_FAILED', resourceType: 'invoice',

@@ -14,10 +14,10 @@ async function syncAllSubscriptions() {
 
   console.log('\n🔄 Syncing all subscriptions from Stripe to database...\n');
 
-  // Get all pro users from database
-  const { data: profiles, error: fetchError } = await supabase
+  // Never claim to have synced everyone if the API truncated the response.
+  const { data: profiles, count, error: fetchError } = await supabase
     .from('profiles')
-    .select('id, email, updated_at, subscription_tier, subscription_status, cancel_at_period_end, stripe_subscription_id, subscription_current_period_start, subscription_current_period_end')
+    .select('id, email, updated_at, subscription_tier, subscription_status, cancel_at_period_end, stripe_subscription_id, subscription_current_period_start, subscription_current_period_end', { count: 'exact' })
     .eq('subscription_tier', 'pro')
     .not('stripe_subscription_id', 'is', null);
 
@@ -26,6 +26,7 @@ async function syncAllSubscriptions() {
     return;
   }
 
+  if (count !== profiles.length) throw new Error('Incomplete list of subscriptions; no changes made');
   console.log(`Found ${profiles.length} pro subscriptions in database\n`);
 
   let synced = 0;
@@ -48,7 +49,8 @@ async function syncAllSubscriptions() {
       const update = syncValues(profile.id, subscription);
       if (!subscription.metadata?.userId) {
         const owner = await supabase.from('profiles').select('id').eq('stripe_subscription_id', subscription.id).single();
-        if (owner.error || owner.data?.id !== profile.id) throw new Error('No unique subscription owner');
+        if (owner.error) throw new Error(`${owner.error.code}: ${owner.error.message}`);
+        if (owner.data?.id !== profile.id) throw new Error('No unique subscription owner');
       }
       const samePeriod = (['subscription_current_period_start', 'subscription_current_period_end'] as const)
         .every(field => Date.parse(profile[field]) === Date.parse(update[field] ?? '') || profile[field] === update[field]);

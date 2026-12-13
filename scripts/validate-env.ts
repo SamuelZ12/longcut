@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 import { loadLocalEnv } from './lib/env';
-import { getEffectiveProviderKey, providers } from '../lib/ai-providers/provider-config';
+import { getEffectiveProviderKey, normalizeProviderKey, providers } from '../lib/ai-providers/provider-config';
 import { dashboardClient, stripeDashboard } from './lib/stripe';
 
 loadLocalEnv(false);
@@ -29,6 +29,13 @@ function validate() {
     .filter(([, value]) => !value?.trim())
     .map(([key]) => `Missing recommended environment variable: ${key}`);
 
+  if (recommended.AI_PROVIDER?.trim() && !normalizeProviderKey(recommended.AI_PROVIDER)) errors.push('Unknown AI_PROVIDER');
+  if (env.STRIPE_SECRET_KEY?.startsWith('sk_live_') && !env.NEXT_PUBLIC_APP_URL?.startsWith('https://')) {
+    errors.push('Live Stripe requires an HTTPS NEXT_PUBLIC_APP_URL');
+  }
+  if (env.STRIPE_PRO_PRICE_ID && env.STRIPE_PRO_PRICE_ID === env.STRIPE_PRO_ANNUAL_PRICE_ID) {
+    errors.push('Monthly and annual prices must differ');
+  }
   const provider = getEffectiveProviderKey();
   if (!Object.values(providers).some(({ env: key }) => env[key]?.trim())) {
     errors.push('Missing AI provider key: set MINIMAX_API_KEY for MiniMax, XAI_API_KEY for Grok, GEMINI_API_KEY for Gemini, or OPENAI_API_KEY for OpenAI.');

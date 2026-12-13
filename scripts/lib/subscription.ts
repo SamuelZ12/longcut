@@ -57,6 +57,11 @@ export function syncValues(userId: string, plan: Parameters<typeof mapStripeSubs
   if (plan.metadata?.userId && plan.metadata.userId !== userId) throw new Error('Subscription owner mismatch');
   const values = mapStripeSubscriptionToProfileUpdate(plan);
   if (values.stripe_subscription_id && (!values.subscription_current_period_start || !values.subscription_current_period_end)) {
+    if (values.subscription_status === 'incomplete') {
+      delete values.subscription_current_period_start;
+      delete values.subscription_current_period_end;
+      return values;
+    }
     throw new Error('No unambiguous subscription period');
   }
   return values;

@@ -36,6 +36,7 @@ const request = (signature = 'signature') => new NextRequest('http://localhost/a
 const records: string[] = [];
 const writes: Record<string, unknown>[] = [];
 let profileCount: number;
+let conflict = false;
 let currentPlan: string | null;
 let scheduled = false;
 let failure: boolean;
@@ -52,6 +53,7 @@ beforeEach(() => {
   writes.length = 0;
   profileCount = 1;
   scheduled = false;
+  conflict = false;
   currentPlan = 'plan';
   failure = false;
   duplicateEvent = false;
@@ -82,6 +84,11 @@ beforeEach(() => {
         return Response.json([], { headers: { 'content-range': '*/0' } });
       }
       if (plan && plan !== (currentPlan ? 'eq.' + currentPlan : 'is.null')) return Response.json([], { headers: { 'content-range': '*/0' } });
+      if (conflict) {
+        conflict = false;
+        currentPlan = 'plan';
+        return Response.json([], { headers: { 'content-range': '*/0' } });
+      }
       writes.push(JSON.parse(String(options.body)));
       const requested = new Headers(options.headers).get('prefer')?.includes('count=exact');
       return Response.json(profileCount ? [{ id: 'viewer' }] : [], {
@@ -151,7 +158,7 @@ it('stores a customer ID when a checkout includes an expanded customer', async (
 });
 
 it('uses the period of the only subscription item if there are no subscription-level dates', async () => {
-  mock.subscription.mockResolvedValueOnce({
+  mock.subscription.mockResolvedValue({
     id: 'plan', status: 'active', customer: 'customer', items: { data: [{ current_period_start: 1650000000, current_period_end: 1652600000 }] },
   });
   const response = await confirm(request());
@@ -253,7 +260,7 @@ it('reconciles a delayed creation against the current subscription', async () =>
   mock.subscription.mockResolvedValueOnce({ ...subscription, status: 'canceled' });
   expect((await webhook(request())).status).toBe(200);
   expect(mock.subscription).toHaveBeenCalledWith('plan');
-  expect(writes).toEqual([]);
+  expect(writes).toEqual([{ stripe_subscription_id: null }]);
   expect(mock.log).not.toHaveBeenCalled();
 });
 
@@ -279,7 +286,7 @@ it('an old checkout cannot replace an unrelated current subscription', async () 
 it('permits the specific replacement initiated at checkout', async () => {
   currentPlan = 'outgoing';
   scheduled = true;
-  mock.subscription.mockResolvedValueOnce({ ...subscription, metadata: { userId: 'viewer', replaces: 'outgoing' } });
+  mock.subscription.mockImplementation(async id => ({ ...subscription, id, cancel_at_period_end: id === 'outgoing', metadata: { userId: 'viewer', replaces: 'outgoing' } }));
   const response = await confirm(request());
   expect((await response.json()).updated).toBe(true);
   expect(writes[0].stripe_subscription_id).toBe('plan');
@@ -381,7 +388,7 @@ it('releases the webhook if it cannot read current plan status', async () => {
 it.each([true, false])('honors a legacy replacement only while the matched cancellation remains scheduled (%s)', async canceling => {
   currentPlan = 'outgoing';
   scheduled = canceling;
-  mock.subscription.mockResolvedValueOnce({ ...subscription, status: 'trialing', trial_end: 1652600000 });
+  mock.subscription.mockImplementation(async id => ({ ...subscription, id, cancel_at_period_end: canceling, status: 'trialing', trial_end: 1652600000 }));
   expect((await (await confirm(request())).json()).updated).toBe(canceling);
   expect(writes).toHaveLength(canceling ? 1 : 0);
 });
@@ -391,4 +398,19 @@ it('does not revive a subscription canceled during checkout confirmation', async
   mock.subscription.mockResolvedValueOnce(subscription).mockResolvedValueOnce({ ...subscription, status: 'canceled' });
   expect((await (await confirm(request())).json()).updated).toBe(false);
   expect(writes).toEqual([]);
+});
+
+it('reconciles after a concurrent activation wins the first profile write', async () => {
+  currentPlan = null;
+  conflict = true;
+  expect((await (await confirm(request())).json()).updated).toBe(true);
+  expect(writes).toHaveLength(1);
+  expect(records.filter(r => r === 'PATCH profiles')).toHaveLength(2);
+});
+
+it('can move on from a verified terminal plan still linked on a legacy profile', async () => {
+  currentPlan = 'outgoing';
+  mock.subscription.mockImplementation(async id => ({ ...subscription, id, status: id === 'outgoing' ? 'canceled' : 'active' }));
+  expect((await (await confirm(request())).json()).updated).toBe(true);
+  expect(writes[0].stripe_subscription_id).toBe('plan');
 });

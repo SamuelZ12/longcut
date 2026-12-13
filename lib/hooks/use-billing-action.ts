@@ -10,10 +10,11 @@ import { startCheckout, openBillingPortal } from '@/lib/stripe-actions'
 
 type BillingAction = Parameters<typeof startCheckout>[0] | 'portal'
 
-export function useBillingAction(checkoutError: string, portalError: string, ownerId?: string) {
+export function useBillingAction(checkoutError: string, portalError: string, ownerId: string | null) {
   const { user, loading } = useAuth()
-  const viewerId = loading ? ownerId : user?.id
-  const changed = !!ownerId && ownerId !== viewerId
+  const viewerId = user?.id ?? null
+  const changed = !loading && ownerId !== viewerId
+  const blocked = loading || changed
   const router = useRouter()
   const running = useRef<AbortController | null>(null)
   const [pending, setPending] = useState<BillingAction | null>(null)
@@ -28,7 +29,7 @@ export function useBillingAction(checkoutError: string, portalError: string, own
   }, [viewerId, changed, router])
 
   async function run(action: BillingAction) {
-    if (running.current || changed) return
+    if (running.current || blocked) return
     const controller = new AbortController()
     running.current = controller
     const { signal, close } = requestDeadline(30_000, controller.signal)
@@ -49,5 +50,5 @@ export function useBillingAction(checkoutError: string, portalError: string, own
     }
   }
 
-  return { pending, run }
+  return { pending, run, blocked }
 }

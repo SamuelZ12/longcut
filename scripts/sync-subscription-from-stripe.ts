@@ -18,7 +18,7 @@ async function syncSubscriptionFromStripe(subscriptionId: string) {
         console.log(`  ID: ${subscription.id}`);
         console.log(`  Status: ${subscription.status}`);
         console.log(`  Cancel at period end: ${subscription.cancel_at_period_end}`);
-        console.log(`  Current period end: ${updatePayload.subscription_current_period_end ?? 'N/A'}`);
+        console.log(`  Mapped period end: ${updatePayload.subscription_current_period_end ?? 'N/A'}`);
 
         console.log(`\n👤 Found user: ${profile.email || profile.id}`);
         console.log('  Current DB state:');

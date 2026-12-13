@@ -112,7 +112,7 @@ async function confirmCheckout(sessionId: string, signal: AbortSignal) {
       }
       throw new Error(delayed)
     }
-    await awaitWithSignal(new Promise(resolve => setTimeout(resolve, Math.min(8000, 2000 * 2 ** attempt))), signal)
+    await awaitWithSignal(new Promise(resolve => setTimeout(resolve, Math.min(7000, 2000 * 2 ** attempt))), signal)
   }
 }
 
@@ -165,7 +165,7 @@ export default function SettingsForm({ user, initialName, videoCount, subscripti
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [loading, setLoading] = useState(false)
-  const { pending, run } = useBillingAction('Unexpected error starting checkout', 'Unexpected error opening billing portal', user.id)
+  const { pending, run, blocked } = useBillingAction('Unexpected error starting checkout', 'Unexpected error opening billing portal', user.id)
   useEffect(() => { void getCSRFToken().catch(error => console.error('Failed to pre-fetch CSRF token:', error)) }, [])
   const { plan, confirming } = useCheckout(subscription)
   const pro = plan.tier === 'pro'
@@ -173,7 +173,7 @@ export default function SettingsForm({ user, initialName, videoCount, subscripti
   const StatusIcon = isPastDue || cancelAtPeriodEnd ? AlertCircle : Sparkles
   const normalStatus = cancelAtPeriodEnd ? 'text-foreground' : 'text-muted-foreground'
   const statusClass = isPastDue ? 'text-amber-600 dark:text-amber-500' : normalStatus
-  const buying = pending !== null || confirming
+  const buying = blocked || pending !== null || confirming
   const hasProfileChanges = fullName !== initialName
 
   async function save(write: () => PromiseLike<{ error: { message: string } | null; count?: number | null }>, onSuccess: () => void) {
@@ -255,7 +255,7 @@ export default function SettingsForm({ user, initialName, videoCount, subscripti
         <CardFooter className="flex flex-wrap gap-3">
           {pro ? (
             <>
-              <Button onClick={() => run('portal')} disabled={pending !== null}>
+              <Button onClick={() => run('portal')} disabled={blocked || pending !== null}>
                 <BusyLabel busy={pending === 'portal'} label="Opening portal...">
                   <CreditCard className="mr-2 h-4 w-4" />
                   Manage billing

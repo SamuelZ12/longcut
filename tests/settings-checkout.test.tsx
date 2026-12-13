@@ -7,10 +7,10 @@ import Settings from '@/app/settings/settings-form';
 import type { SubscriptionSummary } from '@/lib/subscription-manager';
 
 const state = vi.hoisted(() => ({
-  save: vi.fn(), failure: vi.fn(), confirm: vi.fn(), success: vi.fn(), router: { refresh: vi.fn() },
+  loading: false, save: vi.fn(), failure: vi.fn(), confirm: vi.fn(), success: vi.fn(), router: { refresh: vi.fn() },
   search: new URLSearchParams('session_id=example'),
 }));
-vi.mock('@/contexts/auth-context', () => ({ useAuth: () => ({ user: { id: 'viewer' } }) }));
+vi.mock('@/contexts/auth-context', () => ({ useAuth: () => ({ loading: state.loading, user: { id: 'viewer' } }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => state.router, useSearchParams: () => state.search }));
 vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({
   from: () => ({ update: () => ({ eq: state.save }) }),
@@ -28,6 +28,7 @@ const form = <Settings initialName="Original" videoCount={0} subscription={subsc
   user={{ id: 'viewer', email: 'test@example.invalid', created_at: '2026-01-01' }} />;
 
 beforeEach(() => {
+  state.loading = false;
   vi.useFakeTimers();
   vi.resetAllMocks();
   vi.spyOn(history, 'replaceState').mockImplementation(() => {});
@@ -173,7 +174,7 @@ it('prevents a top-up from racing the upgrade redirect', async () => {
   const { default: Pricing } = await import('@/app/pricing/pricing-content');
   const pending = Promise.withResolvers<Response>();
   state.confirm.mockReturnValue(pending.promise);
-  const view = render(<Pricing tier="free" status={null} cancelAtPeriodEnd={false} />);
+  const view = render(<Pricing ownerId="viewer" tier="free" status={null} cancelAtPeriodEnd={false} />);
   const buy = view.getByRole('button', { name: 'Buy Credits' });
   fireEvent.click(view.getByRole('button', { name: 'Upgrade' }));
   expect(buy.hasAttribute('disabled')).toBe(true);
@@ -233,7 +234,7 @@ it('keeps a pending top-up guarded until the same session settles', async () => 
 it.each(['portal', 'topup'] as const)('does not follow the previous viewer’s late %s URL', async action => {
   const { useBillingAction } = await import('@/lib/hooks/use-billing-action');
   function Checkout() {
-    const { run } = useBillingAction('Checkout failed', 'Portal failed');
+    const { run } = useBillingAction('Checkout failed', 'Portal failed', 'viewer');
     return <button onClick={() => run(action)}>Go</button>;
   }
   const pending = Promise.withResolvers<Response>();
@@ -263,4 +264,33 @@ it('bounds a stalled portal request without leaving the action locked', async ()
   expect(state.confirm.mock.calls[0][2].signal.aborted).toBe(true);
   expect(state.failure).toHaveBeenCalledWith('Portal failed');
   expect(button.hasAttribute('disabled')).toBe(false);
+});
+
+it('waits for the browser session and refreshes a signed-out page on sign-in', async () => {
+  const { useBillingAction } = await import('@/lib/hooks/use-billing-action');
+  function Checkout({ owner }: { owner: string | null }) {
+    const { blocked, run } = useBillingAction('Checkout failed', 'Portal failed', owner);
+    return <button onClick={() => run('portal')}>{blocked ? 'Waiting' : 'Ready'}</button>;
+  }
+  state.loading = true;
+  const view = render(<Checkout owner="viewer" />);
+  fireEvent.click(view.getByText('Waiting'));
+  expect(state.router.refresh).not.toHaveBeenCalled();
+  state.loading = false;
+  view.rerender(<Checkout owner={null} />);
+  fireEvent.click(view.getByText('Waiting'));
+  expect(state.router.refresh).toHaveBeenCalledOnce();
+  expect(state.confirm).not.toHaveBeenCalled();
+  view.rerender(<Checkout owner="viewer" />);
+  expect(view.getByText('Ready')).toBeTruthy();
+});
+
+it('checks once more after a top-up settles at 24 seconds', async () => {
+  const start = Date.now();
+  state.confirm.mockImplementation(async () => Response.json(Date.now() - start < 24000
+    ? { type: 'topup', pending: true } : { type: 'topup', alreadyApplied: true }));
+  render(account(pro));
+  await act(async () => { await vi.advanceTimersByTimeAsync(30001); });
+  expect(state.confirm).toHaveBeenCalledTimes(6);
+  expect(state.success).toHaveBeenCalledOnce();
 });

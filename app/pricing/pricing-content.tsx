@@ -11,7 +11,7 @@ import { Infinity, Layers, Package2, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface PricingContentProps {
-  ownerId?: string
+  ownerId: string | null
   tier: SubscriptionTier | 'anonymous'
   status: SubscriptionStatus
   cancelAtPeriodEnd: boolean
@@ -74,7 +74,7 @@ function Plan({ header, features, children }: {
 export default function PricingContent({ ownerId, tier, status, cancelAtPeriodEnd }: PricingContentProps) {
   const router = useRouter()
   const [annual, setAnnual] = useState(true)
-  const { pending, run } = useBillingAction('Unable to start checkout', 'Unable to open billing portal', ownerId)
+  const { pending, run, blocked } = useBillingAction('Unable to start checkout', 'Unable to open billing portal', ownerId)
   const signedIn = tier !== 'anonymous'
   const manage = tier === 'pro' && status !== 'canceled' && !cancelAtPeriodEnd
   const plan = annual ? annualPlan : monthlyPlan
@@ -111,7 +111,7 @@ export default function PricingContent({ ownerId, tier, status, cancelAtPeriodEn
             ['Transcript translation', '/Languages.svg'],
           ]}
         >
-          <Button onClick={signup} disabled={signedIn} variant={variant} size="lg" className={cn(buttonStyle, style)}>
+          <Button onClick={signup} disabled={blocked || signedIn} variant={variant} size="lg" className={cn(buttonStyle, style)}>
             {label}
           </Button>
         </Plan>
@@ -122,7 +122,7 @@ export default function PricingContent({ ownerId, tier, status, cancelAtPeriodEn
               <div className="flex flex-col">
                 <div className="mb-10 flex items-center justify-between gap-3">
                   <p className="text-[16px] font-medium text-black">Pro</p>
-                  <fieldset disabled={pending !== null}><BillingToggle plan={plan} onChange={setAnnual} /></fieldset>
+                  <fieldset disabled={blocked || pending !== null}><BillingToggle plan={plan} onChange={setAnnual} /></fieldset>
                 </div>
                 <div className="flex items-baseline gap-2 whitespace-nowrap mb-0">
                   {annual && (
@@ -143,7 +143,7 @@ export default function PricingContent({ ownerId, tier, status, cancelAtPeriodEn
             ['Export transcripts', '/Arrow_In_Right.svg'],
           ]}
         >
-          <Button onClick={() => select(action.product)} disabled={pending !== null} size="lg" className={buttonStyle}>
+          <Button onClick={() => select(action.product)} disabled={blocked || pending !== null} size="lg" className={buttonStyle}>
             <BusyLabel busy={pending !== null && !buyingCredits} label="Redirecting...">{action.label}</BusyLabel>
           </Button>
         </Plan>
@@ -170,7 +170,7 @@ export default function PricingContent({ ownerId, tier, status, cancelAtPeriodEn
         >
           <Button
             onClick={() => select('topup')}
-            disabled={pending !== null}
+            disabled={blocked || pending !== null}
             variant="outline"
             size="lg"
             className={cn(buttonStyle, 'border-blue-100 hover:bg-blue-50/30', buyingCredits && 'opacity-80')}
