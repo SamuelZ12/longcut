@@ -1,522 +1,249 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { openBillingPortal as openPortalAction, startCheckout } from '@/lib/stripe-actions'
+import { fetchPlanResponse } from '@/lib/hooks/use-subscription'
+import { awaitWithSignal, requestDeadline } from '@/lib/promise-utils'
+import { useBillingAction } from '@/lib/hooks/use-billing-action'
 import { UsageIndicator } from '@/components/usage-indicator'
-import { Button, buttonClass } from '@/components/ui/button'
+import { BusyLabel, Button, buttonClass } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle
-} from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
 import { Badge } from '@/components/ui/badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Loader2, AlertCircle, CreditCard, Sparkles } from 'lucide-react'
+import { AlertCircle, CreditCard, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import type { User } from '@supabase/supabase-js'
 import { csrfFetch, getCSRFToken } from '@/lib/csrf-client'
-import { cn } from '@/lib/utils'
-
-type SubscriptionTier = 'free' | 'pro'
-type SubscriptionStatus = 'active' | 'past_due' | 'canceled' | 'incomplete' | 'trialing' | null
-
-interface SubscriptionSummary {
-  tier: SubscriptionTier
-  status: SubscriptionStatus
-  stripeCustomerId: string | null
-  cancelAtPeriodEnd: boolean
-  isPastDue: boolean
-  canPurchaseTopup: boolean
-  nextBillingDate: string | null
-  periodStart: string
-  periodEnd: string
-  usage: {
-    counted: number
-    cached: number
-    baseLimit: number
-    baseRemaining: number
-    topupCredits: number
-    topupRemaining: number
-    totalRemaining: number
-    resetAt: string
-  }
-  willConsumeTopup: boolean
-}
-
-interface SubscriptionStatusResponse {
-  tier: SubscriptionTier
-  status: SubscriptionStatus
-  stripeCustomerId: string | null
-  cancelAtPeriodEnd: boolean
-  isPastDue: boolean
-  canPurchaseTopup: boolean
-  nextBillingDate: string | null
-  period?: {
-    start: string | null
-    end: string | null
-  } | null
-  usage?: {
-    counted: number
-    cached: number
-    baseLimit: number
-    baseRemaining: number
-    topupCredits: number
-    topupRemaining: number
-    totalRemaining: number
-    resetAt: string
-  } | null
-  willConsumeTopup: boolean
-}
-
-function mapToSubscriptionSummary(payload: SubscriptionStatusResponse): SubscriptionSummary {
-  return {
-    tier: payload.tier,
-    status: payload.status,
-    stripeCustomerId: payload.stripeCustomerId,
-    cancelAtPeriodEnd: payload.cancelAtPeriodEnd,
-    isPastDue: payload.isPastDue,
-    canPurchaseTopup: payload.canPurchaseTopup,
-    nextBillingDate: payload.nextBillingDate,
-    periodStart: payload.period?.start ?? '',
-    periodEnd: payload.period?.end ?? '',
-    usage: {
-      counted: payload.usage?.counted ?? 0,
-      cached: payload.usage?.cached ?? 0,
-      baseLimit: payload.usage?.baseLimit ?? 0,
-      baseRemaining: payload.usage?.baseRemaining ?? 0,
-      topupCredits: payload.usage?.topupCredits ?? 0,
-      topupRemaining: payload.usage?.topupRemaining ?? 0,
-      totalRemaining: payload.usage?.totalRemaining ?? 0,
-      resetAt: payload.usage?.resetAt ?? '',
-    },
-    willConsumeTopup: payload.willConsumeTopup,
-  }
-}
+import { errorMessage } from '@/lib/error-message'
+import { cn, formatCount } from '@/lib/utils'
+import type { SubscriptionSummary } from '@/lib/subscription-manager'
 
 interface SettingsFormProps {
   user: Pick<User, 'id' | 'email' | 'created_at'>
   initialName: string
   videoCount: number
-  subscription: SubscriptionSummary | null
+  subscription: SubscriptionSummary
 }
 
-function formatCancellationDate(periodEnd: string | null | undefined): string | null {
-  if (!periodEnd) {
-    return null
-  }
-
-  const cancellationDate = new Date(periodEnd)
-
-  if (Number.isNaN(cancellationDate.valueOf())) {
-    return null
-  }
-
-  return cancellationDate.toLocaleDateString(undefined, {
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  })
+function Section({ title, description, children, spacing = 'pb-4' }: {
+  title: string; description: string; children: ReactNode; spacing?: string
+}) {
+  return (
+    <Card className="overflow-hidden">
+      <CardHeader className={spacing}>
+        <CardTitle className="text-xl">{title}</CardTitle>
+        <CardDescription className="text-sm">{description}</CardDescription>
+      </CardHeader>
+      {children}
+    </Card>
+  )
 }
 
-function formatStatus(subscription: SubscriptionSummary | null): string {
-  if (!subscription) {
-    return 'No subscription'
-  }
+function Field({ label, id, children, ...input }: ComponentProps<'input'> & { id: string; label: string }) {
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Input id={id} {...input} />
+      {children}
+    </div>
+  )
+}
 
-  const { status, cancelAtPeriodEnd, periodEnd, nextBillingDate } = subscription
+const planBadges = {
+  pro: { variant: 'default', children: 'Pro Plan' },
+  free: { variant: 'secondary', children: 'Free Plan' },
+} as const
 
+function formatStatus({ status, cancelAtPeriodEnd, period, nextBillingDate }: SubscriptionSummary) {
   if (cancelAtPeriodEnd) {
-    const cancellationCopy = formatCancellationDate(nextBillingDate ?? periodEnd)
-    return cancellationCopy ? `Cancels on ${cancellationCopy}` : 'Scheduled to cancel'
+    const end = nextBillingDate ?? period.end
+    if (!end || Number.isNaN(Date.parse(end))) return 'Scheduled to cancel'
+    const date = new Date(end).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })
+    return `Cancels on ${date}`
   }
+  if (!status) return 'No subscription'
+  return {
+    active: 'Active', past_due: 'Past due', canceled: 'Canceled', incomplete: 'Incomplete', trialing: 'Trialing',
+  }[status] ?? status
+}
 
-  if (!status) {
-    return 'No subscription'
-  }
+type Confirmation = {
+  type?: string; pending?: boolean; status?: string; tier?: string; alreadyApplied?: boolean; updated?: boolean; creditsAdded?: number; totalCredits?: number | null
+}
+const welcome = 'Welcome to Pro! Your subscription is now active.'
+const delayed = 'Payment processing is taking longer than expected. Please refresh the page in a moment.'
 
-  switch (status) {
-    case 'active':
-      return 'Active'
-    case 'past_due':
-      return 'Past due'
-    case 'canceled':
-      return 'Canceled'
-    case 'incomplete':
-      return 'Incomplete'
-    case 'trialing':
-      return 'Trialing'
-    default:
-      return status
+function topupMessage({ alreadyApplied, updated, creditsAdded = 0, totalCredits }: Confirmation) {
+  if (alreadyApplied) return 'Top-Up credits already applied to your account.'
+  if (!updated || creditsAdded <= 0) throw new Error(delayed)
+  const total = typeof totalCredits === 'number'
+    ? `You now have ${totalCredits} top-up credits available.`
+    : 'Your credits are ready to use.'
+  return `Added ${creditsAdded} Top-Up credits! ${total}`
+}
+
+async function readPlan(signal: AbortSignal): Promise<SubscriptionSummary | null> {
+  const response = await fetchPlanResponse(signal)
+  return response.ok ? response.json() : null
+}
+
+function active(plan: { tier?: string; status?: string | null } | null) {
+  return plan?.tier === 'pro' && ['active', 'trialing'].includes(plan.status ?? '')
+}
+
+// Confirm this session. An existing Pro plan does not prove a new purchase settled.
+async function confirmCheckout(sessionId: string, signal: AbortSignal) {
+  for (;;) {
+    signal.throwIfAborted()
+    const response = await csrfFetch.post('/api/stripe/confirm-checkout', { sessionId }, { signal })
+    const data: Confirmation = await response.json()
+    signal.throwIfAborted()
+    const pending = (response.status === 404 && data.status === 'subscription_pending') ||
+      (response.ok && data.type === 'topup' && data.pending)
+    if (!pending) {
+      if (response.ok && data.type === 'topup') return { message: topupMessage(data), topup: true }
+      if (response.ok && data.updated && data.type === 'subscription' && active({ status: 'active', ...data })) {
+        return { message: welcome, topup: false }
+      }
+      throw new Error(delayed)
+    }
+    await awaitWithSignal(new Promise(resolve => setTimeout(resolve, 2000)), signal)
   }
+}
+
+function useCheckout(subscription: SubscriptionSummary) {
+  const router = useRouter()
+  const sessionId = useSearchParams().get('session_id')
+  const [completed, setCompleted] = useState<string>()
+  const [plan, setPlan] = useState(subscription)
+  const confirming = !!sessionId && completed !== sessionId
+  useEffect(() => setPlan(subscription), [subscription])
+
+  useEffect(() => {
+    if (!confirming) return
+    let current = true
+    let deadline: ReturnType<typeof requestDeadline> | undefined
+    // Strict Mode discards the first mount before starting a confirmation.
+    void Promise.resolve().then(async () => {
+      if (!current) return
+      deadline = requestDeadline(30_000)
+      const { signal } = deadline
+      toast.loading('Processing your payment...', { id: 'stripe-processing' })
+      const receipt = await awaitWithSignal(confirmCheckout(sessionId, signal), signal).catch(() => null)
+      const refreshed = receipt && await awaitWithSignal(readPlan(signal), signal).catch(() => null)
+      if (!current) return
+      deadline.close()
+      deadline = undefined
+      toast.dismiss('stripe-processing')
+      setCompleted(sessionId)
+      if (!receipt) return toast.error(delayed)
+      if (refreshed && (receipt.topup || active(refreshed))) setPlan(refreshed)
+      toast.success(receipt.message)
+      window.history.replaceState({}, '', '/settings')
+      router.refresh()
+    })
+
+    return () => {
+      current = false
+      if (deadline) toast.dismiss('stripe-processing')
+      deadline?.close()
+    }
+  }, [confirming, sessionId, router])
+
+  return { plan, confirming }
 }
 
 export default function SettingsForm({ user, initialName, videoCount, subscription }: SettingsFormProps) {
   const router = useRouter()
-  const searchParams = useSearchParams()
-  const supabase = createClient()
-
+  const [supabase] = useState(createClient)
   const [fullName, setFullName] = useState(initialName)
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
-
   const [loading, setLoading] = useState(false)
-  const [billingAction, setBillingAction] = useState<'subscription' | 'topup' | 'portal' | null>(null)
-  const [pendingSubscription, setPendingSubscription] = useState<SubscriptionSummary | null>(null)
+  const { pending, run } = useBillingAction('Unexpected error starting checkout', 'Unexpected error opening billing portal')
+  useEffect(() => { void getCSRFToken().catch(error => console.error('Failed to pre-fetch CSRF token:', error)) }, [])
+  const { plan, confirming } = useCheckout(subscription)
+  const pro = plan.tier === 'pro'
+  const { isPastDue, cancelAtPeriodEnd } = plan
+  const StatusIcon = isPastDue || cancelAtPeriodEnd ? AlertCircle : Sparkles
+  const normalStatus = cancelAtPeriodEnd ? 'text-foreground' : 'text-muted-foreground'
+  const statusClass = isPastDue ? 'text-amber-600 dark:text-amber-500' : normalStatus
+  const buying = pending !== null || confirming
+  const hasProfileChanges = fullName !== initialName
 
-  const currentSubscription = pendingSubscription ?? subscription
-
-  // Pre-fetch CSRF token in background for faster checkout (PERFORMANCE OPTIMIZATION)
-  // This saves ~100-200ms on first Stripe action by caching the token before user clicks
-  useEffect(() => {
-    getCSRFToken().catch((error) => {
-      console.error('Failed to pre-fetch CSRF token:', error)
-    })
-  }, [])
-
-  useEffect(() => {
-    if (subscription?.tier === 'pro') {
-      setPendingSubscription(null)
-    }
-  }, [subscription?.tier])
-
-  // Poll for subscription updates after Stripe checkout
-  useEffect(() => {
-    const sessionId = searchParams.get('session_id')
-
-    if (!sessionId) return
-
-    let pollInterval: NodeJS.Timeout | undefined
-    let timeoutId: NodeJS.Timeout | undefined
-    let processingToastShown = false
-    let hasWelcomed = false
-
-    const showProcessingToast = () => {
-      if (!processingToastShown) {
-        toast.loading('Processing your payment...', { id: 'stripe-processing' })
-        processingToastShown = true
-      }
-    }
-
-    const cleanupProcessing = () => {
-      if (processingToastShown) {
-        toast.dismiss('stripe-processing')
-      }
-      if (pollInterval) clearInterval(pollInterval)
-      if (timeoutId) clearTimeout(timeoutId)
-    }
-
-    const fetchSubscriptionStatus = async (): Promise<SubscriptionSummary | null> => {
-      try {
-        const response = await fetch('/api/subscription/status', {
-          cache: 'no-store',
-          headers: {
-            'Cache-Control': 'no-cache',
-            'Pragma': 'no-cache',
-          },
-        })
-
-        if (!response.ok) return null
-
-        const payload: SubscriptionStatusResponse = await response.json()
-        return mapToSubscriptionSummary(payload)
-      } catch (error) {
-        console.error('Error fetching subscription status:', error)
-        return null
-      }
-    }
-
-    const syncSubscriptionSnapshot = async (summary?: SubscriptionSummary | null) => {
-      const nextSummary = summary ?? await fetchSubscriptionStatus()
-
-      if (nextSummary?.tier === 'pro') {
-        setPendingSubscription(nextSummary)
-      }
-
-      return nextSummary ?? null
-    }
-
-    const handleActivation = (nextSummary?: SubscriptionSummary | null) => {
-      cleanupProcessing()
-      if (!hasWelcomed) {
-        toast.success('Welcome to Pro! Your subscription is now active.')
-        hasWelcomed = true
-      }
-      void syncSubscriptionSnapshot(nextSummary)
-      router.refresh()
-      window.history.replaceState({}, '', '/settings')
-    }
-
-    const handleTopupSuccess = (data: {
-      creditsAdded?: number
-      totalCredits?: number | null
-      alreadyApplied?: boolean
-      updated?: boolean
-    }) => {
-      cleanupProcessing()
-
-      if (data.alreadyApplied) {
-        toast.success('Top-Up credits already applied to your account.')
-      } else if (data.updated && (data.creditsAdded ?? 0) > 0) {
-        const totalCopy =
-          typeof data.totalCredits === 'number'
-            ? `You now have ${data.totalCredits} top-up credits available.`
-            : 'Your credits are ready to use.'
-
-        toast.success(
-          `Added ${data.creditsAdded} Top-Up credits! ${totalCopy}`.trim()
-        )
-      } else {
-        toast.success('Top-Up purchase recorded. Your credits will reflect shortly.')
-      }
-
-      void syncSubscriptionSnapshot()
-      router.refresh()
-      window.history.replaceState({}, '', '/settings')
-    }
-
-    const confirmCheckout = async (): Promise<'handled' | 'subscription_pending'> => {
-      showProcessingToast()
-      try {
-        const response = await csrfFetch.post('/api/stripe/confirm-checkout', { sessionId })
-
-        if (!response.ok) {
-          return 'subscription_pending'
-        }
-
-        const data = await response.json()
-
-        if (data.type === 'topup') {
-          handleTopupSuccess(data)
-          return 'handled'
-        }
-
-        if (data.type === 'subscription' || !data.type) {
-          if (data.updated && data.tier === 'pro') {
-            handleActivation()
-            return 'handled'
-          }
-
-          return 'subscription_pending'
-        }
-      } catch (error) {
-        console.error('Error confirming Stripe checkout:', error)
-      }
-
-      return 'subscription_pending'
-    }
-
-    const pollForSubscription = async () => {
-      const summary = await fetchSubscriptionStatus()
-
-      if (summary?.tier === 'pro') {
-        handleActivation(summary)
-      }
-    }
-
-    const startPolling = () => {
-      showProcessingToast()
-      pollForSubscription()
-      pollInterval = setInterval(pollForSubscription, 2000)
-
-      timeoutId = setTimeout(() => {
-        cleanupProcessing()
-
-        if (subscription?.tier !== 'pro') {
-          toast.error('Payment processing is taking longer than expected. Please refresh the page in a moment.')
-        }
-      }, 30000)
-    }
-
-    ;(async () => {
-      const result = await confirmCheckout()
-
-      if (result === 'subscription_pending') {
-        if (subscription?.tier === 'pro') {
-          cleanupProcessing()
-          window.history.replaceState({}, '', '/settings')
-        } else {
-          startPolling()
-        }
-      }
-    })()
-
-    return () => {
-      cleanupProcessing()
-    }
-  }, [searchParams, subscription?.tier, router])
-
-  const hasProfileChanges = useMemo(() => {
-    return fullName !== initialName
-  }, [fullName, initialName])
-
-  const planLabel = currentSubscription?.tier === 'pro' ? 'Pro Plan' : 'Free Plan'
-  const planStatus = formatStatus(currentSubscription)
-  const isCancellationScheduled = Boolean(currentSubscription?.cancelAtPeriodEnd)
-  const isPastDue = Boolean(currentSubscription?.isPastDue)
-  const StatusIcon = isCancellationScheduled ? AlertCircle : isPastDue ? AlertCircle : Sparkles
-
-  const handleUpdateProfile = async () => {
-    if (!hasProfileChanges) {
-      return
-    }
-
+  async function save(write: () => PromiseLike<{ error: { message: string } | null; count?: number | null }>, onSuccess: () => void) {
     setLoading(true)
+    try {
+      const { error, count } = await write()
+      if (error) return toast.error(error.message)
+      if (count === 0) return toast.error('User profile not found')
+      onSuccess()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setLoading(false)
+    }
+  }
 
-    const { error } = await supabase
-      .from('profiles')
-      .update({
-        full_name: fullName,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', user.id)
-
-    if (error) {
-      toast.error(error.message)
-    } else {
+  function handleUpdateProfile() {
+    return save(() => supabase.from('profiles')
+      .update({ full_name: fullName, updated_at: new Date().toISOString() }, { count: 'exact' }).eq('id', user.id), () => {
       toast.success('Settings updated successfully!')
       router.refresh()
-    }
-
-    setLoading(false)
-  }
-
-  const handleUpdatePassword = async () => {
-    if (newPassword !== confirmPassword) {
-      toast.error('Passwords do not match')
-      return
-    }
-
-    if (newPassword.length < 6) {
-      toast.error('Password must be at least 6 characters')
-      return
-    }
-
-    setLoading(true)
-
-    const { error } = await supabase.auth.updateUser({
-      password: newPassword
     })
+  }
 
-    if (error) {
-      toast.error(error.message)
-    } else {
+  function handleUpdatePassword() {
+    if (newPassword !== confirmPassword) return toast.error('Passwords do not match')
+    if (newPassword.length < 6) return toast.error('Password must be at least 6 characters')
+    return save(() => supabase.auth.updateUser({ password: newPassword }), () => {
       toast.success('Password updated successfully!')
-      setNewPassword('')
-      setConfirmPassword('')
-    }
-
-    setLoading(false)
+      const clearSubmitted = (current: string) => current === newPassword ? '' : current
+      setNewPassword(clearSubmitted)
+      setConfirmPassword(clearSubmitted)
+    })
   }
 
-  const handleCheckout = async (priceType: 'subscription' | 'topup') => {
-    try {
-      setBillingAction(priceType)
-      await startCheckout(priceType)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unexpected error starting checkout'
-      toast.error(message)
-    } finally {
-      setBillingAction(null)
-    }
-  }
+  const subscriptionWarnings = [
+    {
+      show: isPastDue, variant: 'destructive' as const, title: 'Payment required',
+      message: 'Your payment method failed. Update billing details to restore full access.',
+    },
+    {
+      show: plan.willConsumeTopup, variant: 'default' as const, title: 'Top-Up credits in use',
+      message: 'The next video generation will consume Top-Up credits.',
+    },
+  ].filter(warning => warning.show)
 
-  const openBillingPortal = async () => {
-    try {
-      setBillingAction('portal')
-      await openPortalAction()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unexpected error opening billing portal'
-      toast.error(message)
-    } finally {
-      setBillingAction(null)
-    }
-  }
-
-  const subscriptionWarnings = useMemo(() => {
-    if (!currentSubscription) return []
-    const warnings: Array<{ title: string; message: string; variant?: 'default' | 'destructive' }> = []
-
-    if (currentSubscription.isPastDue) {
-      warnings.push({
-        title: 'Payment required',
-        message: 'Your payment method failed. Update billing details to restore full access.',
-        variant: 'destructive',
-      })
-    }
-
-    if (currentSubscription.willConsumeTopup) {
-      warnings.push({
-        title: 'Top-Up credits in use',
-        message: 'The next video generation will consume Top-Up credits.',
-      })
-    }
-
-    return warnings
-  }, [currentSubscription])
-
-  const statsRows = useMemo(() => {
-    const createdAt = new Date(user.created_at)
-    const stats = [
-      {
-        label: 'Account created',
-        value: createdAt.toLocaleDateString(),
-      },
-      {
-        label: 'Videos saved',
-        value: `${videoCount} ${videoCount === 1 ? 'video' : 'videos'}`,
-      },
-    ]
-
-    return stats
-  }, [user.created_at, videoCount])
+  const statsRows = [
+    { label: 'Account created', value: new Date(user.created_at).toLocaleDateString() },
+    { label: 'Videos saved', value: formatCount(videoCount, 'video') },
+  ]
 
   return (
     <div className="space-y-6">
-      <Card className="overflow-hidden">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-xl">Subscription</CardTitle>
-          <CardDescription className="text-sm">
-            View your plan, usage, and manage billing preferences.
-          </CardDescription>
-        </CardHeader>
+      <Section title="Subscription" spacing="pb-3"
+        description="View your plan, usage, and manage billing preferences.">
         <CardContent className="space-y-4">
           <div className="flex items-center gap-3">
-            <Badge variant={currentSubscription?.tier === 'pro' ? 'default' : 'secondary'}>
-              {planLabel}
-            </Badge>
-            <span
-              className={cn(
-                'text-sm flex items-center gap-1',
-                isPastDue ? 'text-amber-600 dark:text-amber-500' :
-                isCancellationScheduled ? 'text-foreground' : 'text-muted-foreground'
-              )}
-            >
+            <Badge {...planBadges[plan.tier]} />
+            <span className={cn('text-sm flex items-center gap-1', statusClass)}>
               <StatusIcon className="h-4 w-4" />
-              {planStatus}
+              {formatStatus(plan)}
             </span>
           </div>
 
-          {currentSubscription ? (
-            <UsageIndicator usage={currentSubscription.usage} pastDue={currentSubscription.isPastDue} />
-          ) : (
-            <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
-              Usage tracking will appear here once your account is fully set up.
-            </div>
-          )}
+          <UsageIndicator usage={plan.usage} pastDue={isPastDue} />
 
           {subscriptionWarnings.length > 0 && (
             <div className="space-y-3">
               {subscriptionWarnings.map((warning, index) => (
-                <Alert key={index} variant={warning.variant ?? 'default'}>
+                <Alert key={index} variant={warning.variant}>
                   <AlertCircle className="h-4 w-4" />
                   <AlertTitle>{warning.title}</AlertTitle>
                   <AlertDescription>{warning.message}</AlertDescription>
@@ -526,53 +253,22 @@ export default function SettingsForm({ user, initialName, videoCount, subscripti
           )}
         </CardContent>
         <CardFooter className="flex flex-wrap gap-3">
-          {currentSubscription?.tier === 'pro' ? (
+          {pro ? (
             <>
-              <Button
-                onClick={openBillingPortal}
-                disabled={billingAction !== null}
-              >
-                {billingAction === 'portal' ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Opening portal...
-                  </>
-                ) : (
-                  <>
-                    <CreditCard className="mr-2 h-4 w-4" />
-                    Manage billing
-                  </>
-                )}
+              <Button onClick={() => run('portal')} disabled={pending !== null}>
+                <BusyLabel busy={pending === 'portal'} label="Opening portal...">
+                  <CreditCard className="mr-2 h-4 w-4" />
+                  Manage billing
+                </BusyLabel>
               </Button>
-              <Button
-                variant="outline"
-                onClick={() => handleCheckout('topup')}
-                disabled={billingAction !== null || !currentSubscription?.canPurchaseTopup}
-              >
-                {billingAction === 'topup' ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Redirecting...
-                  </>
-                ) : (
-                  'Buy Top-Up (+20 credits)'
-                )}
+              <Button variant="outline" onClick={() => run('topup')} disabled={buying || !plan.canPurchaseTopup}>
+                <BusyLabel busy={pending === 'topup'} label="Redirecting...">Buy Top-Up (+20 credits)</BusyLabel>
               </Button>
             </>
           ) : (
             <>
-              <Button
-                onClick={() => handleCheckout('subscription')}
-                disabled={billingAction !== null}
-              >
-                {billingAction === 'subscription' ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Redirecting...
-                  </>
-                ) : (
-                  'Upgrade to Pro'
-                )}
+              <Button onClick={() => run('subscription')} disabled={buying}>
+                <BusyLabel busy={pending === 'subscription'} label="Redirecting...">Upgrade to Pro</BusyLabel>
               </Button>
               <Link data-slot="button" className={buttonClass({ variant: 'outline' })} href="/pricing">
                 View pricing
@@ -580,114 +276,41 @@ export default function SettingsForm({ user, initialName, videoCount, subscripti
             </>
           )}
         </CardFooter>
-      </Card>
+      </Section>
 
-      <Card className="overflow-hidden">
-        <CardHeader className="pb-4">
-          <CardTitle className="text-xl">Profile information</CardTitle>
-          <CardDescription className="text-sm">
-            Update your personal information and preferences.
-          </CardDescription>
-        </CardHeader>
+      <Section title="Profile information"
+        description="Update your personal information and preferences.">
         <CardContent className="space-y-6">
-          <div className="space-y-2">
-            <Label htmlFor="email">Email</Label>
-            <Input
-              id="email"
-              type="email"
-              value={user.email}
-              disabled
-              className="bg-muted"
-            />
+          <Field id="email" label="Email" type="email" value={user.email} disabled className="bg-muted">
             <p className="text-xs text-muted-foreground">Email cannot be changed</p>
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="fullName">Full name</Label>
-            <Input
-              id="fullName"
-              type="text"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="Enter your full name"
-            />
-          </div>
+          </Field>
+          <Field id="fullName" label="Full name" type="text" value={fullName}
+            onChange={e => setFullName(e.target.value)} placeholder="Enter your full name" />
         </CardContent>
         <CardFooter className="flex justify-end">
-          <Button 
-            onClick={handleUpdateProfile} 
-            disabled={loading || !hasProfileChanges}
-            size="default"
-            className="min-w-[140px]"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Saving...
-              </>
-            ) : (
-              'Save changes'
-            )}
+          <Button onClick={handleUpdateProfile} disabled={loading || !hasProfileChanges} className="min-w-[140px]">
+            <BusyLabel busy={loading} label="Saving...">Save changes</BusyLabel>
           </Button>
         </CardFooter>
-      </Card>
+      </Section>
 
-      <Card className="overflow-hidden">
-        <CardHeader className="pb-4">
-          <CardTitle className="text-xl">Change password</CardTitle>
-          <CardDescription className="text-sm">
-            Update your password to keep your account secure.
-          </CardDescription>
-        </CardHeader>
+      <Section title="Change password"
+        description="Update your password to keep your account secure.">
         <CardContent className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="newPassword">New password</Label>
-            <Input
-              id="newPassword"
-              type="password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Enter new password"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="confirmPassword">Confirm new password</Label>
-            <Input
-              id="confirmPassword"
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Confirm new password"
-            />
-          </div>
+          <Field id="newPassword" label="New password" type="password" value={newPassword}
+            onChange={e => setNewPassword(e.target.value)} placeholder="Enter new password" />
+          <Field id="confirmPassword" label="Confirm new password" type="password" value={confirmPassword}
+            onChange={e => setConfirmPassword(e.target.value)} placeholder="Confirm new password" />
         </CardContent>
         <CardFooter className="flex justify-end">
-          <Button
-            onClick={handleUpdatePassword}
-            disabled={loading || !newPassword || !confirmPassword}
-            size="default"
-            className="min-w-[160px]"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Updating...
-              </>
-            ) : (
-              'Update password'
-            )}
+          <Button onClick={handleUpdatePassword} disabled={loading || !newPassword || !confirmPassword} className="min-w-[160px]">
+            <BusyLabel busy={loading} label="Updating...">Update password</BusyLabel>
           </Button>
         </CardFooter>
-      </Card>
+      </Section>
 
-      <Card className="overflow-hidden">
-        <CardHeader className="pb-4">
-          <CardTitle className="text-xl">Account statistics</CardTitle>
-          <CardDescription className="text-sm">
-            Key usage metrics and account milestones.
-          </CardDescription>
-        </CardHeader>
+      <Section title="Account statistics"
+        description="Key usage metrics and account milestones.">
         <CardContent>
           <div className="space-y-3">
             {statsRows.map((row, index) => (
@@ -703,7 +326,7 @@ export default function SettingsForm({ user, initialName, videoCount, subscripti
             ))}
           </div>
         </CardContent>
-      </Card>
+      </Section>
     </div>
   )
 }

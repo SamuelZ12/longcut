@@ -1,9 +1,9 @@
+import { localPostgres } from './lib/local-postgres.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 
-// Disposable cluster, same approach as test-limiter-db.mjs: no URL/env input, no published ports.
-const container = `longcut-credit-test-${process.pid}-${Date.now()}`;
+const { container, ready, close } = localPostgres('credit');
 const args = ['exec', '-i', container, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-At'];
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -16,14 +16,8 @@ function rejected(text, pattern) {
   assert.match(result.stderr, pattern);
 }
 
-execFileSync('docker', ['run', '--rm', '-d', '--name', container, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', 'postgres:17']);
 try {
-  let ready = false;
-  for (let attempt = 0; attempt < 60 && !ready; attempt++) {
-    ready = spawnSync('docker', ['exec', container, 'pg_isready', '-U', 'postgres']).status === 0;
-    if (!ready) await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  assert.ok(ready, 'Disposable PostgreSQL did not become ready');
+  await ready();
   // Supabase-like roles, auth helpers and default grants.
   sql(`
     CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;
@@ -49,6 +43,7 @@ try {
       input: readFileSync(new URL(file, dir), 'utf8').replace(/^CREATE EXTENSION IF NOT EXISTS "pg_net".*$/m, ''), encoding: 'utf8' });
   }
   sql(readFileSync(new URL(target, dir), 'utf8'));
+  sql(readFileSync(new URL('20261212010000_atomic_topup_purchase.sql', dir), 'utf8'));
   sql(`INSERT INTO auth.users (id) VALUES ('${A}'), ('${B}');
     INSERT INTO public.profiles (id, topup_credits) VALUES ('${A}', 2), ('${B}', 0);`);
 
@@ -95,7 +90,38 @@ try {
   rejected(`${as(A, 'authenticated')} ${audit(`'${B}'`)}`, /row-level security/);
   rejected(`${as(null, 'anon')} ${audit(`'${B}'`)}`, /row-level security/);
   sql(`${as(null, 'service_role')} ${audit(`'${B}'`)}`);
+  // A purchase and its increment commit together. Competing deliveries use separate connections.
+  const grant = (id, key, amount = 20) => `SELECT public.apply_topup_purchase('${id}', '${key}', ${amount}, 149, 'usd');`;
+  const server = as(null, 'service_role');
+  for (const role of ['anon', 'authenticated']) {
+    rejected(`${as(A, role)} ${grant(A, 'forbidden')}`, /permission denied/);
+  }
+  rejected(`${server} SELECT public.apply_topup_purchase('${A}', 'null-currency', 1, 149, NULL);`, /Invalid top-up/);
+  const deliver = () => new Promise((resolve, reject) => {
+    const child = execFile('docker', args, { timeout: 15000 }, (error, output) => {
+      if (error) reject(error);
+      else resolve(output);
+    });
+    child.stdin.end(`${server} ${grant(A, 'same-payment')}`);
+  }).then(output => JSON.parse(output.trim().split('\n').at(-1)));
+  const results = await Promise.all(Array.from({ length: 8 }, deliver));
+  assert.equal(results.filter(result => result.applied).length, 1);
+  assert.ok(results.every(result => result.balance === 24));
+  assert.equal(sql("SELECT count(*) FROM public.topup_purchases WHERE stripe_payment_intent_id='same-payment'"), '1');
+  assert.equal(sql("SELECT amount_paid || ' ' || currency FROM public.topup_purchases WHERE stripe_payment_intent_id='same-payment'"), '149 usd');
+  rejected(`${server} ${grant(B, 'same-payment')}`, /another account/);
+  rejected(`${server} ${grant(A, 'invalid-amount', 0)}`, /Invalid top-up/);
+  // A constraint failure after recording the purchase must roll back both changes.
+  sql(`ALTER TABLE public.profiles ADD CONSTRAINT test_cap CHECK (topup_credits <= 24)`);
+  rejected(`${server} ${grant(A, 'retryable')}`, /test_cap/);
+  assert.equal(sql("SELECT count(*) FROM public.topup_purchases WHERE stripe_payment_intent_id='retryable'"), '0');
+  sql('ALTER TABLE public.profiles DROP CONSTRAINT test_cap');
+  assert.deepEqual(JSON.parse(sql(`${server} ${grant(A, 'retryable')}`)), { applied: true, balance: 44 });
+  const missing = '33333333-3333-4333-8333-333333333333';
+  sql(`INSERT INTO auth.users (id) VALUES ('${missing}'); DELETE FROM public.profiles WHERE id='${missing}';`);
+  rejected(`${server} ${grant(missing, 'missing-account')}`, /no rows|Profile not found/i);
+  assert.equal(sql("SELECT count(*) FROM public.topup_purchases WHERE stripe_payment_intent_id='missing-account'"), '0');
   console.log('credit write checks passed');
 } finally {
-  spawnSync('docker', ['rm', '-f', container]);
+  close();
 }

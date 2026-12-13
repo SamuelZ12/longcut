@@ -32,7 +32,7 @@ export default async function SettingsPage() {
         user={{ id: user.id, email: user.email, created_at: createdAt || user.created_at }}
         initialName={fullName}
         videoCount={count ?? 0}
-        subscription={summary && { ...summary, periodStart: summary.period.start, periodEnd: summary.period.end }}
+        subscription={summary}
       />
     </AccountPage>
   )

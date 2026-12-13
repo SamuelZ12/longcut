@@ -1,163 +1,39 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import Stripe from 'stripe';
+import type Stripe from 'stripe';
+import { z } from 'zod';
+import { checked } from './supabase/result';
+import { AuditLogger } from './audit-logger';
+import { getStripeClient, stripeId } from '@/lib/stripe-client';
 
-import { getStripeClient } from '@/lib/stripe-client';
-import { addTopupCredits } from '@/lib/subscription-manager';
+type Checkout = Stripe.Checkout.Session;
 
-interface TopupValues {
-  credits: number;
-  amountCents: number;
-}
+const grant = z.object({ applied: z.boolean(), balance: z.number().int().nonnegative() });
 
-export interface TopupProcessingResult {
-  creditsAdded: number;
-  totalCredits: number | null;
-  alreadyApplied: boolean;
-}
-
-const DEFAULT_CREDITS = 20;
-const DEFAULT_AMOUNT_CENTS = 299;
-const DUPLICATE_EVENT_CODE = '23505';
-
-function normalizePaymentIntentId(
-  paymentIntent: Stripe.Checkout.Session['payment_intent']
-): string | null {
-  if (!paymentIntent) {
-    return null;
-  }
-
-  if (typeof paymentIntent === 'string') {
-    return paymentIntent;
-  }
-
-  return paymentIntent.id ?? null;
-}
-
-async function extractTopupValuesFromSession(
-  session: Stripe.Checkout.Session
-): Promise<TopupValues> {
-  const stripe = getStripeClient();
-
-  try {
-    const sessionWithItems =
-      session.line_items?.data?.length && session.line_items.data[0]?.price
-        ? session
-        : await stripe.checkout.sessions.retrieve(session.id, {
-            expand: ['line_items', 'line_items.data.price'],
-          });
-
-    const lineItem = sessionWithItems.line_items?.data?.[0];
-
-    if (!lineItem || !lineItem.price) {
-      console.warn('No line items found in checkout session, using defaults');
-      return { credits: DEFAULT_CREDITS, amountCents: DEFAULT_AMOUNT_CENTS };
-    }
-
-    const price = lineItem.price as Stripe.Price;
-    const creditsFromMetadata =
-      price.metadata && typeof price.metadata.credits === 'string'
-        ? parseInt(price.metadata.credits, 10)
-        : NaN;
-
-    const credits = Number.isFinite(creditsFromMetadata)
-      ? creditsFromMetadata
-      : DEFAULT_CREDITS;
-
-    const amountCents =
-      typeof price.unit_amount === 'number' ? price.unit_amount : DEFAULT_AMOUNT_CENTS;
-
-    return { credits, amountCents };
-  } catch (error) {
-    console.error('Failed to extract top-up values from Stripe, using defaults:', error);
-    return { credits: DEFAULT_CREDITS, amountCents: DEFAULT_AMOUNT_CENTS };
-  }
-}
-
-type DatabaseClient = SupabaseClient<any, string, any>;
-
-export async function processTopupCheckout(
-  session: Stripe.Checkout.Session,
-  supabase: DatabaseClient
-): Promise<TopupProcessingResult | null> {
+export async function processTopupCheckout(session: Checkout, client: SupabaseClient) {
   const userId = session.metadata?.userId;
+  const paymentIntentId = stripeId(session.payment_intent);
+  if (session.mode !== 'payment' || session.status !== 'complete' || !userId || session.metadata?.priceType !== 'topup') return null;
 
-  if (!userId) {
-    console.error('Unable to process top-up: missing userId metadata');
-    return null;
-  }
+  // A completed checkout can still be waiting for settlement.
+  if (session.payment_status === 'unpaid') return { pending: true, creditsAdded: 0, totalCredits: null, alreadyApplied: false };
+  if (session.payment_status !== 'paid' || !paymentIntentId) return null;
 
-  const paymentIntentId = normalizePaymentIntentId(session.payment_intent ?? null);
+  const price = session.line_items?.data[0]?.price ?? (await getStripeClient().checkout.sessions.retrieve(
+    session.id, { expand: ['line_items', 'line_items.data.price'] },
+  )).line_items?.data[0]?.price;
+  if (!price) throw new Error('Missing top-up price');
+  const credits = z.coerce.number().int().positive().parse(price.metadata?.credits ?? 20);
 
-  if (!paymentIntentId) {
-    console.error('Unable to process top-up: missing payment intent');
-    return null;
-  }
-
-  if (session.metadata?.priceType !== 'topup') {
-    return null;
-  }
-
-  const { credits, amountCents } = await extractTopupValuesFromSession(session);
-
-  const insertResult = await supabase
-    .from('topup_purchases')
-    .insert({
-      user_id: userId,
-      stripe_payment_intent_id: paymentIntentId,
-      credits_purchased: credits,
-      amount_paid: amountCents,
-    })
-    .select('id')
-    .maybeSingle();
-
-  if (insertResult.error) {
-    const error = insertResult.error;
-
-    if ('code' in error && error.code === DUPLICATE_EVENT_CODE) {
-      console.log(`Top-up purchase already recorded for payment intent ${paymentIntentId}`);
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('topup_credits')
-        .eq('id', userId)
-        .maybeSingle();
-
-      return {
-        creditsAdded: 0,
-        totalCredits: profile?.topup_credits ?? null,
-        alreadyApplied: true,
-      };
-    }
-
-    console.error('Failed to store top-up purchase:', error);
-    throw new Error(`Failed to store top-up purchase: ${error.message}`);
-  }
-
-  const insertedId = insertResult.data?.id ?? null;
-  const addResult = await addTopupCredits(userId, credits, { client: supabase });
-
-  if (!addResult.success) {
-    console.error('Failed to add top-up credits:', addResult.error);
-
-    if (insertedId) {
-      await supabase.from('topup_purchases').delete().eq('id', insertedId);
-    }
-
-    throw new Error(`Failed to add top-up credits: ${addResult.error}`);
-  }
-
-  const { data: profile, error: profileError } = await supabase
-    .from('profiles')
-    .select('topup_credits')
-    .eq('id', userId)
-    .maybeSingle();
-
-  if (profileError) {
-    console.error('Failed to fetch updated top-up credits:', profileError);
-  }
-
-  return {
-    creditsAdded: credits,
-    totalCredits: profile?.topup_credits ?? null,
-    alreadyApplied: false,
-  };
+  // Both delivery paths use this single transaction. A lost reply is safe to retry.
+  const { data } = checked(await client.rpc('apply_topup_purchase', {
+    p_user_id: userId, p_payment_intent_id: paymentIntentId, p_credits: credits,
+    p_amount_paid: session.amount_total ?? price.unit_amount,
+    p_currency: session.currency ?? price.currency ?? null,
+  }));
+  const { applied, balance } = grant.parse(data);
+  if (applied) await AuditLogger.log({
+    userId, action: 'TOPUP_PURCHASED', resourceType: 'topup', resourceId: paymentIntentId,
+    details: { credits, totalCredits: balance },
+  }, client);
+  return { creditsAdded: applied ? credits : 0, totalCredits: balance, alreadyApplied: !applied };
 }

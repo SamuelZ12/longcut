@@ -1,10 +1,11 @@
 import Stripe from 'stripe';
+import { resolveAppUrl } from '@/lib/utils';
 
-/**
- * Lazily instantiated Stripe client for server-side operations
- * This avoids hard failures during build/deploy when secrets are missing
- * yet still surfaces a descriptive error the moment Stripe is actually used.
- */
+export function stripeId(reference: string | { id: string } | null | undefined) {
+  return typeof reference === 'string' ? reference : reference?.id ?? null;
+}
+
+// Delay initialization until a request needs Stripe. Local builds have no payment secrets.
 let stripeClient: Stripe | null = null;
 
 function createStripeClient(): Stripe {
@@ -31,27 +32,43 @@ function createStripeClient(): Stripe {
 }
 
 export function getStripeClient(): Stripe {
-  if (!stripeClient) {
-    stripeClient = createStripeClient();
-  }
-
-  return stripeClient;
+  return stripeClient ??= createStripeClient();
 }
 
-/**
- * Stripe Price IDs from environment variables
- * These are configured in .env.local and created in the Stripe Dashboard
- */
+export async function checkoutPlan(stripe: Stripe, session: Stripe.Checkout.Session) {
+  const ref = session.subscription;
+  if (session.mode !== 'subscription' || !ref || session.status !== 'complete' ||
+      !['paid', 'no_payment_required'].includes(session.payment_status)) return null;
+  const plan = typeof ref === 'string' ? await stripe.subscriptions.retrieve(ref) : ref;
+  return plan && ['active', 'trialing'].includes(plan.status) ? plan : null;
+}
+
+// A profile may contain an ID edited by its owner. Check the server-created customer metadata.
+export async function verifiedCustomer(stripe: Stripe, customerId: string, userId: string) {
+  const customer = await stripe.customers.retrieve(customerId);
+  return !customer.deleted && customer.metadata?.supabase_user_id === userId && customer.id;
+}
+
+export function billingOrigin() {
+  // Checkout URLs can include a session ID. Only trust configured deployment origins.
+  const local = process.env.NODE_ENV === 'production' ? '' : 'http://localhost:3000';
+  return new URL(resolveAppUrl() || local).origin;
+}
+
+export async function portalUrl(stripe: Stripe, customerId: string | null, userId: string) {
+  const customer = customerId && await verifiedCustomer(stripe, customerId, userId);
+  if (!customer) return null;
+  const { url } = await stripe.billingPortal.sessions.create({ customer, return_url: `${billingOrigin()}/settings` });
+  return url;
+}
+
+export function isStripeError(error: unknown): error is Stripe.errors.StripeError {
+  return !!error && typeof error === 'object' && 'type' in error;
+}
+
 export const STRIPE_PRICE_IDS = {
-  /** Pro subscription: $9.99/month recurring */
-  PRO_SUBSCRIPTION: process.env.STRIPE_PRO_PRICE_ID!,
-
-  /** Pro subscription: discounted annual option ($99.99/year) */
-  PRO_SUBSCRIPTION_ANNUAL: process.env.STRIPE_PRO_ANNUAL_PRICE_ID!,
-
-  /** Top-Up credits: $2.99 one-time for +20 video credits (USD) */
-  TOPUP_CREDITS: process.env.STRIPE_TOPUP_PRICE_ID!,
-
-  /** Top-Up credits: ¥20 one-time for +20 video credits (CNY) - Optional for WeChat Pay */
+  PRO_SUBSCRIPTION: process.env.STRIPE_PRO_PRICE_ID,
+  PRO_SUBSCRIPTION_ANNUAL: process.env.STRIPE_PRO_ANNUAL_PRICE_ID,
+  TOPUP_CREDITS: process.env.STRIPE_TOPUP_PRICE_ID,
   TOPUP_CREDITS_CNY: process.env.STRIPE_TOPUP_PRICE_ID_CNY,
 } as const;
