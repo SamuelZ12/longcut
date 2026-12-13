@@ -2,38 +2,47 @@
 
 import { errorMessage } from '@/lib/error-message';
 import { useLayoutEffect, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { awaitWithSignal, requestDeadline } from '@/lib/promise-utils'
 import { useAuth } from '@/contexts/auth-context'
 import { toast } from 'sonner'
 import { startCheckout, openBillingPortal } from '@/lib/stripe-actions'
 
 type BillingAction = Parameters<typeof startCheckout>[0] | 'portal'
 
-export function useBillingAction(checkoutError: string, portalError: string) {
-  const { user } = useAuth()
+export function useBillingAction(checkoutError: string, portalError: string, ownerId?: string) {
+  const { user, loading } = useAuth()
+  const viewerId = loading ? ownerId : user?.id
+  const changed = !!ownerId && ownerId !== viewerId
+  const router = useRouter()
   const running = useRef<AbortController | null>(null)
   const [pending, setPending] = useState<BillingAction | null>(null)
 
   useLayoutEffect(() => {
     setPending(null)
+    if (changed) router.refresh()
     return () => {
       running.current?.abort()
       running.current = null
     }
-  }, [user?.id])
+  }, [viewerId, changed, router])
 
   async function run(action: BillingAction) {
-    if (running.current) return
-    const { signal } = running.current = new AbortController()
+    if (running.current || changed) return
+    const controller = new AbortController()
+    running.current = controller
+    const { signal, close } = requestDeadline(30_000, controller.signal)
     const task = action === 'portal'
       ? { start: () => openBillingPortal(signal), fallback: portalError }
       : { start: () => startCheckout(action, signal), fallback: checkoutError }
     setPending(action)
     try {
-      await task.start()
+      await awaitWithSignal(task.start(), signal)
     } catch (error) {
-      if (!signal.aborted) toast.error(errorMessage(error, task.fallback))
+      if (!controller.signal.aborted) toast.error(signal.aborted ? task.fallback : errorMessage(error, task.fallback))
     } finally {
-      if (!signal.aborted) {
+      close()
+      if (running.current === controller) {
         running.current = null
         setPending(null)
       }

@@ -2,10 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { apiError, requestFields } from '@/lib/api-error';
 import { z } from 'zod';
 
-import { checkoutPlan, getStripeClient, isStripeError, stripeId } from '@/lib/stripe-client';
+import { checkoutPlan, getStripeClient, isStripeError } from '@/lib/stripe-client';
 import { createServiceRoleClient } from '@/lib/supabase/admin';
 import { withUser, type Viewer } from '@/lib/security-middleware';
-import { mapStripeSubscriptionToProfileUpdate, updateSubscription } from '@/lib/subscription-manager';
+import { updateSubscription } from '@/lib/subscription-manager';
 import { processTopupCheckout } from '@/lib/stripe-topup';
 
 const requestSchema = z.object({
@@ -42,12 +42,9 @@ async function handler(req: NextRequest, { user }: Viewer) {
     const subscription = await checkoutPlan(stripe, session);
     if (!subscription) return NextResponse.json({ status: 'noop', updated: false, type: 'unknown' });
 
-    const values = mapStripeSubscriptionToProfileUpdate(subscription);
-    const { error, count } = await updateSubscription(serviceClient, user.id, {
-      ...values, stripe_customer_id: stripeId(session.customer),
-    }, subscription.metadata?.replaces);
-    if (error) return apiError(500, 'Failed to update subscription');
-    if (count === 0) {
+    const values = await updateSubscription(serviceClient, user.id, subscription, stripe);
+    if (values === false) return NextResponse.json({ status: 'noop', updated: false, type: 'unknown' });
+    if (!values) {
       return NextResponse.json({ error: 'Profile not found', status: 'subscription_pending' }, { status: 404 });
     }
     return NextResponse.json({

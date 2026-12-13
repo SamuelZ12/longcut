@@ -1,3 +1,5 @@
+import type Stripe from 'stripe';
+import { mapStripeSubscriptionToProfileUpdate } from '../../lib/subscription-manager';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ProfilesRow, ProfilesUpdate } from '../../lib/supabase/types';
 
@@ -48,4 +50,14 @@ export function printState(profile: Partial<ProfilesRow>, indent: string, end = 
   console.log(`${indent}Tier: ${profile.subscription_tier}`);
   console.log(`${indent}Status: ${profile.subscription_status}`);
   console.log(`${indent}Cancel at period end: ${profile.cancel_at_period_end}${end}`);
+}
+
+// Never reconcile a different owner's plan or clear good dates on an ambiguous renewal.
+export function syncValues(userId: string, plan: Parameters<typeof mapStripeSubscriptionToProfileUpdate>[0] & Pick<Stripe.Subscription, 'metadata'>) {
+  if (plan.metadata?.userId && plan.metadata.userId !== userId) throw new Error('Subscription owner mismatch');
+  const values = mapStripeSubscriptionToProfileUpdate(plan);
+  if (values.stripe_subscription_id && (!values.subscription_current_period_start || !values.subscription_current_period_end)) {
+    throw new Error('No unambiguous subscription period');
+  }
+  return values;
 }

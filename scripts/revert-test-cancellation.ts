@@ -1,7 +1,6 @@
-import { failure, requireSubscriptionId, syncProfile } from './lib/subscription';
+import { failure, syncValues, requireSubscriptionId, syncProfile } from './lib/subscription';
 import { getStripeClient } from '../lib/stripe-client';
 import { createServiceRoleClient } from '../lib/supabase/admin';
-import { mapStripeSubscriptionToProfileUpdate } from '../lib/subscription-manager';
 
 async function revertTestCancellation(subscriptionId: string) {
   const stripe = getStripeClient();
@@ -10,7 +9,7 @@ async function revertTestCancellation(subscriptionId: string) {
   console.log(`\n🔄 Reverting test cancellation for subscription: ${subscriptionId}\n`);
 
   await syncProfile(supabase, subscriptionId, {
-    async prepare() {
+    async prepare(profile) {
       // Fetch actual state from Stripe
       const subscription = await stripe.subscriptions.retrieve(subscriptionId);
 
@@ -18,7 +17,7 @@ async function revertTestCancellation(subscriptionId: string) {
       console.log(`   status: ${subscription.status}`);
       console.log(`   cancel_at_period_end: ${subscription.cancel_at_period_end}\n`);
 
-      return mapStripeSubscriptionToProfileUpdate(subscription);
+      return syncValues(profile.id, subscription);
     },
     confirmation: '✅ Database synced with actual Stripe state\n',
   });

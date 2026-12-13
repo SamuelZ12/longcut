@@ -11,6 +11,7 @@ import { Infinity, Layers, Package2, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface PricingContentProps {
+  ownerId?: string
   tier: SubscriptionTier | 'anonymous'
   status: SubscriptionStatus
   cancelAtPeriodEnd: boolean
@@ -70,10 +71,10 @@ function Plan({ header, features, children }: {
   )
 }
 
-export default function PricingContent({ tier, status, cancelAtPeriodEnd }: PricingContentProps) {
+export default function PricingContent({ ownerId, tier, status, cancelAtPeriodEnd }: PricingContentProps) {
   const router = useRouter()
   const [annual, setAnnual] = useState(true)
-  const { pending, run } = useBillingAction('Unable to start checkout', 'Unable to open billing portal')
+  const { pending, run } = useBillingAction('Unable to start checkout', 'Unable to open billing portal', ownerId)
   const signedIn = tier !== 'anonymous'
   const manage = tier === 'pro' && status !== 'canceled' && !cancelAtPeriodEnd
   const plan = annual ? annualPlan : monthlyPlan
@@ -121,7 +122,7 @@ export default function PricingContent({ tier, status, cancelAtPeriodEnd }: Pric
               <div className="flex flex-col">
                 <div className="mb-10 flex items-center justify-between gap-3">
                   <p className="text-[16px] font-medium text-black">Pro</p>
-                  <BillingToggle plan={plan} onChange={setAnnual} />
+                  <fieldset disabled={pending !== null}><BillingToggle plan={plan} onChange={setAnnual} /></fieldset>
                 </div>
                 <div className="flex items-baseline gap-2 whitespace-nowrap mb-0">
                   {annual && (

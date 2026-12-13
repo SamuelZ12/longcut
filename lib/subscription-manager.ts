@@ -224,11 +224,32 @@ export function mapStripeSubscriptionToProfileUpdate(subscription: BillingSubscr
   };
 }
 
-// A completed checkout may claim an empty slot, refresh itself, or replace
-// the exact plan it superseded. Replaying an older session cannot change a newer plan.
-export function updateSubscription(client: SupabaseClient, userId: string, values: ProfilesUpdate, replaces?: string) {
-  const allowed = [values.stripe_subscription_id, replaces].filter(Boolean)
-    .map(id => `stripe_subscription_id.eq.${id}`);
-  return client.from('profiles').update(values, { count: 'exact' }).eq('id', userId)
-    .or(['stripe_subscription_id.is.null', ...allowed].join(','));
+// Take an optimistic lock before refreshing a new plan. A deletion can clear
+// the slot while Stripe responds, but it must not turn a stale reply into a grant.
+export async function updateSubscription(client: SupabaseClient, userId: string, plan: Stripe.Subscription, stripe: Stripe) {
+  const { data: profile } = await required('subscription', () => client.from('profiles')
+    .select('stripe_subscription_id, stripe_customer_id, cancel_at_period_end, subscription_current_period_end, updated_at')
+    .eq('id', userId).maybeSingle<ProfilesUpdate>());
+  if (!profile) return null;
+  const current = profile.stripe_subscription_id;
+  // Re-read after observing an empty slot, including when a cancellation just won.
+  if (!current) plan = await stripe.subscriptions.retrieve(plan.id);
+  const customer = typeof plan.customer === 'string' ? plan.customer : plan.customer.id;
+  if (!['active', 'trialing'].includes(plan.status) || (plan.metadata?.userId && plan.metadata.userId !== userId)) return false;
+  if (current && current !== plan.id) {
+    // Pre-release replacement sessions had trial_end but no replaces metadata.
+    const end = Date.parse(profile.subscription_current_period_end ?? '');
+    const replaces = plan.metadata?.replaces;
+    const exactMatch = replaces ? replaces === current : !!plan.trial_end && plan.trial_end === Math.floor(end / 1000);
+    if (!exactMatch || !profile.cancel_at_period_end || profile.stripe_customer_id !== customer) return false;
+  }
+  const values = { ...mapStripeSubscriptionToProfileUpdate(plan), stripe_customer_id: customer };
+  const write = client.from('profiles').update(values, { count: 'exact' }).eq('id', userId);
+  if (current) write.eq('stripe_subscription_id', current);
+  else write.is('stripe_subscription_id', null);
+  if (profile.updated_at) write.eq('updated_at', profile.updated_at);
+  else write.is('updated_at', null);
+  const { count } = await required('subscription', () => write);
+  if (count !== 1) throw dependencyUnavailable('subscription-changed');
+  return values;
 }

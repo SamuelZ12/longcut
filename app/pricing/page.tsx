@@ -14,6 +14,7 @@ export default async function PricingPage() {
   return (
     <div className="container mx-auto max-w-5xl px-4 py-12 sm:py-16">
       <PricingContent
+        ownerId={user?.id}
         tier={subscription?.tier ?? 'anonymous'}
         status={subscription?.status ?? null}
         cancelAtPeriodEnd={subscription?.cancelAtPeriodEnd ?? false}

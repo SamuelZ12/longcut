@@ -85,6 +85,9 @@ it('simultaneous first checkouts use one customer creation key and the persisted
   expect(responses.map(r => r.status)).toEqual([200, 200]);
   expect(service.create.mock.calls.map(([, options]) => options?.idempotencyKey)).toEqual(['customer/viewer', 'customer/viewer']);
   expect(service.session.mock.calls.map(([body]) => body.customer)).toEqual(['created', 'created']);
+  const keys = service.session.mock.calls.map(([, options]) => options.idempotencyKey);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[0]).toBe(keys[1]);
 });
 
 it('a failed customer save cannot start checkout', async () => {
@@ -127,4 +130,12 @@ it.each(['active', 'past_due', 'trialing'])('does not start a second %s plan fro
   const topup = new NextRequest('http://localhost/api/billing', { method: 'POST', body: JSON.stringify({ priceType: 'topup' }) });
   expect((await checkout(topup)).status).toBe(200);
   expect(service.session.mock.calls[1][0].mode).toBe('payment');
+});
+
+it('uses the portal rather than selling two overlapping plans during a scheduled cancellation', async () => {
+  service.transport.mockImplementation(async () => Response.json({
+    ...profile, stripe_subscription_id: 'existing', subscription_status: 'active', cancel_at_period_end: true,
+  }));
+  expect((await checkout(request())).status).toBe(200);
+  expect(service.session).toHaveBeenCalledExactlyOnceWith({ customer: 'customer', return_url: 'https://app.example.invalid/settings' });
 });

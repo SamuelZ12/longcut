@@ -77,6 +77,7 @@ async function updateProfile({ email, credits, dryRun, pro, expires }: ReturnTyp
     : 'id, email, subscription_tier, subscription_status, topup_credits';
   console.log(`\n🔍 Looking up user: ${email}`);
   const { data: profile, error } = await client.from('profiles').select(`${fields}, updated_at`).eq('email', email).single<ProfilesRow>();
+  if (error && error.code !== 'PGRST116') throw error;
   if (error || !profile) {
     console.error(`❌ Error: User not found with email: ${email}`);
     console.error('   Make sure the user has logged in at least once to create a profile.');
@@ -88,6 +89,7 @@ async function updateProfile({ email, credits, dryRun, pro, expires }: ReturnTyp
   const updates: ProfilesUpdate = {};
   console.log('\n📝 Planned Changes:');
   if (pro) {
+    if (profile.stripe_subscription_id) throw new Error('Cannot replace a Stripe subscription with a manual grant');
     updates.subscription_tier = 'pro';
     updates.subscription_status = 'active';
     updates.subscription_current_period_start = start;
@@ -109,6 +111,7 @@ async function updateProfile({ email, credits, dryRun, pro, expires }: ReturnTyp
 
   console.log('\n⚙️  Applying changes...');
   const write = client.from('profiles').update(updates).eq('id', profile.id);
+  if (pro) write.is('stripe_subscription_id', null);
   // A concurrent webhook, purchase or debit invalidates this preview.
   for (const field of ['updated_at', 'topup_credits'] as const) {
     const value = profile[field];

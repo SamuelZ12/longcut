@@ -37,6 +37,7 @@ const records: string[] = [];
 const writes: Record<string, unknown>[] = [];
 let profileCount: number;
 let currentPlan: string | null;
+let scheduled = false;
 let failure: boolean;
 let duplicateEvent: boolean;
 let paidIntent: boolean;
@@ -50,6 +51,7 @@ beforeEach(() => {
   records.length = 0;
   writes.length = 0;
   profileCount = 1;
+  scheduled = false;
   currentPlan = 'plan';
   failure = false;
   duplicateEvent = false;
@@ -79,7 +81,7 @@ beforeEach(() => {
       if (eligible && currentPlan && !eligible.includes('stripe_subscription_id.eq.' + currentPlan)) {
         return Response.json([], { headers: { 'content-range': '*/0' } });
       }
-      if (plan && plan !== 'eq.' + currentPlan) return Response.json([], { headers: { 'content-range': '*/0' } });
+      if (plan && plan !== (currentPlan ? 'eq.' + currentPlan : 'is.null')) return Response.json([], { headers: { 'content-range': '*/0' } });
       writes.push(JSON.parse(String(options.body)));
       const requested = new Headers(options.headers).get('prefer')?.includes('count=exact');
       return Response.json(profileCount ? [{ id: 'viewer' }] : [], {
@@ -87,7 +89,8 @@ beforeEach(() => {
       });
     }
     if (path === 'profiles') {
-      const row = { id: 'viewer', stripe_subscription_id: currentPlan };
+      const row = { id: 'viewer', stripe_subscription_id: currentPlan, stripe_customer_id: 'customer',
+        cancel_at_period_end: scheduled, subscription_current_period_end: new Date(1652600000000).toISOString() };
       if (new Headers(options?.headers).get('accept')?.includes('object')) {
         return profileCount ? Response.json(row) : Response.json({ code: 'PGRST116' }, { status: 406 });
       }
@@ -149,7 +152,7 @@ it('stores a customer ID when a checkout includes an expanded customer', async (
 
 it('uses the period of the only subscription item if there are no subscription-level dates', async () => {
   mock.subscription.mockResolvedValueOnce({
-    id: 'plan', status: 'active', items: { data: [{ current_period_start: 1650000000, current_period_end: 1652600000 }] },
+    id: 'plan', status: 'active', customer: 'customer', items: { data: [{ current_period_start: 1650000000, current_period_end: 1652600000 }] },
   });
   const response = await confirm(request());
   expect(await response.json()).toMatchObject({
@@ -275,6 +278,7 @@ it('an old checkout cannot replace an unrelated current subscription', async () 
 
 it('permits the specific replacement initiated at checkout', async () => {
   currentPlan = 'outgoing';
+  scheduled = true;
   mock.subscription.mockResolvedValueOnce({ ...subscription, metadata: { userId: 'viewer', replaces: 'outgoing' } });
   const response = await confirm(request());
   expect((await response.json()).updated).toBe(true);
@@ -372,4 +376,19 @@ it('releases the webhook if it cannot read current plan status', async () => {
   expect((await webhook(request())).status).toBe(500);
   expect(writes).toEqual([]);
   expect(records.at(-1)).toBe('DELETE stripe_events');
+});
+
+it.each([true, false])('honors a legacy replacement only while the matched cancellation remains scheduled (%s)', async canceling => {
+  currentPlan = 'outgoing';
+  scheduled = canceling;
+  mock.subscription.mockResolvedValueOnce({ ...subscription, status: 'trialing', trial_end: 1652600000 });
+  expect((await (await confirm(request())).json()).updated).toBe(canceling);
+  expect(writes).toHaveLength(canceling ? 1 : 0);
+});
+
+it('does not revive a subscription canceled during checkout confirmation', async () => {
+  currentPlan = null;
+  mock.subscription.mockResolvedValueOnce(subscription).mockResolvedValueOnce({ ...subscription, status: 'canceled' });
+  expect((await (await confirm(request())).json()).updated).toBe(false);
+  expect(writes).toEqual([]);
 });

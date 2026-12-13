@@ -59,22 +59,20 @@ async function dispatch(event: Stripe.Event, client: SupabaseClient, stripe: Str
       // Delivery order is independent of the subscription's current state.
       const current = await stripe.subscriptions.retrieve(event.data.object.id);
       const activation = event.type === 'customer.subscription.created' || event.data.previous_attributes?.status === 'incomplete';
-      return subscriptionChanged(current, client, activation);
+      return subscriptionChanged(current, client, stripe, activation);
     }
     case 'customer.subscription.deleted':
-      return subscriptionChanged({ ...event.data.object, status: 'canceled' }, client);
+      return subscriptionChanged({ ...event.data.object, status: 'canceled' }, client, stripe);
     case 'invoice.payment_succeeded':
     case 'invoice.payment_failed':
       return invoicePaid(event.data.object, client, stripe, event.type === 'invoice.payment_succeeded');
   }
 }
 
-async function applyPlan(client: SupabaseClient, userId: string, subscription: Stripe.Subscription) {
-  const { count } = checked(await updateSubscription(client, userId, {
-    ...mapStripeSubscriptionToProfileUpdate(subscription), stripe_customer_id: stripeId(subscription.customer),
-  }, subscription.metadata?.replaces));
-  if (count === 0) checked(await client.from('profiles').select('id').eq('id', userId).single());
-  return count !== 0;
+async function applyPlan(client: SupabaseClient, userId: string, subscription: Stripe.Subscription, stripe: Stripe) {
+  const result = await updateSubscription(client, userId, subscription, stripe);
+  if (result === null) throw new Error('Profile not found');
+  return result;
 }
 
 // A customer can replace a subscription before the old cancellation arrives.
@@ -92,14 +90,14 @@ async function checkout(session: Stripe.Checkout.Session, client: SupabaseClient
   if (session.mode === 'payment') return processTopupCheckout(session, client);
   const userId = session.metadata?.userId;
   const subscription = await checkoutPlan(stripe, session);
-  if (!userId || !subscription || !await applyPlan(client, userId, subscription)) return;
+  if (!userId || !subscription || !await applyPlan(client, userId, subscription, stripe)) return;
   await AuditLogger.log({
     userId, action: 'SUBSCRIPTION_CREATED', resourceType: 'subscription', resourceId: subscription.id,
     details: { tier: 'pro', status: subscription.status },
   }, client);
 }
 
-async function subscriptionChanged(subscription: Stripe.Subscription, client: SupabaseClient, activation = false) {
+async function subscriptionChanged(subscription: Stripe.Subscription, client: SupabaseClient, stripe: Stripe, activation = false) {
   const { id, metadata, status, cancel_at_period_end } = subscription;
   const values = mapStripeSubscriptionToProfileUpdate(subscription);
   if (values.subscription_tier === 'free') {
@@ -112,7 +110,7 @@ async function subscriptionChanged(subscription: Stripe.Subscription, client: Su
   }
   let userId = metadata?.userId;
   if (activation && userId) {
-    if (!['active', 'trialing'].includes(status) || !await applyPlan(client, userId, subscription)) return;
+    if (!['active', 'trialing'].includes(status) || !await applyPlan(client, userId, subscription, stripe)) return;
   } else {
     userId = await patchCurrent(client, subscription, values);
     if (!userId) {

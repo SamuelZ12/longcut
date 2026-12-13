@@ -1,7 +1,6 @@
-import { failure, printState, requireSubscriptionId, syncProfile } from './lib/subscription';
+import { failure, syncValues, printState, requireSubscriptionId, syncProfile } from './lib/subscription';
 import { getStripeClient } from '../lib/stripe-client';
 import { createServiceRoleClient } from '../lib/supabase/admin';
-import { mapStripeSubscriptionToProfileUpdate } from '../lib/subscription-manager';
 
 async function syncSubscriptionFromStripe(subscriptionId: string) {
   const stripe = getStripeClient();
@@ -13,7 +12,7 @@ async function syncSubscriptionFromStripe(subscriptionId: string) {
     await syncProfile(supabase, subscriptionId, {
       async prepare(profile) {
         const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-        const updatePayload = mapStripeSubscriptionToProfileUpdate(subscription);
+        const updatePayload = syncValues(profile.id, subscription);
 
         console.log('\n📊 Stripe Subscription Data:');
         console.log(`  ID: ${subscription.id}`);

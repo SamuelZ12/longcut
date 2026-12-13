@@ -1,8 +1,7 @@
-import { failure, storePlan } from './lib/subscription';
+import { failure, syncValues, storePlan } from './lib/subscription';
 import { errorMessage } from '../lib/error-message';
 import { getStripeClient } from '../lib/stripe-client';
 import { createServiceRoleClient } from '../lib/supabase/admin';
-import { mapStripeSubscriptionToProfileUpdate } from '../lib/subscription-manager';
 
 if (process.argv.length !== 2) {
   console.error('❌ Usage: npx tsx scripts/sync-all-subscriptions.ts');
@@ -46,7 +45,11 @@ async function syncAllSubscriptions() {
       console.log(`   Stripe: status=${subscription.status}, cancel_at_period_end=${stripeCancelFlag}`);
       console.log(`   DB: status=${profile.subscription_status}, cancel_at_period_end=${dbCancelFlag}`);
 
-      const update = mapStripeSubscriptionToProfileUpdate(subscription);
+      const update = syncValues(profile.id, subscription);
+      if (!subscription.metadata?.userId) {
+        const owner = await supabase.from('profiles').select('id').eq('stripe_subscription_id', subscription.id).single();
+        if (owner.error || owner.data?.id !== profile.id) throw new Error('No unique subscription owner');
+      }
       const samePeriod = (['subscription_current_period_start', 'subscription_current_period_end'] as const)
         .every(field => Date.parse(profile[field]) === Date.parse(update[field] ?? '') || profile[field] === update[field]);
       if (samePeriod && profile.subscription_tier === update.subscription_tier &&

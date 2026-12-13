@@ -42,7 +42,7 @@ async function handler(req: NextRequest, viewer: Viewer) {
   const { user, supabase } = viewer;
   try {
     const { data: profile } = await required('billing-customer', () => supabase.from('profiles')
-      .select('email, subscription_tier, subscription_status, stripe_customer_id, subscription_current_period_end, cancel_at_period_end, stripe_subscription_id')
+      .select('email, subscription_tier, subscription_status, stripe_customer_id, stripe_subscription_id')
       .eq('id', user.id).maybeSingle());
     if (!profile) return apiError(404, 'User profile not found');
     const email = user.email || profile.email;
@@ -51,8 +51,8 @@ async function handler(req: NextRequest, viewer: Viewer) {
     const parsed = checkout.safeParse(await requestFields(req));
     if (!parsed.success) return apiError(400, 'Validation failed', formatValidationError(parsed.error));
     const { priceType, currency } = parsed.data;
-    const canceled = profile.subscription_status === 'canceled' || profile.cancel_at_period_end;
-    if (priceType !== 'topup' && profile.stripe_subscription_id && !canceled) {
+    // A scheduled cancellation can be resumed. Never open a second renewing plan.
+    if (priceType !== 'topup' && profile.stripe_subscription_id && profile.subscription_status !== 'canceled') {
       const url = await portalUrl(getStripeClient(), profile.stripe_customer_id, user.id);
       if (!url) return apiError(500, 'Unable to process payment setup');
       return NextResponse.json({ url });
@@ -69,18 +69,10 @@ async function handler(req: NextRequest, viewer: Viewer) {
     if (!price) return apiError(500, 'Subscription configuration error. Please contact support.');
 
     const settings = `${billingOrigin()}/settings`;
-    const end = Date.parse(profile.subscription_current_period_end);
     const purchase: Stripe.Checkout.SessionCreateParams = billingPeriod ? {
       mode: 'subscription',
       payment_method_types: ['card'],
-      subscription_data: {
-        metadata: {
-          userId: user.id, billingPeriod,
-          ...(canceled && profile.stripe_subscription_id && { replaces: profile.stripe_subscription_id }),
-        },
-        // Keep the remaining time on a canceled plan before the replacement starts.
-        ...(canceled && end > Date.now() && { trial_end: Math.floor(end / 1000) }),
-      },
+      subscription_data: { metadata: { userId: user.id, billingPeriod } },
     } : {
       mode: 'payment',
       payment_method_types: ['card', 'alipay', 'wechat_pay'],
@@ -93,7 +85,10 @@ async function handler(req: NextRequest, viewer: Viewer) {
       cancel_url: `${settings}?canceled=true`,
       metadata: { userId: user.id, priceType },
       allow_promotion_codes: true,
-    });
+    }, billingPeriod ? {
+      // Repeated clicks and concurrent tabs should resolve to one hosted checkout.
+      idempotencyKey: `checkout/${customer}/${price}/${Math.floor(Date.now() / 600_000)}`,
+    } : undefined);
     return NextResponse.json({ url: session.url });
   } catch (error) {
     if (error instanceof DependencyUnavailableError) return unavailableResponse();

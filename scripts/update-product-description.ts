@@ -7,7 +7,8 @@ loadStripeEnv();
 async function findLongCutProProduct(stripe: Stripe): Promise<Stripe.Product | null> {
   const id = process.env.STRIPE_PRO_PRICE_ID;
   if (!id) return null;
-  const { product } = await stripe.prices.retrieve(id, { expand: ['product'] });
+  const { product, active, recurring } = await stripe.prices.retrieve(id, { expand: ['product'] });
+  if (!active || recurring?.interval !== 'month' || recurring.interval_count !== 1) return null;
   return typeof product === 'object' && !product.deleted && product.active ? product : null;
 }
 

@@ -24,3 +24,11 @@ it.each([
   expect(help).toContain(name + '.ts <subscription_id>');
   expect(help.includes('@')).toBe(false);
 });
+
+it('refuses to sync another owner or clear a period on an ambiguous plan', async () => {
+  const { syncValues } = await import('../scripts/lib/subscription');
+  const plan = { id: 'existing', status: 'active', metadata: { userId: 'first' }, cancel_at_period_end: false } as const;
+  expect(() => syncValues('other', plan)).toThrow('owner mismatch');
+  expect(() => syncValues('first', plan)).toThrow('unambiguous');
+  expect(syncValues('first', { ...plan, status: 'canceled' })).toMatchObject({ stripe_subscription_id: null });
+});

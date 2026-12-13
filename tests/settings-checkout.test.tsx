@@ -247,3 +247,20 @@ it.each(['portal', 'topup'] as const)('does not follow the previous viewer’s l
   expect(state.confirm.mock.calls[0][2].signal.aborted).toBe(true);
   expect(state.failure).not.toHaveBeenCalled();
 });
+
+it('bounds a stalled portal request without leaving the action locked', async () => {
+  const { useBillingAction } = await import('@/lib/hooks/use-billing-action');
+  function Checkout() {
+    const { pending, run } = useBillingAction('Checkout failed', 'Portal failed', 'viewer');
+    return <button disabled={!!pending} onClick={() => run('portal')}>Go</button>;
+  }
+  state.confirm.mockReturnValue(new Promise(() => {}));
+  const view = render(<Checkout />);
+  const button = view.getByText('Go');
+  fireEvent.click(button);
+  expect(button.hasAttribute('disabled')).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(30001); });
+  expect(state.confirm.mock.calls[0][2].signal.aborted).toBe(true);
+  expect(state.failure).toHaveBeenCalledWith('Portal failed');
+  expect(button.hasAttribute('disabled')).toBe(false);
+});

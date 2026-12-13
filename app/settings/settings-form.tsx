@@ -98,7 +98,7 @@ function active(plan: { tier?: string; status?: string | null } | null) {
 
 // Confirm this session. An existing Pro plan does not prove a new purchase settled.
 async function confirmCheckout(sessionId: string, signal: AbortSignal) {
-  for (;;) {
+  for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted()
     const response = await csrfFetch.post('/api/stripe/confirm-checkout', { sessionId }, { signal })
     const data: Confirmation = await response.json()
@@ -112,7 +112,7 @@ async function confirmCheckout(sessionId: string, signal: AbortSignal) {
       }
       throw new Error(delayed)
     }
-    await awaitWithSignal(new Promise(resolve => setTimeout(resolve, 2000)), signal)
+    await awaitWithSignal(new Promise(resolve => setTimeout(resolve, Math.min(8000, 2000 * 2 ** attempt))), signal)
   }
 }
 
@@ -165,7 +165,7 @@ export default function SettingsForm({ user, initialName, videoCount, subscripti
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [loading, setLoading] = useState(false)
-  const { pending, run } = useBillingAction('Unexpected error starting checkout', 'Unexpected error opening billing portal')
+  const { pending, run } = useBillingAction('Unexpected error starting checkout', 'Unexpected error opening billing portal', user.id)
   useEffect(() => { void getCSRFToken().catch(error => console.error('Failed to pre-fetch CSRF token:', error)) }, [])
   const { plan, confirming } = useCheckout(subscription)
   const pro = plan.tier === 'pro'
