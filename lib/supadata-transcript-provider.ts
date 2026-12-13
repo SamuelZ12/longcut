@@ -1,6 +1,7 @@
+import { stringValue } from '@/lib/fields';
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { AbortManager } from '@/lib/promise-utils';
+import { awaitWithSignal, requestDeadline } from '@/lib/promise-utils';
 
 export const SUPADATA_TIMEOUT_MS = 20_000;
 
@@ -47,30 +48,19 @@ export async function fetchSupadataTranscript(input: {
   const failure = (result: SupadataFailure): SupadataTranscriptResult => ({ ...result, metadata });
   if (input.signal?.aborted) return failure({ outcome: 'dependency_failure', reason: 'cancelled' });
 
-  const abortManager = new AbortManager();
-  const controller = abortManager.createController('supadata', SUPADATA_TIMEOUT_MS);
-  let rejectWaiting: () => void = () => {};
-  const interrupted = new Promise<never>((_, reject) => {
-    rejectWaiting = () => reject(new Error('interrupted'));
-  });
-  controller.signal.addEventListener('abort', rejectWaiting, { once: true });
-  const onCancel = () => controller.abort();
-  input.signal?.addEventListener('abort', onCancel, { once: true });
-
+  const { signal, close } = requestDeadline(SUPADATA_TIMEOUT_MS, input.signal);
   console.info(JSON.stringify({ event: 'supadata_transcript_started', source: 'supadata', mode: 'native', requestId: input.requestId }));
-  let finished = false;
   const attempt = async (): Promise<SupadataTranscriptResult> => {
     const url = new URL('https://api.supadata.ai/v1/transcript');
     url.searchParams.set('url', `https://www.youtube.com/watch?v=${input.videoId}`);
     url.searchParams.set('mode', 'native');
     url.searchParams.set('text', 'false');
     if (input.lang) url.searchParams.set('lang', input.lang);
-    const response = await fetch(url.toString(), {
-      method: 'GET', cache: 'no-store', redirect: 'manual', signal: controller.signal,
+    const response = await awaitWithSignal(fetch(url.toString(), {
+      method: 'GET', cache: 'no-store', redirect: 'manual', signal,
       headers: { 'x-api-key': input.apiKey, 'x-request-id': input.requestId },
-    });
-    // A late response must not mutate an already-emitted timeout result.
-    if (finished) return failure({ outcome: 'unknown_upstream_acceptance', reason: 'timeout' });
+    }), signal);
+    signal.throwIfAborted();
     metadata.upstreamStatus = response.status;
     const header = response.headers.get('x-billable-requests');
     if (header !== null && /^\d+(?:\.\d+)?$/.test(header.trim()) && Number.isFinite(Number(header))) {
@@ -80,13 +70,11 @@ export async function fetchSupadataTranscript(input: {
     if (response.status === 206) return failure({ outcome: 'unavailable', reason: 'captions_unavailable' });
     if (response.status !== 200 && response.status !== 202) return failure({ outcome: 'dependency_failure', reason: 'upstream_failure' });
 
-    let body: unknown;
-    try { body = await response.json(); } catch {
-      return response.status === 202
-        ? failure({ outcome: 'unknown_upstream_acceptance', reason: 'unexpected_job' })
-        : failure({ outcome: 'dependency_failure', reason: 'malformed_content' });
-    }
-    if (finished) return failure({ outcome: 'unknown_upstream_acceptance', reason: 'timeout' });
+    const body: unknown = await awaitWithSignal(response.json(), signal).catch(error => {
+      if (response.status === 202 || error instanceof SyntaxError) return null;
+      throw error;
+    });
+    signal.throwIfAborted();
     if (response.status === 202 || (record(body) && 'jobId' in body)) {
       if (record(body) && typeof body.jobId === 'string' && body.jobId.length <= 256) {
         metadata.jobIdHash = createHash('sha256').update(body.jobId).digest('hex');
@@ -110,7 +98,7 @@ export async function fetchSupadataTranscript(input: {
     }
     return {
       outcome: 'success', reason: 'native_captions', metadata, segments,
-      language: typeof body.lang === 'string' ? body.lang : undefined,
+      language: stringValue(body.lang),
       availableLanguages: Array.isArray(body.availableLangs)
         ? body.availableLangs.filter((lang): lang is string => typeof lang === 'string') : undefined,
     };
@@ -118,15 +106,12 @@ export async function fetchSupadataTranscript(input: {
 
   let result: SupadataTranscriptResult;
   try {
-    result = await Promise.race([attempt(), interrupted]);
+    result = await attempt();
   } catch {
-    result = failure({ outcome: 'unknown_upstream_acceptance',
-      reason: input.signal?.aborted ? 'cancelled' : controller.signal.aborted ? 'timeout' : 'network_failure' });
+    const reason = signal.aborted ? 'timeout' : 'network_failure';
+    result = failure({ outcome: 'unknown_upstream_acceptance', reason: input.signal?.aborted ? 'cancelled' : reason });
   } finally {
-    finished = true;
-    input.signal?.removeEventListener('abort', onCancel);
-    controller.signal.removeEventListener('abort', rejectWaiting);
-    abortManager.cleanup();
+    close();
   }
   metadata.latencyMs = Date.now() - started;
   console.info(JSON.stringify({ event: 'supadata_transcript_completed', ...metadata, outcome: result.outcome, reason: result.reason }));

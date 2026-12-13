@@ -1,40 +1,22 @@
-import { createServiceRoleClient } from '../../../../lib/supabase/admin';
+import { z } from 'zod';
+import { requestFields, apiError } from '@/lib/api-error';
+import { createServiceRoleClient } from '@/lib/supabase/admin';
 import { NextResponse } from 'next/server';
 
 export async function POST(request: Request) {
   try {
-    const { userId } = await request.json();
+    const { userId } = await requestFields(request);
+    if (!z.uuid().safeParse(userId).success) return apiError(400, 'User ID is required');
 
-    if (!userId) {
-      return NextResponse.json(
-        { error: 'User ID is required' },
-        { status: 400 }
-      );
-    }
-
-    // Force casting to any to bypass the restrictive "never" inference on the Supabase client
-    // which likely stems from a mismatch in generated types vs actual usage in this context.
-    const supabase = createServiceRoleClient() as any;
-
-    const { error } = await supabase
-      .from('profiles')
-      .update({ newsletter_subscribed: false })
-      .eq('id', userId);
-
+    const { error } = await createServiceRoleClient().from('profiles')
+      .update({ newsletter_subscribed: false }).eq('id', userId);
     if (error) {
       console.error('Error updating profile:', error);
-      return NextResponse.json(
-        { error: 'Failed to unsubscribe' },
-        { status: 500 }
-      );
+      return apiError(500, 'Failed to unsubscribe');
     }
-
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Unsubscribe error:', error);
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    );
+    return apiError(500, 'Internal server error');
   }
 }

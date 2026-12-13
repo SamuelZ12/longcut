@@ -1,22 +1,11 @@
-
-
-/**
- * Executes a background operation with proper error handling
- * Logs errors but doesn't throw them to prevent crashes
- */
-export async function backgroundOperation<T>(
-  name: string,
-  operation: () => Promise<T>,
-  onError?: (error: Error) => void
-): Promise<T | null> {
-  try {
-    return await operation();
-  } catch (error) {
-    const err = error instanceof Error ? error : new Error(String(error));
-    console.error(`Background operation '${name}' failed:`, err);
-    onError?.(err);
-    return null;
+// Return this cleanup from a React effect. Late replies belong to its old inputs.
+export function resolveWhileActive<T>(request: Promise<T>, fallback: T, apply: (value: T) => void) {
+  let active = true;
+  function commit(value: T) {
+    if (active) apply(value);
   }
+  void request.then(commit, () => commit(fallback));
+  return () => { active = false; };
 }
 
 /**
@@ -39,58 +28,69 @@ export function awaitWithSignal<T>(promise: PromiseLike<T>, signal?: AbortSignal
   });
 }
 
+// A caller cancellation and a per-attempt timeout both stop provider work.
+export function requestSignal({ signal, timeoutMs }: { signal?: AbortSignal; timeoutMs?: number }) {
+  if (!timeoutMs || timeoutMs <= 0) return signal;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+// One deadline spans request and response body. Closing it also stops
+// work still listening to the signal after the caller has finished.
+export function requestDeadline(ms: number, parent?: AbortSignal, reason?: unknown) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(parent?.reason);
+  parent?.addEventListener('abort', cancel, { once: true });
+  if (parent?.aborted) cancel();
+  const timer = setTimeout(() => controller.abort(reason), ms);
+  return {
+    signal: controller.signal,
+    close() {
+      parent?.removeEventListener('abort', cancel);
+      clearTimeout(timer);
+      controller.abort();
+    },
+  };
+}
+
 // MiniMax took 97-150s for highlights in Dec 2026. Workers cancel server work
 // when the page disconnects, so the page must wait as long as generation takes.
 export const AI_GENERATION_TIMEOUT_MS = 5 * 60_000;
 
-/**
- * Manages multiple AbortControllers with cleanup
- */
+// One live request per key. Each signal owns its timer, including when another
+// request replaces it or the whole workspace unmounts.
 export class AbortManager {
   private controllers = new Map<string, AbortController>();
-  private timeouts = new Map<string, NodeJS.Timeout>();
 
-  createController(key: string, timeoutMs?: number, timeoutReason?: unknown): AbortController {
-    // Cleanup existing controller if any
+  createController(key: string, timeoutMs?: number, reason?: unknown) {
     this.cleanup(key);
-
     const controller = new AbortController();
     this.controllers.set(key, controller);
-
-    if (timeoutMs) {
-      const timeoutId = setTimeout(() => {
-        controller.abort(timeoutReason);
-        this.controllers.delete(key);
-        this.timeouts.delete(key);
-      }, timeoutMs);
-      this.timeouts.set(key, timeoutId);
-    }
-
+    const timer = timeoutMs ? setTimeout(() => controller.abort(reason), timeoutMs) : undefined;
+    controller.signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      this.controllers.delete(key);
+    }, { once: true });
     return controller;
   }
 
-  cleanup(key?: string) {
-    if (key) {
-      const controller = this.controllers.get(key);
-      if (controller && !controller.signal.aborted) {
-        controller.abort();
-      }
-      this.controllers.delete(key);
-
-      const timeoutId = this.timeouts.get(key);
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-        this.timeouts.delete(key);
-      }
-    } else {
-      // Cleanup all
-      for (const [k] of this.controllers) {
-        this.cleanup(k);
-      }
+  async background(key: string, timeoutMs: number, run: (signal: AbortSignal) => Promise<void>) {
+    const controller = this.createController(key, timeoutMs);
+    try {
+      await run(controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) console.error(`Background operation '${key}' failed:`, error);
+    } finally {
+      controller.abort();
     }
   }
 
-  getSignal(key: string): AbortSignal | undefined {
+  cleanup(key?: string) {
+    if (key) this.controllers.get(key)?.abort();
+    else for (const controller of this.controllers.values()) controller.abort();
+  }
+
+  getSignal(key: string) {
     return this.controllers.get(key)?.signal;
   }
 }

@@ -1,381 +1,181 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-import Stripe from 'stripe';
-import { getStripeClient } from '@/lib/stripe-client';
 import { createClient } from '@/lib/supabase/server';
-import {
-  fetchUsageBreakdown,
-  formatResetAt,
-  getRemainingCredits as computeRemainingCredits,
-  type UsageBreakdown,
-} from '@/lib/usage-tracker';
+import { getStripeClient } from '@/lib/stripe-client';
+import type Stripe from 'stripe';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { required } from './supabase/result';
 import type { ProfilesUpdate, SubscriptionStatus, SubscriptionTier } from '@/lib/supabase/types';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
 
 export type { SubscriptionStatus, SubscriptionTier };
 
-type DatabaseClient = SupabaseClient<any, string, any>;
+type DatabaseClient = SupabaseClient;
+type AccountOptions = { client: DatabaseClient; now?: Date };
 
-export interface UserSubscription {
-  userId: string;
-  tier: SubscriptionTier;
-  status: SubscriptionStatus;
-  stripeCustomerId: string | null;
-  stripeSubscriptionId: string | null;
-  currentPeriodStart: Date | null;
-  currentPeriodEnd: Date | null;
-  cancelAtPeriodEnd: boolean;
-  topupCredits: number;
-  userCreatedAt: Date | null;
-}
+export const IMAGE_TIER_LIMITS = { free: 1, pro: 100 };
 
-export interface UsageStats {
-  tier: SubscriptionTier;
-  baseLimit: number;
-  counted: number;
-  cached: number;
-  baseRemaining: number;
-  topupCredits: number;
-  topupRemaining: number;
-  totalRemaining: number;
-  periodStart: Date;
-  periodEnd: Date;
-  resetAt: string;
-}
-
-export interface GenerationDecision {
-  allowed: boolean;
-  reason: 'OK' | 'CACHED' | 'LIMIT_REACHED' | 'SUBSCRIPTION_INACTIVE' | 'NO_SUBSCRIPTION';
-  subscription?: UserSubscription | null;
-  stats?: UsageStats | null;
-  warning?: 'PAST_DUE';
-  willConsumeTopup?: boolean;
-  requiresTopupPurchase?: boolean;
-}
-
-export const TIER_LIMITS: Record<SubscriptionTier, number> = {
-  free: 3,
-  pro: 100,
+// Checking usage and recording a credit must use the same limit for a given tier.
+const allowances = {
+  video: {
+    limits: { free: 3, pro: 100 }, rpc: 'get_usage_breakdown',
+    usage: 'usage', credit: 'credit-record',
+  },
+  image: {
+    limits: IMAGE_TIER_LIMITS, rpc: 'get_image_usage_breakdown',
+    usage: 'image-usage', credit: 'image-credit-record',
+  },
 };
+type Allowance = keyof typeof allowances;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CYCLE_MS = 30 * DAY_MS;
 
-const BILLING_PERIOD_DAYS = 30;
-const THIRTY_DAYS_MS = BILLING_PERIOD_DAYS * 24 * 60 * 60 * 1000;
-
-function resolveBillingPeriod(subscription: UserSubscription, now: Date): { start: Date; end: Date } {
-  // Pro users: use Stripe billing period
-  if (
-    subscription.tier === 'pro' &&
-    subscription.currentPeriodStart &&
-    subscription.currentPeriodEnd
-  ) {
-    return {
-      start: subscription.currentPeriodStart,
-      end: subscription.currentPeriodEnd,
-    };
-  }
-
-  // Free users: calculate fixed 30-day billing cycles from signup date
-  if (subscription.userCreatedAt) {
-    const signupTime = subscription.userCreatedAt.getTime();
-    const currentTime = now.getTime();
-    const elapsedMs = currentTime - signupTime;
-
-    // Calculate which billing cycle we're in (0-indexed)
-    const cycleNumber = Math.floor(elapsedMs / THIRTY_DAYS_MS);
-
-    // Calculate period start and end for the current cycle
-    const periodStartMs = signupTime + (cycleNumber * THIRTY_DAYS_MS);
-    const periodEndMs = periodStartMs + THIRTY_DAYS_MS;
-
-    return {
-      start: new Date(periodStartMs),
-      end: new Date(periodEndMs),
-    };
-  }
-
-  // Fallback for users without creation date: rolling window
-  const end = now;
-  const start = new Date(end.getTime() - THIRTY_DAYS_MS);
-  return { start, end };
+function asDate(value?: string | null) {
+  return value ? new Date(value) : null;
 }
 
-export async function getUserSubscriptionStatus(
-  userId: string,
-  options?: { client?: DatabaseClient }
-): Promise<UserSubscription | null> {
-  const supabase = options?.client ?? (await createClient());
-
-  const { data: profile, error } = await supabase
-    .from('profiles')
-    .select(
-      'id, subscription_tier, subscription_status, stripe_customer_id, stripe_subscription_id, subscription_current_period_start, subscription_current_period_end, cancel_at_period_end, topup_credits, created_at'
-    )
+export async function getUserSubscriptionStatus(userId: string, { client }: AccountOptions) {
+  const { data: profile } = await required('subscription', () => client.from('profiles')
+    .select('full_name, created_at, subscription_tier, subscription_status, stripe_customer_id, subscription_current_period_start, subscription_current_period_end, cancel_at_period_end, topup_credits')
     .eq('id', userId)
-    .maybeSingle();
+    .maybeSingle<ProfilesUpdate>());
 
-  if (error) {
-    throw dependencyUnavailable('subscription', error);
-  }
-
-  if (!profile) {
-    // Return default free-tier subscription for users without profiles
-    return {
-      userId,
-      tier: 'free',
-      status: null,
-      stripeCustomerId: null,
-      stripeSubscriptionId: null,
-      currentPeriodStart: null,
-      currentPeriodEnd: null,
-      cancelAtPeriodEnd: false,
-      topupCredits: 0,
-      userCreatedAt: null,
-    };
-  }
-
+  // Profiles are optional. A failed read must never grant a default allowance.
   return {
-    userId: profile.id,
-    tier: profile.subscription_tier ?? 'free',
-    status: profile.subscription_status,
-    stripeCustomerId: profile.stripe_customer_id,
-    stripeSubscriptionId: profile.stripe_subscription_id,
-    currentPeriodStart: profile.subscription_current_period_start
-      ? new Date(profile.subscription_current_period_start)
-      : null,
-    currentPeriodEnd: profile.subscription_current_period_end
-      ? new Date(profile.subscription_current_period_end)
-      : null,
-    cancelAtPeriodEnd: Boolean(profile.cancel_at_period_end),
-    topupCredits: Number(profile.topup_credits ?? 0),
-    userCreatedAt: profile.created_at ? new Date(profile.created_at) : null,
+    tier: profile?.subscription_tier ?? 'free',
+    status: profile?.subscription_status ?? null,
+    stripeCustomerId: profile?.stripe_customer_id ?? null,
+    currentPeriodStart: asDate(profile?.subscription_current_period_start),
+    currentPeriodEnd: asDate(profile?.subscription_current_period_end),
+    cancelAtPeriodEnd: !!profile?.cancel_at_period_end,
+    topupCredits: Number(profile?.topup_credits ?? 0),
+    userCreatedAt: asDate(profile?.created_at),
+    fullName: profile?.full_name ?? '',
   };
 }
 
-async function calculateUsageInPeriod(
-  userId: string,
-  periodStart: Date,
-  periodEnd: Date,
-  options?: { client?: DatabaseClient }
-): Promise<UsageBreakdown> {
-  return fetchUsageBreakdown({
-    userId,
-    start: periodStart,
-    end: periodEnd,
-    client: options?.client,
-  });
+type Subscription = Awaited<ReturnType<typeof getUserSubscriptionStatus>>;
+
+function billingPeriod(subscription: Subscription, now: Date) {
+  const { tier, currentPeriodStart, currentPeriodEnd, userCreatedAt } = subscription;
+  if (tier === 'pro' && currentPeriodStart && currentPeriodEnd) {
+    return { periodStart: currentPeriodStart, periodEnd: currentPeriodEnd };
+  }
+  if (!userCreatedAt) return { periodStart: new Date(now.getTime() - CYCLE_MS), periodEnd: now };
+  const signup = userCreatedAt.getTime();
+  const start = signup + Math.floor((now.getTime() - signup) / CYCLE_MS) * CYCLE_MS;
+  return { periodStart: new Date(start), periodEnd: new Date(start + CYCLE_MS) };
 }
 
-export async function getUsageStats(
-  userId: string,
-  options?: { client?: DatabaseClient; now?: Date }
-): Promise<UsageStats | null> {
-  const supabase = options?.client ?? (await createClient());
-  const subscription = await getUserSubscriptionStatus(userId, { client: supabase });
+async function allowance(kind: Allowance, userId: string, { client, now = new Date() }: AccountOptions) {
+  const subscription = await getUserSubscriptionStatus(userId, { client });
+  const { tier, status } = subscription;
+  const { periodStart, periodEnd } = billingPeriod(subscription, now);
+  const { limits, usage, rpc } = allowances[kind];
+  const baseLimit = limits[tier];
+  const resetAt = periodEnd.toISOString();
+  const { data } = await required(usage, () => client.rpc(rpc, {
+    p_user_id: userId, p_start: periodStart.toISOString(), p_end: resetAt,
+  }));
+  if (!Array.isArray(data)) throw dependencyUnavailable(`${usage}-response`);
 
-  if (!subscription) {
-    return null;
+  let counted = 0;
+  let cached = 0;
+  for (const row of data) {
+    counted += Number(row.counted ?? 0);
+    cached += Number(row.cached ?? 0);
   }
+  const baseRemaining = Math.max(0, baseLimit - counted);
+  const stats = { tier, baseLimit, counted, baseRemaining, periodStart, periodEnd, resetAt };
+  const inactive = tier === 'pro' && status && !['active', 'trialing', 'past_due'].includes(status);
+  return { subscription, stats, cached, inactive };
+}
 
-  const now = options?.now ?? new Date();
-  const { start, end } = resolveBillingPeriod(subscription, now);
-
-  let usage: UsageBreakdown;
-
-  try {
-    usage = await calculateUsageInPeriod(userId, start, end, { client: supabase });
-  } catch (error) {
-    throw dependencyUnavailable('usage', error);
-  }
-
-  const baseLimit = TIER_LIMITS[subscription.tier];
-  const remaining = computeRemainingCredits({
-    baseLimit,
-    countedUsage: usage.counted,
-    topupCredits: subscription.topupCredits,
-  });
-
+async function videoUsage(userId: string, options: AccountOptions) {
+  const { subscription, stats, cached, inactive } = await allowance('video', userId, options);
+  const { topupCredits } = subscription;
+  const topupRemaining = Math.max(0, topupCredits);
+  const totalRemaining = stats.baseRemaining + topupRemaining;
   return {
-    tier: subscription.tier,
-    baseLimit,
-    counted: usage.counted,
-    cached: usage.cached,
-    baseRemaining: remaining.baseRemaining,
-    topupCredits: subscription.topupCredits,
-    topupRemaining: remaining.topupRemaining,
-    totalRemaining: remaining.totalRemaining,
-    periodStart: start,
-    periodEnd: end,
-    resetAt: formatResetAt(end),
+    subscription, inactive,
+    stats: { ...stats, cached, topupCredits, topupRemaining, totalRemaining },
+    willConsumeTopup: stats.baseRemaining <= 0 && topupRemaining > 0,
   };
 }
 
-export async function canGenerateVideo(
-  userId: string,
-  youtubeId?: string,
-  options?: {
-    client?: DatabaseClient;
-    now?: Date;
-    skipCacheCheck?: boolean;
-  }
-): Promise<GenerationDecision> {
-  const supabase = options?.client ?? (await createClient());
-  const now = options?.now ?? new Date();
-
-  const subscription = await getUserSubscriptionStatus(userId, { client: supabase });
-
-  if (!subscription) {
-    return {
-      allowed: false,
-      reason: 'NO_SUBSCRIPTION',
-    };
-  }
-
-  const stats = await getUsageStats(userId, { client: supabase, now });
-
-  if (!stats) {
-    return {
-      allowed: false,
-      reason: 'NO_SUBSCRIPTION',
-      subscription,
-    };
-  }
-
-  const warning = subscription.status === 'past_due' ? 'PAST_DUE' : undefined;
-
-  if (!options?.skipCacheCheck && youtubeId) {
-    const cached = await isVideoCached(youtubeId, supabase);
-    if (cached) {
-      return {
-        allowed: true,
-        reason: 'CACHED',
-        subscription,
-        stats,
-        warning,
-        willConsumeTopup: false,
-      };
-    }
-  }
-
-  if (
-    subscription.tier === 'pro' &&
-    subscription.status &&
-    !['active', 'trialing', 'past_due'].includes(subscription.status)
-  ) {
-    return {
-      allowed: false,
-      reason: 'SUBSCRIPTION_INACTIVE',
-      subscription,
-      stats,
-      warning,
-    };
-  }
-
-  if (stats.totalRemaining <= 0) {
-    const requiresTopupPurchase = subscription.tier === 'pro';
-    return {
-      allowed: false,
-      reason: 'LIMIT_REACHED',
-      subscription,
-      stats,
-      warning,
-      requiresTopupPurchase,
-    };
-  }
-
-  const willConsumeTopup =
-    stats.baseRemaining <= 0 && stats.topupRemaining > 0;
-
-  return {
-    allowed: true,
-    reason: 'OK',
-    subscription,
-    stats,
-    warning,
+export async function getSubscriptionSummary(userId: string, options: AccountOptions) {
+  const { subscription, stats, willConsumeTopup } = await videoUsage(userId, options);
+  const { tier, status, stripeCustomerId, cancelAtPeriodEnd, currentPeriodEnd, fullName, userCreatedAt } = subscription;
+  const { counted, cached, baseLimit, baseRemaining, topupCredits, topupRemaining, totalRemaining, resetAt } = stats;
+  const summary = {
+    tier, status, stripeCustomerId, cancelAtPeriodEnd,
+    isPastDue: status === 'past_due',
+    canPurchaseTopup: tier === 'pro',
+    nextBillingDate: currentPeriodEnd?.toISOString() ?? null,
+    period: { start: stats.periodStart.toISOString(), end: resetAt },
+    usage: { counted, cached, baseLimit, baseRemaining, topupCredits, topupRemaining, totalRemaining, resetAt },
     willConsumeTopup,
-    requiresTopupPurchase: false,
   };
+  return { summary, fullName, createdAt: userCreatedAt?.toISOString() };
 }
 
-interface ConsumeVideoCreditOptions {
+export type SubscriptionSummary = Awaited<ReturnType<typeof getSubscriptionSummary>>['summary'];
+
+// The analysis route checks whether a saved video was counted in this billing period.
+// The existence of a shared cache entry alone doesn't decide whether it costs a credit.
+export async function canGenerateVideo(userId: string, options: AccountOptions) {
+  const { subscription, stats, inactive, willConsumeTopup } = await videoUsage(userId, options);
+  const warning = subscription.status === 'past_due' ? 'PAST_DUE' : undefined;
+  const account = { subscription, stats, warning };
+  if (inactive) return { ...account, allowed: false, reason: 'SUBSCRIPTION_INACTIVE' } as const;
+  if (stats.totalRemaining <= 0) {
+    return { ...account, allowed: false, reason: 'LIMIT_REACHED', requiresTopupPurchase: subscription.tier === 'pro' } as const;
+  }
+  return { ...account, allowed: true, reason: 'OK', willConsumeTopup, requiresTopupPurchase: false } as const;
+}
+
+export type GenerationDecision = Awaited<ReturnType<typeof canGenerateVideo>>;
+
+export async function canGenerateImage(userId: string, options: AccountOptions) {
+  const { subscription, stats, inactive } = await allowance('image', userId, options);
+  if (inactive) return { allowed: false, reason: 'SUBSCRIPTION_INACTIVE', subscription, stats } as const;
+  if (stats.baseRemaining <= 0) return { allowed: false, reason: 'LIMIT_REACHED', subscription, stats } as const;
+  return { allowed: true, reason: 'OK', subscription, stats } as const;
+}
+
+interface CreditOptions {
+  client: DatabaseClient;
   userId: string;
   youtubeId: string;
-  subscription: UserSubscription;
-  statsSnapshot: UsageStats;
+  statsSnapshot: Pick<GenerationDecision['stats'], 'tier' | 'periodStart' | 'periodEnd'>;
   videoAnalysisId?: string | null;
-  counted?: boolean;
-  identifier?: string;
-  client?: DatabaseClient;
 }
 
-/**
- * Atomically consumes a video credit with proper transaction handling
- * This prevents race conditions by locking the profile row during check-and-consume
- *
- * @param options - Credit consumption options
- * @returns Result with success status and generation details
- */
-export async function consumeVideoCreditAtomic({
-  userId,
-  youtubeId,
-  subscription,
-  statsSnapshot,
-  videoAnalysisId,
-  counted = true,
-  identifier,
-  client,
-}: ConsumeVideoCreditOptions): Promise<{
-  success: boolean;
-  generationId?: string;
-  error?: string;
-  usedTopup?: boolean;
-  allowed?: boolean;
-  reason?: string;
-  deduplicated?: boolean;
-}> {
-  const supabase = client ?? (await createClient());
-
-  // Call atomic RPC function that handles check + consume in single transaction
-  const { data, error } = await supabase.rpc('consume_video_credit_atomically', {
+// The RPC locks the profile and checks the allowance again before recording a credit.
+async function consumeCredit(kind: Allowance, { client, userId, youtubeId, statsSnapshot, videoAnalysisId }: CreditOptions) {
+  const { tier, periodStart, periodEnd } = statsSnapshot;
+  const { limits, credit } = allowances[kind];
+  const { data } = await required(credit, () => client.rpc(`consume_${kind}_credit_atomically`, {
     p_user_id: userId,
     p_youtube_id: youtubeId,
-    p_identifier: identifier ?? `user:${userId}`,
-    p_subscription_tier: subscription.tier,
-    p_base_limit: TIER_LIMITS[subscription.tier],
-    p_period_start: statsSnapshot.periodStart.toISOString(),
-    p_period_end: statsSnapshot.periodEnd.toISOString(),
+    ...(kind === 'video' && { p_identifier: `user:${userId}` }),
+    p_subscription_tier: tier,
+    p_base_limit: limits[tier],
+    p_period_start: periodStart.toISOString(),
+    p_period_end: periodEnd.toISOString(),
     p_video_id: videoAnalysisId ?? null,
-    p_counted: counted,
-  });
-
-  if (error) {
-    dependencyUnavailable('credit-record', error);
-    return { success: false, error: 'ATOMIC_CONSUMPTION_FAILED' };
-  }
-
-  // RPC returns jsonb with: { allowed, reason, generation_id, used_topup, ... }
-  const result = data as any;
-
-  if (!result || !result.allowed) {
-    return {
-      success: false,
-      allowed: false,
-      reason: result?.reason || 'UNKNOWN_ERROR',
-      error: result?.error || result?.reason,
-    };
-  }
-
-  // Log deduplication for monitoring
-  if (result.deduplicated) {
-    console.log(`[subscription-manager] Deduplicated credit consumption for user ${userId}, video ${youtubeId}`);
-  }
-
+    p_counted: true,
+  }));
   return {
-    success: true,
-    allowed: true,
-    generationId: result.generation_id,
-    usedTopup: Boolean(result.used_topup),
-    reason: result.reason,
-    deduplicated: Boolean(result.deduplicated),
+    success: !!data?.allowed, remaining: data?.base_remaining,
+    limitReached: data?.allowed === false && data.reason === 'LIMIT_REACHED',
   };
+}
+
+export function consumeVideoCreditAtomic(options: CreditOptions) {
+  return consumeCredit('video', options);
+}
+
+export function consumeImageCreditAtomic(options: CreditOptions) {
+  return consumeCredit('image', options);
 }
 
 export async function addTopupCredits(
@@ -489,18 +289,4 @@ export function mapStripeSubscriptionToProfileUpdate(
     subscription_current_period_end: periodEnd,
     cancel_at_period_end: subscription.cancel_at_period_end ?? false,
   };
-}
-
-async function isVideoCached(youtubeId: string, client: DatabaseClient): Promise<boolean> {
-  const { data, error } = await client
-    .from('video_analyses')
-    .select('id')
-    .eq('youtube_id', youtubeId)
-    .maybeSingle();
-
-  if (error) {
-    throw dependencyUnavailable('video-cache', error);
-  }
-
-  return Boolean(data);
 }

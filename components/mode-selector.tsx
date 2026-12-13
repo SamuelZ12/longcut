@@ -14,23 +14,12 @@ import {
 interface ModeSelectorProps {
   value: TopicGenerationMode;
   onChange: (mode: TopicGenerationMode) => void;
-  className?: string;
 }
 
 const modes = [
-  {
-    value: "fast" as const,
-    label: "Fast",
-    icon: Zap,
-    description: "Quick analysis (~30% faster)"
-  },
-  {
-    value: "smart" as const,
-    label: "Smart",
-    icon: Brain,
-    description: "Deeper analysis (better quality)"
-  }
-];
+  { value: "fast", label: "Fast", icon: Zap },
+  { value: "smart", label: "Smart", icon: Brain },
+] as const;
 
 export function ModeSelector({ value, onChange }: ModeSelectorProps) {
   const currentMode = modes.find(m => m.value === value) || modes[0];

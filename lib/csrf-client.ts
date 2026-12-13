@@ -1,162 +1,70 @@
-/**
- * Client-side CSRF token management
- */
+import { awaitWithSignal, requestDeadline } from './promise-utils';
 
-let csrfToken: string | null = null;
-let csrfTokenPromise: Promise<string | null> | null = null;
+let token: string | null = null;
+let pending: Promise<string | null> | null = null;
 
-/**
- * Get CSRF token from meta tag or response header
- */
-export async function getCSRFToken(): Promise<string | null> {
-  // Check if we already have a token cached
-  if (csrfToken) {
-    return csrfToken;
-  }
-
-  if (csrfTokenPromise) {
-    return csrfTokenPromise;
-  }
-
-  csrfTokenPromise = (async () => {
-    // Try to get token from cookie (will be set after first authenticated request)
-    const cookies = document.cookie.split(';');
-    for (const cookie of cookies) {
-      const [name, value] = cookie.trim().split('=');
-      if (name === 'csrf-token') {
-        csrfToken = value;
-        return csrfToken;
-      }
-    }
-
-    // Make a request to get a new token if needed
-    try {
-      const response = await fetch('/api/csrf-token', {
-        method: 'GET',
-        credentials: 'include'
-      });
-
-      if (response.ok) {
-        const token = response.headers.get('X-CSRF-Token');
-        if (token) {
-          csrfToken = token;
-          return token;
-        }
-      }
-    } catch (error) {
-      console.error('Failed to fetch CSRF token:', error);
-    }
-
-    return null;
-  })();
-
+async function loadToken() {
+  // The cookie is HTTP-only. One hung token lookup must not strand future submissions.
+  const { signal, close } = requestDeadline(10_000);
   try {
-    return await csrfTokenPromise;
-  } finally {
-    csrfTokenPromise = null;
-  }
+    const response = await awaitWithSignal(fetch('/api/csrf-token', { credentials: 'include', signal }), signal);
+    if (response.ok) return response.headers.get('X-CSRF-Token');
+  } catch (error) {
+    console.error('Failed to fetch CSRF token:', error);
+  } finally { close(); }
+  return null;
 }
 
-/**
- * Clear cached CSRF token
- */
-export function clearCSRFToken(): void {
-  csrfToken = null;
-}
-
-/**
- * Make a fetch request with CSRF token included
- */
-async function fetchWithCSRF(
-  url: string,
-  options: RequestInit = {}
-): Promise<Response> {
-  // Only add CSRF token for state-changing methods
-  const method = options.method?.toUpperCase() || 'GET';
-
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-    const token = await getCSRFToken();
-
-    if (token) {
-      options.headers = {
-        ...options.headers,
-        'X-CSRF-Token': token
-      };
+export async function getCSRFToken() {
+  if (token) return token;
+  if (pending) return pending;
+  const lookup = loadToken().then(value => {
+    if (pending === lookup) {
+      token = value || token;
+      pending = null;
     }
-  }
-
-  // Always include credentials to send cookies
-  options.credentials = options.credentials || 'include';
-
-  const response = await fetch(url, options);
-
-  // Update token if a new one is provided
-  const newToken = response.headers.get('X-CSRF-Token');
-  if (newToken) {
-    csrfToken = newToken;
-  }
-
-  // If we get a 403 with CSRF error, try to refresh token and retry once
-  if (response.status === 403) {
-    // Clone response before consuming body to preserve it for caller
-    const clonedResponse = response.clone();
-    const data = await clonedResponse.json().catch(() => null);
-
-    if (data?.error?.includes('CSRF')) {
-      // Check if we've already retried (prevent infinite loops)
-      const retryCount = (options as any).__csrfRetryCount || 0;
-
-      if (retryCount < 1) {
-        clearCSRFToken();
-        const newToken = await getCSRFToken();
-
-        if (newToken) {
-          // Update options with new token and increment retry counter
-          options.headers = {
-            ...options.headers,
-            'X-CSRF-Token': newToken
-          };
-          (options as any).__csrfRetryCount = retryCount + 1;
-
-          // Retry with recursive call to maintain proper token handling
-          return fetchWithCSRF(url, options);
-        }
-      }
-    }
-  }
-
-  return response;
+    return token;
+  });
+  pending = lookup;
+  return lookup;
 }
 
-/**
- * Wrapper for common HTTP methods with CSRF protection
- */
+export function clearCSRFToken() {
+  token = null;
+  pending = null;
+}
+
+async function request(url: string, method: string, options: RequestInit = {}) {
+  const read = () => awaitWithSignal(getCSRFToken(), options.signal ?? undefined);
+  let current = method === 'GET' ? null : await read();
+  if (method !== 'GET' && !current) throw new Error('Invalid or missing CSRF token');
+  for (let attempt = 0; ; attempt++) {
+    const headers = new Headers(options.headers);
+    if (current) headers.set('X-CSRF-Token', current);
+    const response = await fetch(url, {
+      ...options, method, headers, credentials: options.credentials || 'include',
+    });
+    token = response.headers.get('X-CSRF-Token') || token;
+    if (response.status !== 403 || attempt > 0) return response;
+
+    // Inspect a clone so the caller can still read the original error.
+    const data = await response.clone().json().catch(() => null);
+    if (typeof data?.error !== 'string' || !data.error.includes('CSRF')) return response;
+    // Concurrent failures for the same token share one refresh.
+    if (token === current) token = null;
+    current = await read();
+    if (!current) return response;
+  }
+}
+
 export const csrfFetch = {
-  get: (url: string, options?: RequestInit) =>
-    fetchWithCSRF(url, { ...options, method: 'GET' }),
-
-  post: (url: string, body?: any, options?: RequestInit) =>
-    fetchWithCSRF(url, {
-      ...options,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...options?.headers
-      },
-      body: typeof body === 'string' ? body : JSON.stringify(body)
-    }),
-
-  put: (url: string, body?: any, options?: RequestInit) =>
-    fetchWithCSRF(url, {
-      ...options,
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        ...options?.headers
-      },
-      body: typeof body === 'string' ? body : JSON.stringify(body)
-    }),
-
-  delete: (url: string, options?: RequestInit) =>
-    fetchWithCSRF(url, { ...options, method: 'DELETE' })
+  get: (url: string, options?: RequestInit) => request(url, 'GET', options),
+  delete: (url: string, options?: RequestInit) => request(url, 'DELETE', options),
+  post(url: string, body?: unknown, options?: RequestInit) {
+    const headers = new Headers(options?.headers);
+    if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+    return request(url, 'POST', {
+      ...options, headers, body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+  },
 };

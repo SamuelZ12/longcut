@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { hasCaptions } from '@/lib/validation';
+import { apiError } from '@/lib/api-error';
 import { TranscriptSegment, VideoInfo } from '@/lib/types';
-import { withSecurity } from '@/lib/security-middleware';
-import { RATE_LIMITS } from '@/lib/rate-limiter';
+import { SECURITY_PRESETS, withSecurity } from '@/lib/security-middleware';
 import { generateAIResponse } from '@/lib/ai-client';
 import { topQuotesSchema } from '@/lib/schemas';
-import { formatTranscriptWithTimestamps, formatVideoInfoBlock } from '@/lib/prompts/takeaways';
-import { getLanguageName } from '@/lib/language-utils';
+import { formatTranscriptWithTimestamps, formatVideoInfoBlock, responseLanguage } from '@/lib/prompts/transcript';
 
 function buildTopQuotesPrompt(transcript: TranscriptSegment[], videoInfo: Partial<VideoInfo> | undefined) {
   const transcriptBlock = formatTranscriptWithTimestamps(transcript);
@@ -35,65 +35,23 @@ ${transcriptBlock}
 </task>`;
 }
 
-function buildQuotesMarkdown(quotes: Array<{ title: string; quote: string; timestamp: string }>): string {
-  return quotes
-    .map((quote, index) => {
-      const number = index + 1;
-      const timestamp = `[${quote.timestamp}]`;
-      return `${number}. **${quote.title}** ${timestamp}\n   > "${quote.quote}"`;
-    })
-    .join('\n');
-}
-
 async function handler(request: NextRequest) {
   try {
     const { transcript, videoInfo, targetLanguage } = await request.json();
+    if (!hasCaptions(transcript)) return apiError(400, 'Valid transcript is required');
+    if (!videoInfo || typeof videoInfo !== 'object') return apiError(400, 'Video information is required');
 
-    if (!Array.isArray(transcript) || transcript.length === 0) {
-      return NextResponse.json({ error: 'Valid transcript is required' }, { status: 400 });
-    }
-
-    if (!videoInfo || typeof videoInfo !== 'object') {
-      return NextResponse.json({ error: 'Video information is required' }, { status: 400 });
-    }
-
-    const basePrompt = buildTopQuotesPrompt(transcript as TranscriptSegment[], videoInfo as Partial<VideoInfo>);
-
-    // Build language instruction if targetLanguage is provided
-    const languageInstruction = targetLanguage
-      ? (() => {
-          const langName = getLanguageName(targetLanguage);
-          return `\n<languageRequirement>IMPORTANT: You MUST respond in ${langName}. All text in the "title" and "quote" fields must be in ${langName}.</languageRequirement>\n`;
-        })()
-      : '';
-
-    const prompt = basePrompt.replace('</task>', `${languageInstruction}</task>`);
-
-    const response = await generateAIResponse(prompt, {
-      zodSchema: topQuotesSchema,
-      temperature: 0.4
-    });
-
-    const parsed = JSON.parse(response);
-    const validation = topQuotesSchema.safeParse(parsed);
-
-    if (!validation.success) {
-      console.error('Top quotes validation failed:', validation.error.flatten());
-      return NextResponse.json({ error: 'Failed to generate top quotes' }, { status: 500 });
-    }
-
-    const markdown = buildQuotesMarkdown(validation.data);
-
-    return NextResponse.json({ quotesMarkdown: markdown, quotes: validation.data });
-  } catch (error) {
-    console.error('Error generating top quotes:', error);
-    return NextResponse.json({ error: 'Failed to generate top quotes' }, { status: 500 });
+    const language = responseLanguage(targetLanguage, 'title', 'quote');
+    const prompt = buildTopQuotesPrompt(transcript, videoInfo).replace('</task>', `${language}</task>`);
+    const response = await generateAIResponse(prompt, { signal: request.signal, zodSchema: topQuotesSchema, temperature: 0.4 });
+    const quotes = topQuotesSchema.parse(JSON.parse(response));
+    const quotesMarkdown = quotes.map(({ title, quote, timestamp }, index) =>
+      `${index + 1}. **${title}** [${timestamp}]\n   > "${quote}"`
+    ).join('\n');
+    return NextResponse.json({ quotesMarkdown, quotes });
+  } catch {
+    return apiError(500, 'Failed to generate top quotes');
   }
 }
 
-export const POST = withSecurity(handler, {
-  paidWork: true,
-  rateLimit: RATE_LIMITS.AUTH_GENERATION,
-  maxBodySize: 10 * 1024 * 1024,
-  allowedMethods: ['POST']
-});
+export const POST = withSecurity(handler, SECURITY_PRESETS.GENERATION);

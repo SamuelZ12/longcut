@@ -61,7 +61,6 @@ vi.mock('@/lib/guest-usage', () => ({
 vi.mock('@/lib/video-save-utils', () => ({ saveVideoAnalysisWithRetry: state.save }));
 vi.mock('@/lib/ai-processing', () => ({ generateTopicsFromTranscript: state.topics, generateThemesFromTranscript: state.themes }));
 vi.mock('@/lib/youtube-transcript-provider', () => ({ fetchYouTubeTranscript: state.direct }));
-vi.mock('@/lib/mock-data', () => ({ shouldUseMockData: () => false }));
 import { POST as intent } from '@/app/api/analysis-intents/route';
 import { POST as summary } from '@/app/api/generate-summary/route';
 import { POST as preview } from '@/app/api/quick-preview/route';
@@ -102,6 +101,7 @@ describe.skipIf(!local)('initial-analysis actual PostgreSQL admission and mocked
     vi.clearAllMocks();
     Object.assign(state, { user: { id: 'one' }, eligible: true, tier: 'free', topup: 0, unlimited: false, used: false, cache: null,
       failRpc: '', authError: null, loseAck: false, cacheReads: 0, vanishCache: false });
+    vi.stubEnv('NEXT_PUBLIC_USE_MOCK_DATA', 'false');
     vi.stubEnv('AI_PROVIDER', 'minimax'); vi.stubEnv('MINIMAX_API_KEY', 'mock'); vi.stubEnv('SUPADATA_API_KEY', 'mock'); vi.stubEnv('SUPADATA_SPEND_POLICY', 'native-v1');
     state.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
       if (name === state.failRpc) return { error: { code: 'LOCAL_FAILURE' }, data: null };
@@ -316,11 +316,15 @@ describe.skipIf(!local)('initial-analysis actual PostgreSQL admission and mocked
     expect((await preview(request(await newFlow()))).status).toBe(429);
     expect(state.paid).toHaveBeenCalledTimes(1);
   });
-  it('real Gemini model cascade cannot dispatch a third summary attempt', async () => {
+  it('blocks a third summary dispatch after both Gemini models reject a request', async () => {
     vi.stubEnv('GEMINI_API_KEY', 'mock');
-    state.paid.mockResolvedValue(Response.json({ error: { message: 'rate limit' } }, { status: 429 }));
+    state.paid.mockImplementation(async () => Response.json({ error: { message: 'rate limit' } }, { status: 429 }));
     const route = withInitialAnalysis('summary', async () => {
-      try { await generateAIResponse('Test prompt', { provider: 'gemini' }); } catch {}
+      const generate = () => generateAIResponse('Test prompt', { provider: 'gemini' });
+      await expect(generate()).rejects.toThrow('All Gemini models failed');
+      expect(state.paid).toHaveBeenCalledTimes(2);
+      // Exercise admission again even when the model list contains exactly two entries.
+      await expect(generate()).rejects.toThrow();
       return NextResponse.json({});
     });
     expect((await route(request(await newFlow()))).status).toBe(429);
@@ -347,9 +351,25 @@ describe.skipIf(!local)('initial-analysis actual PostgreSQL admission and mocked
     expect(state.paid.mock.calls.length).toBeLessThanOrEqual(6);
     expect(Number(await sql('SELECT count(*) FROM public.initial_ai_attempts'))).toBe(state.paid.mock.calls.length);
   });
-  it('real large chunk fanout stops at concurrent budget, including swallowed errors and fallback', async () => {
+  it('a long video fits the free initial budget on the first try', async () => {
     const actual = await vi.importActual<typeof import('@/lib/ai-processing')>('@/lib/ai-processing');
     state.topics.mockImplementation(actual.generateTopicsFromTranscript);
+    const content = JSON.stringify([{ title: 'Opening', quote: { timestamp: '[00:00-01:00]', text: 'Sentence 0.' } }]);
+    state.paid.mockImplementation(async () => Response.json({ choices: [{ message: { content } }] }));
+    const source = Array.from({ length: 31 }, (_, i) => ({ text: `Sentence ${i}.`, start: i * 60, duration: 60 }));
+    const response = await topics(request(await newFlow(), { ...payload, transcript: source, mode: 'fast' }));
+    expect(response.status).toBe(200);
+    expect((await response.json()).topics[0].title).toBe('Opening');
+    expect(state.paid).toHaveBeenCalledTimes(1);
+    expect(await sql('SELECT count(*) FROM public.initial_ai_attempts')).toBe('1');
+    expect(state.denied).not.toHaveBeenCalled();
+  });
+  it('concurrent generation stops at the budget even when errors are caught and retried', async () => {
+    const actual = await vi.importActual<typeof import('@/lib/ai-processing')>('@/lib/ai-processing');
+    state.topics.mockImplementation(async (source, options) => {
+      const runs = Array.from({ length: 3 }, () => actual.generateTopicsFromTranscript(source, options));
+      return (await Promise.all(runs))[0];
+    });
     vi.stubEnv('XAI_API_KEY', 'mock');
     let release!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; });

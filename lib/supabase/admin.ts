@@ -1,38 +1,18 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const globalForSupabase = globalThis as typeof globalThis & {
-  __supabaseServiceClient?: SupabaseClient;
-};
+const cache = globalThis as typeof globalThis & { __supabaseServiceClient?: SupabaseClient };
 
-/**
- * Returns a singleton Supabase client authenticated with the service role key.
- * Used for trusted server-to-server actions (e.g., webhooks) that require bypassing RLS.
- */
+// Trusted server operations only. This client bypasses row-level security.
 export function createServiceRoleClient() {
-  if (!process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    throw new Error('NEXT_PUBLIC_SUPABASE_URL is not set');
-  }
+  // The Worker receives the public URL at build time and the secret at runtime.
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url) throw new Error('NEXT_PUBLIC_SUPABASE_URL is not set');
+  if (!key) throw new Error('SUPABASE_SERVICE_ROLE_KEY is not set');
 
-  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
-    throw new Error('SUPABASE_SERVICE_ROLE_KEY is not set');
-  }
-
-  if (!globalForSupabase.__supabaseServiceClient) {
-    globalForSupabase.__supabaseServiceClient = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL,
-      process.env.SUPABASE_SERVICE_ROLE_KEY,
-      {
-        auth: {
-          persistSession: false,
-        },
-        global: {
-          headers: {
-            'X-Client-Info': 'longcut-service-role',
-          },
-        },
-      }
-    );
-  }
-
-  return globalForSupabase.__supabaseServiceClient;
+  cache.__supabaseServiceClient ??= createClient(url, key, {
+    auth: { persistSession: false },
+    global: { headers: { 'X-Client-Info': 'longcut-service-role' } },
+  });
+  return cache.__supabaseServiceClient;
 }

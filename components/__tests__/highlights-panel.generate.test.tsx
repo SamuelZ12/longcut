@@ -73,3 +73,22 @@ test('HighlightsPanel keeps Play All controls when reels exist', () => {
   assert.match(markup, />Play All</);
   assert.doesNotMatch(markup, /Generate highlight reels/);
 });
+
+test('the timeline waits for duration while the topic list stays visible', () => {
+  for (const videoDuration of [0, 60]) {
+    const markup = renderToStaticMarkup(
+      <HighlightsPanel
+        topics={[{ id: '1', title: 'First topic', duration: 6, segments: [{ start: 15, end: 21, text: 'clip' }] }]}
+        selectedTopic={null}
+        onTopicSelect={noop}
+        onSeek={noop}
+        onPlayAll={noop}
+        isPlayingAll={false}
+        currentTime={0}
+        videoDuration={videoDuration}
+      />
+    );
+    assert.match(markup, /First topic/);
+    assert.equal(markup.includes('left:25%;width:10%'), videoDuration > 0);
+  }
+});

@@ -1,3 +1,4 @@
+import { stringValue } from '@/lib/fields';
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
 
@@ -5,16 +6,15 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-export function extractVideoId(url: string): string | null {
+export function extractVideoId(url: unknown): string | null {
   const regex = /(?:youtube\.com\/(?:live\/|[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/(?:live\/)?)([^"&?\/\s]{11})/;
-  const match = url.match(regex);
-  return match ? match[1] : null;
+  return stringValue(url)?.match(regex)?.[1] ?? null;
 }
 
-export function buildVideoSlug(title: string | null | undefined, videoId: string | null | undefined): string {
-  if (!videoId) {
-    return '';
-  }
+export function buildVideoSlug(title?: string | null, videoId?: string | null, existing?: string | null): string {
+  if (!videoId) return '';
+  const slug = existing?.trim();
+  if (slug?.slice(-11) === videoId) return slug;
 
   const normalizedTitle = (title ?? '')
     .toLowerCase()
@@ -25,6 +25,14 @@ export function buildVideoSlug(title: string | null | undefined, videoId: string
 
   const slugBase = normalizedTitle || 'video';
   return `${slugBase}-${videoId}`;
+}
+
+export function formatCount(count: number, unit: string) {
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
+
+export function formatShortDate(date: Date, options?: Intl.DateTimeFormatOptions) {
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', ...options });
 }
 
 export function formatDuration(seconds: number): string {
@@ -44,90 +52,32 @@ const TOPIC_COLORS = [
   '192 49% 71%',  // #94CED8 - Sky Blue
 ];
 
-// Simple hash function for deterministic randomization
-function simpleHash(str: string): number {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash; // Convert to 32-bit integer
-  }
-  return Math.abs(hash);
-}
-
-// Seeded random number generator
-function seededRandom(seed: number): number {
-  const x = Math.sin(seed) * 10000;
-  return x - Math.floor(x);
-}
-
-// Deterministic shuffle based on seed
-function seededShuffle(array: string[], seed: string): string[] {
-  const shuffled = [...array];
-  const hashValue = simpleHash(seed);
-  
-  // Fisher-Yates shuffle with seeded random
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(seededRandom(hashValue + i) * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  
-  return shuffled;
-}
-
-// Get shuffled colors for a specific video
-function getShuffledTopicColors(videoId: string): string[] {
-  return seededShuffle(TOPIC_COLORS, videoId);
-}
-
-// Get HSL color for dynamic theming
-export function getTopicHSLColor(index: number, videoId?: string): string {
-  const colors = videoId ? getShuffledTopicColors(videoId) : TOPIC_COLORS;
-  return colors[index % colors.length];
-}
-
-function safeParseHost(url: string | undefined) {
-  if (!url) return null;
-  try {
-    return new URL(url).host;
-  } catch {
-    return null;
-  }
-}
-
-export function resolveAppUrl(fallbackOrigin?: string) {
-  // Check if we're in a Vercel preview deployment
-  const isVercelPreview = process.env.VERCEL_ENV === 'preview';
-  const vercelUrl = process.env.VERCEL_URL;
-
-  // In preview environments, prioritize fallbackOrigin or Vercel URL
-  if (isVercelPreview) {
-    if (fallbackOrigin) return fallbackOrigin;
-    if (vercelUrl) return `https://${vercelUrl}`;
-  }
-
-  const configuredUrl = process.env.NEXT_PUBLIC_APP_URL;
-
-  if (!configuredUrl) {
-    if (fallbackOrigin) return fallbackOrigin;
-    if (vercelUrl) return `https://${vercelUrl}`;
-    if (typeof window !== 'undefined' && window.location?.origin) {
-      return window.location.origin;
+// Keep a video's seeded order stable across the timeline, topic list and transcript.
+export function topicColors(videoId?: string) {
+  const colors = [...TOPIC_COLORS];
+  if (videoId) {
+    let hash = 0;
+    for (let i = 0; i < videoId.length; i++) hash = (hash * 31 + videoId.charCodeAt(i)) | 0;
+    for (let i = colors.length - 1; i > 0; i--) {
+      const random = Math.sin(Math.abs(hash) + i) * 10000;
+      const j = Math.floor((random - Math.floor(random)) * (i + 1));
+      [colors[i], colors[j]] = [colors[j], colors[i]];
     }
-    return '';
   }
+  return (index: number) => colors[index % colors.length];
+}
 
-  const configuredHost = safeParseHost(configuredUrl);
+export function resolveAppUrl(origin?: string) {
+  const configured = process.env.NEXT_PUBLIC_APP_URL;
+  const vercel = process.env.VERCEL_URL;
+  const fallback = origin || (vercel && `https://${vercel}`);
+  if (process.env.VERCEL_ENV === 'preview' && fallback) return fallback;
+  if (!configured) return fallback || (typeof window !== 'undefined' && window.location?.origin) || '';
 
-  if (!fallbackOrigin) {
-    return configuredUrl;
-  }
-
-  const fallbackHost = safeParseHost(fallbackOrigin);
-
-  if (configuredHost && fallbackHost && configuredHost !== fallbackHost) {
-    return fallbackOrigin;
-  }
-
-  return configuredUrl;
+  try {
+    const host = new URL(configured).host;
+    const current = origin && new URL(origin).host;
+    if (origin && host && current && host !== current) return origin;
+  } catch { /* Preserve the configured URL if either host cannot be compared. */ }
+  return configured;
 }

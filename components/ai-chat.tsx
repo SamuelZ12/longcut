@@ -1,94 +1,46 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback, RefObject, Fragment, useMemo } from "react";
+import { stringValue } from '@/lib/fields';
+import { toast } from 'sonner';
+import { errorMessage } from '@/lib/error-message';
+import { useState, useRef, useEffect, useCallback, Fragment, useMemo, useImperativeHandle, type Ref } from "react";
 import { z } from "zod";
-import { chatFollowUpQuestionsSchema } from '@/lib/schemas';
+import { TOPIC_TITLE_LIMIT, TOPIC_DESCRIPTION_LIMIT, CHAT_HISTORY_LIMIT, chatFollowUpQuestionsSchema, citationSchema } from '@/lib/schemas';
+import { postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
 import { requestAnalysisIntent } from '@/lib/initial-analysis-client';
-import { AbortManager, AI_GENERATION_TIMEOUT_MS } from '@/lib/promise-utils';
-import { ChatMessage, TranscriptSegment, Topic, Citation, NoteSource, NoteMetadata, VideoInfo, TranslationRequestHandler } from "@/lib/types";
-import { SelectionActions, SelectionActionPayload, triggerExplainSelection, EXPLAIN_SELECTION_EVENT } from "@/components/selection-actions";
+import { AbortManager, AI_GENERATION_TIMEOUT_MS, awaitWithSignal, requestDeadline, resolveWhileActive } from '@/lib/promise-utils';
+import { ChatMessage, TranscriptSegment, Topic, Citation, NoteInput, VideoInfo, TranslationRequestHandler } from "@/lib/types";
+import { SelectionActions, type ExplainSelection } from "@/components/selection-actions";
 import { ChatMessageComponent } from "./chat-message";
-import { SuggestedQuestions } from "./suggested-questions";
 import { ImageCheatsheetCard } from "@/components/image-cheatsheet-card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Send, Loader2 } from "lucide-react";
-import { buildSuggestedQuestionFallbacks, ALL_FALLBACK_QUESTIONS } from "@/lib/suggested-question-fallback";
-import { STRICT_TIMESTAMP_RANGE_REGEX, parseTimestamp } from "@/lib/timestamp-utils";
-import { sanitizeTimestamp } from "@/lib/timestamp-normalization";
+import { buildSuggestedQuestionFallbacks, questionList } from "@/lib/suggested-question-fallback";
+import { useTranslatedLabels } from "@/lib/hooks/use-translated-labels";
 
-const KEY_TAKEAWAYS_LABEL = "What are the key takeaways?";
-const TOP_QUOTES_LABEL = "What are the juciest quotes?";
-const PRESET_KEY_TAKEAWAYS = "__preset_key_takeaways__";
-const PRESET_TOP_QUOTES = "__preset_top_quotes__";
+const presets = {
+  keytakeaways: "What are the key takeaways?",
+  topquotes: "What are the juciest quotes?",
+};
+type Preset = keyof typeof presets;
+type Question = { prompt: string; display?: string; preset?: Preset };
+type Prompt = { question: Question; historyLength: number };
+type Message = ChatMessage & { replyTo?: Prompt };
+const presetError: Record<Preset, string> = {
+  topquotes: 'Failed to generate top quotes.',
+  keytakeaways: 'Failed to generate takeaways.',
+};
+const presetKey = (key: Preset, language: string) => `chat-preset-${key}-${language}`;
 
 function normalizeBracketTimestamps(text: string): string {
-  return text.replace(/\((\d{1,2}:\d{2}(?::\d{2})?(?:\s*,\s*\d{1,2}:\d{2}(?::\d{2})?)*)\)/g, (_, group) => {
+  return text.replace(/\((\d{1,4}:\d{2}(?::\d{2})?(?:\s*,\s*\d{1,4}:\d{2}(?::\d{2})?)*)\)/g, (_, group) => {
     const parts = group.split(/\s*,\s*/);
     return parts.map((part: string) => `[${part}]`).join(', ');
   });
 }
-
-type SuggestedMessage = string | {
-  prompt: string;
-  display?: string;
-  askedLabel?: string;
-  skipTracking?: boolean;
-};
-
-function normalizeTopicTimestampRange(value?: string): string | null {
-  if (!value) {
-    return null;
-  }
-
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  const inner = trimmed
-    .replace(/^[[({\s]+/, '')
-    .replace(/[\])}\s]+$/, '')
-    .replace(/–|—/g, '-')
-    .replace(/\bto\b/gi, '-');
-
-  const parts = inner.split('-').map(part => part.trim()).filter(Boolean);
-  if (parts.length !== 2) {
-    return null;
-  }
-
-  const normalizedParts: string[] = [];
-  for (const part of parts) {
-    const sanitized = sanitizeTimestamp(part);
-    if (!sanitized) {
-      return null;
-    }
-    normalizedParts.push(sanitized);
-  }
-
-  const [start, end] = normalizedParts;
-  const startSeconds = parseTimestamp(start);
-  const endSeconds = parseTimestamp(end);
-
-  if (startSeconds == null || endSeconds == null || endSeconds <= startSeconds) {
-    return null;
-  }
-
-  return `[${start}-${end}]`;
-}
-
-const citationSchema = z.object({
-  number: z.number(),
-  text: z.string(),
-  start: z.number(),
-  end: z.number(),
-  startSegmentIdx: z.number(),
-  endSegmentIdx: z.number(),
-  startCharOffset: z.number(),
-  endCharOffset: z.number(),
-});
 
 const chatApiResponseSchema = z.object({
   content: z.string().min(1, "Empty response received"),
@@ -96,1081 +48,374 @@ const chatApiResponseSchema = z.object({
   followUpQuestions: chatFollowUpQuestionsSchema,
 });
 
+type Reply = z.infer<typeof chatApiResponseSchema>;
+
 const summaryResponseSchema = z.union([
   z.object({ summaryContent: z.string().min(1) }),
   z.object({ summary: z.string().min(1) }),
 ]);
 
 interface AIChatProps {
+  explainRef?: Ref<ExplainSelection>;
   paidFetch?: typeof fetch;
   transcript: TranscriptSegment[];
   topics: Topic[];
   videoId: string;
   videoTitle?: string;
   videoInfo?: VideoInfo | null;
-  onCitationClick: (citation: Citation) => void;
-  onTimestampClick: (seconds: number, endSeconds?: number, isCitation?: boolean, citationText?: string) => void;
+  onTimestampClick: (seconds: number, citation?: Citation) => void;
   cachedSuggestedQuestions?: string[] | null;
-  onSaveNote?: (payload: { text: string; source: NoteSource; sourceId?: string | null; metadata?: NoteMetadata | null }) => Promise<void>;
-  onTakeNoteFromSelection?: (payload: SelectionActionPayload) => void;
+  onSaveNote?: (payload: NoteInput) => Promise<void>;
+  onTakeNoteFromSelection?: (payload: NoteInput) => void;
   selectedLanguage?: string | null;
-  translationCache?: Map<string, string>;
   onRequestTranslation?: TranslationRequestHandler;
-  isAuthenticated?: boolean;
+  viewerId?: string;
   onRequestSignIn?: () => void;
 }
 
-export function AIChat({
+function useTranslatedQuestions(
+  questions: string[], prefix: string, language: AIChatProps['selectedLanguage'], translate: AIChatProps['onRequestTranslation'],
+) {
+  const [translated, setTranslated] = useState<{ source: string[]; language: string; labels: string[] }>();
+  useEffect(() => {
+    if (!language || !translate || !questions.length) return;
+    const requests = questions.map(text =>
+      translate(text, `${prefix}-${language}-${text}`).catch(() => text)
+    );
+    return resolveWhileActive(Promise.all(requests), questions, labels =>
+      setTranslated({ source: questions, language, labels }));
+  }, [questions, prefix, language, translate]);
+  if (!language || !translate) return questions;
+  // The index passed by a button must still refer to its own prompt.
+  return translated?.source === questions && translated.language === language ? translated.labels : [];
+}
+
+function followUps(exclude: string[], generated: string[] = []) {
+  const seen = new Set(exclude.map(text => text.trim().toLowerCase()));
+  const fresh = generated.filter(text => !seen.has(text.toLowerCase()));
+  return [...fresh, ...buildSuggestedQuestionFallbacks(2, seen, fresh)].slice(0, 2);
+}
+
+async function parseChat(response: Response) {
+  const text = await response.text();
+  if (response.status === 429 || response.status === 503) throw new Error('Service temporarily unavailable');
+  if (!text && response.ok) throw new Error('Empty response received from chat service.');
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    if (response.ok) throw new Error('Received malformed data from chat service.');
+  }
+  if (!response.ok || (data && typeof data === 'object' && 'error' in data)) {
+    const fallback = response.ok ? 'Chat service returned an error.' : `Failed to get response (${response.status})`;
+    const field = (value: unknown) => response.ok || typeof value === 'string' ? value : '';
+    const message = [field(data?.error) || field(data?.message), field(data?.details)].filter(Boolean).join(': ').trim();
+    throw new Error(message || fallback);
+  }
+  if (response.headers.has('X-Chat-Fallback')) throw new Error(data.content);
+  return chatApiResponseSchema.parse(data);
+}
+
+const timeoutMessage = 'The request took too long to process. Please try again with a simpler question.';
+const retryMessages = [
+  ['temporarily unavailable', 'The AI service is temporarily unavailable. Please try again in a moment.'],
+  ['Empty response', "I couldn't generate a proper response. Please try rephrasing your question."],
+] as const;
+
+async function chatReply(paidFetch: typeof fetch, body: string, attempt: number, signal: AbortSignal) {
+  for (;;) {
+    signal.throwIfAborted();
+    const { signal: deadline, close } = requestDeadline(30_000, signal);
+    try {
+      const response = await awaitWithSignal(paidFetch('/api/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: deadline,
+      }), deadline);
+      // A server cooldown takes precedence over the short automatic retry loop.
+      if (response.headers.has('Retry-After')) attempt = 2;
+      const { content, citations = [], followUpQuestions } = await awaitWithSignal(parseChat(response), deadline);
+      return { content: normalizeBracketTimestamps(content), citations, followUpQuestions };
+    } catch (error) {
+      signal.throwIfAborted();
+      // A timeout cannot establish whether the server already started generating the answer.
+      if (deadline.aborted) throw new Error(timeoutMessage);
+      const message = errorMessage(error, '');
+      const retryMessage = error instanceof Error && error.name === 'AbortError'
+        ? timeoutMessage : retryMessages.find(([phrase]) => message.includes(phrase))?.[1];
+      if (!retryMessage) throw new Error(message || 'Sorry, I encountered an error processing your request.');
+      if (attempt >= 2) throw new Error(retryMessage);
+    } finally {
+      close();
+    }
+    attempt++;
+    await new Promise(resolve => setTimeout(resolve, 1500 * attempt));
+  }
+}
+
+export function AIChat(props: AIChatProps) {
+  // A guest keeps their draft when signing in. Leaving a signed-in account clears everything.
+  const [owner, setOwner] = useState({ id: props.viewerId, session: 0 });
+  if (props.viewerId !== owner.id) {
+    setOwner({ id: props.viewerId, session: owner.id ? owner.session + 1 : owner.session });
+  }
+  return <Conversation key={`${props.videoId}:${owner.session}`} {...props} />;
+}
+
+function Conversation({
+  explainRef,
   paidFetch = fetch,
   transcript,
   topics,
   videoId,
   videoTitle,
   videoInfo,
-  onCitationClick,
   onTimestampClick,
   cachedSuggestedQuestions,
   onSaveNote,
   onTakeNoteFromSelection,
   selectedLanguage,
   onRequestTranslation,
-  isAuthenticated,
+  viewerId,
   onRequestSignIn
 }: AIChatProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const lastId = useRef(0);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [suggestedQuestions, setSuggestedQuestions] = useState<string[]>([]);
-  const loadingQuestions = false;
-  const [followUpQuestions, setFollowUpQuestions] = useState<string[]>([]);
-  const [loadingFollowUps, setLoadingFollowUps] = useState(false);
-  const [followUpAnchorId, setFollowUpAnchorId] = useState<string | null>(null);
-  const [askedQuestions, setAskedQuestions] = useState<Set<string>>(new Set());
-
-  // Translation state for preset and follow-up questions
-  const [translatedKeyTakeawaysLabel, setTranslatedKeyTakeawaysLabel] = useState(KEY_TAKEAWAYS_LABEL);
-  const [translatedTopQuotesLabel, setTranslatedTopQuotesLabel] = useState(TOP_QUOTES_LABEL);
-  const [translatedFollowUpQuestions, setTranslatedFollowUpQuestions] = useState<string[]>([]);
-  // Pre-translated fallback questions map (original -> translated)
-  const [, setTranslatedFallbacksMap] = useState<Map<string, string>>(new Map());
-  const chatMessagesContainerRef = useRef<HTMLDivElement | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const [followUp, setFollowUp] = useState({ anchor: '', questions: [] as string[] });
+  const [asked, setAsked] = useState(new Set<Preset>());
+  const dismissed = useRef(new Set<string>());
+  const [requests] = useState(() => new AbortManager());
+  const chatMessagesContainerRef = useRef<HTMLDivElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
-  const presetPromptMapRef = useRef<Map<string, string>>(new Map());
-  const dismissedQuestionsRef = useRef<Set<string>>(new Set());
-  const followUpQuestionsRef = useRef<string[]>([]);
-  const followUpRequestIdRef = useRef(0);
-  const initialRequests = useRef(new AbortManager());
-  useEffect(() => {
-    const manager = initialRequests.current;
-    return () => manager.cleanup();
-  }, [videoId]);
   const isComposingRef = useRef(false);
   const compositionTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const chatTopics = useMemo(() => topics.filter(topic => stringValue(topic?.title)).map(({ title, description }) => ({
+    title: title.slice(0, TOPIC_TITLE_LIMIT), description: stringValue(description)?.slice(0, TOPIC_DESCRIPTION_LIMIT),
+  })), [topics]);
+
+  useEffect(() => () => requests.cleanup(), [requests]);
 
   useEffect(() => {
     const viewport = scrollViewportRef.current;
-    if (!viewport) {
-      return;
-    }
-    
-    // Scroll to bottom of viewport only
-    const scrollToBottom = () => {
-      viewport.scrollTop = viewport.scrollHeight;
-    };
+    if (!viewport) return;
+    if (messages.length <= 1) viewport.scrollTop = viewport.scrollHeight;
+    else viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' });
+  }, [messages.length]);
 
-    if (messages.length <= 1) {
-      scrollToBottom();
-    } else {
-      // Smooth scroll for subsequent messages
-      viewport.scrollTo({
-        top: viewport.scrollHeight,
-        behavior: 'smooth'
+  const cached = useMemo(() => questionList(cachedSuggestedQuestions), [cachedSuggestedQuestions]);
+  useEffect(() => {
+    if (cached.length) setSuggestedQuestions(cached);
+  }, [cached]);
+
+  useEffect(() => {
+    if (transcript.length && !suggestedQuestions.length && !cached.length) {
+      setSuggestedQuestions(buildSuggestedQuestionFallbacks(3, dismissed.current));
+    }
+  }, [transcript, cached, suggestedQuestions.length]);
+
+  const labels = useTranslatedLabels(presets, selectedLanguage, onRequestTranslation, presetKey);
+  const displayedSuggestedQuestions = useTranslatedQuestions(
+    suggestedQuestions, `chat-suggested-question-${videoId}`, selectedLanguage, onRequestTranslation,
+  );
+  const displayedFollowUpQuestions = useTranslatedQuestions(
+    followUp.questions, `chat-followup-${videoId}`, selectedLanguage, onRequestTranslation,
+  );
+
+  const presetReply = useCallback(async (name: Preset, signal: AbortSignal) => {
+    const video = {
+      title: videoInfo?.title ?? videoTitle ?? 'Untitled video',
+      author: videoInfo?.author, description: videoInfo?.description,
+    };
+    const language = selectedLanguage && { targetLanguage: selectedLanguage };
+    async function request(url: string, flow?: AnalysisFlow) {
+      const response = await paidFetch(url, postJson({
+        transcript, videoInfo: video, ...(flow && { videoId }), ...language,
+      }, signal, flow));
+      if (response.ok) return response.json();
+      const data = await response.json().catch(() => ({}));
+      throw new Error(stringValue(data.error) ?? presetError[name]);
+    }
+
+    if (name === 'topquotes') {
+      const { quotesMarkdown } = await request('/api/top-quotes');
+      if (typeof quotesMarkdown !== 'string' || !quotesMarkdown.trim()) {
+        throw new Error('No quotes were returned. Please try again.');
+      }
+      return quotesMarkdown;
+    }
+
+    const flowId = await requestAnalysisIntent(videoId, signal);
+    signal.throwIfAborted();
+    const data = summaryResponseSchema.parse(await request('/api/generate-summary', { videoId, flowId }));
+    return normalizeBracketTimestamps('summaryContent' in data ? data.summaryContent : data.summary);
+  }, [paidFetch, selectedLanguage, transcript, videoId, videoInfo, videoTitle]);
+
+  const send = useCallback(async (question: Question, retry?: { index: number; historyLength: number }) => {
+    const { prompt, display = prompt, preset } = question;
+    if (isLoading || !prompt) return;
+    if (preset && (!transcript.length || (!retry && asked.has(preset)))) return;
+    const historyLength = retry?.historyLength ?? messages.length;
+    function nextId() {
+      lastId.current = Math.max(Date.now(), lastId.current + 1);
+      return String(lastId.current);
+    }
+    function reply(content: string, citations?: Citation[]) {
+      const message: Message = {
+        id: nextId(), role: 'assistant', content, citations, timestamp: new Date(),
+        replyTo: { question, historyLength },
+      };
+      setMessages(previous => {
+        const next = previous.slice();
+        next.splice(retry?.index ?? next.length, 1, message);
+        return next;
       });
-    }
-  }, [messages, isLoading]);
-
-  // Reset questions when video changes
-  useEffect(() => {
-    setSuggestedQuestions([]);
-    setFollowUpQuestions([]);
-    setAskedQuestions(new Set());
-    presetPromptMapRef.current.clear();
-    dismissedQuestionsRef.current = new Set();
-    setFollowUpAnchorId(null);
-  }, [videoId]);
-
-  useEffect(() => {
-    followUpQuestionsRef.current = followUpQuestions;
-  }, [followUpQuestions]);
-
-  const applyFallbackSuggestedQuestions = useCallback(() => {
-    setSuggestedQuestions(prev => {
-      if (prev.length > 0) {
-        return prev;
-      }
-      return buildSuggestedQuestionFallbacks(
-        3,
-        dismissedQuestionsRef.current
-      );
-    });
-  }, []);
-
-  const sanitizedTopicsForChat = useMemo(() => {
-    return topics.map(topic => {
-      const timestamp = topic.quote?.timestamp;
-      if (!timestamp) {
-        return topic;
-      }
-
-      const normalized = normalizeTopicTimestampRange(timestamp);
-
-      if (!normalized) {
-        const { quote: _, ...rest } = topic;
-        void _; // Intentionally unused - extracting quote to exclude it
-        return { ...rest };
-      }
-
-      if (normalized !== timestamp || !STRICT_TIMESTAMP_RANGE_REGEX.test(timestamp.trim())) {
-          const baseQuote = topic.quote ? { ...topic.quote } : { text: "", timestamp: normalized };
-          return {
-            ...topic,
-            quote: {
-              ...baseQuote,
-              timestamp: normalized
-            }
-          };
-      }
-
-      return topic;
-    });
-  }, [topics]);
-
-  // Translate suggested questions when language changes
-  const [translatedSuggestedQuestions, setTranslatedSuggestedQuestions] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (!selectedLanguage || !onRequestTranslation || suggestedQuestions.length === 0) {
-      setTranslatedSuggestedQuestions(suggestedQuestions);
-      return;
+      return message.id;
     }
 
-    let isCancelled = false;
-
-    // Translate all suggested questions
-    const translateQuestions = async () => {
-      const translated = await Promise.all(
-        suggestedQuestions.map(async (question, index) => {
-          const cacheKey = `chat-suggested-question-${videoId}-${selectedLanguage}-${index}-${question}`;
-          try {
-            return await onRequestTranslation(question, cacheKey);
-          } catch (error) {
-            console.error('Failed to translate suggested question:', error);
-            return question; // Fallback to original on error
-          }
-        })
-      );
-      if (!isCancelled) {
-        setTranslatedSuggestedQuestions(translated);
-      }
-    };
-
-    void translateQuestions();
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [suggestedQuestions, selectedLanguage, onRequestTranslation, videoId]);
-
-  // Use translated questions for display
-  const displayedSuggestedQuestions = selectedLanguage ? translatedSuggestedQuestions : suggestedQuestions;
-
-  // Translate preset question labels when language changes
-  useEffect(() => {
-    if (!selectedLanguage || !onRequestTranslation) {
-      setTranslatedKeyTakeawaysLabel(KEY_TAKEAWAYS_LABEL);
-      setTranslatedTopQuotesLabel(TOP_QUOTES_LABEL);
-      return;
-    }
-
-    let isCancelled = false;
-
-    const translatePresetLabels = async () => {
-      try {
-        const [keyTakeawaysTranslated, topQuotesTranslated] = await Promise.all([
-          onRequestTranslation(KEY_TAKEAWAYS_LABEL, `chat-preset-keytakeaways-${selectedLanguage}`),
-          onRequestTranslation(TOP_QUOTES_LABEL, `chat-preset-topquotes-${selectedLanguage}`)
-        ]);
-        if (!isCancelled) {
-          setTranslatedKeyTakeawaysLabel(keyTakeawaysTranslated);
-          setTranslatedTopQuotesLabel(topQuotesTranslated);
-        }
-      } catch (error) {
-        console.error('Failed to translate preset labels:', error);
-        if (!isCancelled) {
-          // Fallback to original
-          setTranslatedKeyTakeawaysLabel(KEY_TAKEAWAYS_LABEL);
-          setTranslatedTopQuotesLabel(TOP_QUOTES_LABEL);
-        }
-      }
-    };
-
-    void translatePresetLabels();
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [selectedLanguage, onRequestTranslation]);
-
-  // Translate follow-up questions when they change or language changes
-  useEffect(() => {
-    if (!selectedLanguage || !onRequestTranslation || followUpQuestions.length === 0) {
-      setTranslatedFollowUpQuestions(followUpQuestions);
-      return;
-    }
-
-    let isCancelled = false;
-
-    const translateFollowUps = async () => {
-      const translated = await Promise.all(
-        followUpQuestions.map(async (question, index) => {
-          const cacheKey = `chat-followup-${videoId}-${selectedLanguage}-${index}-${question}`;
-          try {
-            return await onRequestTranslation(question, cacheKey);
-          } catch (error) {
-            console.error('Failed to translate follow-up question:', error);
-            return question;
-          }
-        })
-      );
-      if (!isCancelled) {
-        setTranslatedFollowUpQuestions(translated);
-      }
-    };
-
-    void translateFollowUps();
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [followUpQuestions, selectedLanguage, onRequestTranslation, videoId]);
-
-  // Use translated follow-up questions for display
-  const displayedFollowUpQuestions = selectedLanguage ? translatedFollowUpQuestions : followUpQuestions;
-
-  // Pre-translate all fallback questions when language changes
-  useEffect(() => {
-    if (!selectedLanguage || !onRequestTranslation) {
-      setTranslatedFallbacksMap(new Map());
-      return;
-    }
-
-    let isCancelled = false;
-
-    const translateAllFallbacks = async () => {
-      const newMap = new Map<string, string>();
-      
-      await Promise.all(
-        ALL_FALLBACK_QUESTIONS.map(async (question) => {
-          const cacheKey = `fallback-question-${selectedLanguage}-${question}`;
-          try {
-            const translated = await onRequestTranslation(question, cacheKey);
-            if (!isCancelled) {
-              newMap.set(question, translated);
-            }
-          } catch (error) {
-            console.error('Failed to translate fallback question:', error);
-            // Keep original on error
-            if (!isCancelled) {
-              newMap.set(question, question);
-            }
-          }
-        })
-      );
-
-      if (!isCancelled) {
-        setTranslatedFallbacksMap(newMap);
-      }
-    };
-
-    void translateAllFallbacks();
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [selectedLanguage, onRequestTranslation]);
-
-  // Update suggested questions when cached questions change
-  useEffect(() => {
-    if (cachedSuggestedQuestions && cachedSuggestedQuestions.length > 0) {
-      setSuggestedQuestions(cachedSuggestedQuestions);
-    }
-  }, [cachedSuggestedQuestions]);
-
-  // Opening a public/cached page never starts question generation.
-  useEffect(() => {
-    if (transcript.length > 0 && suggestedQuestions.length === 0 && !cachedSuggestedQuestions) {
-      applyFallbackSuggestedQuestions();
-    }
-  }, [transcript, cachedSuggestedQuestions, suggestedQuestions.length, applyFallbackSuggestedQuestions]);
-
-  // Chat supplies validated enrichment from its existing response. Other presets
-  // use local questions; they do not authorize standalone question generation.
-  const resolveFollowUpQuestions = useCallback((lastQuestion?: string, generated?: string[]) => {
-    const excludeAccumulator = new Set<string>();
-    const addToExclude = (question: string | undefined | null) => {
-      if (!question) {
-        return;
-      }
-      const trimmed = question.trim();
-      if (trimmed.length > 0) {
-        excludeAccumulator.add(trimmed);
-      }
-    };
-
-    dismissedQuestionsRef.current.forEach(addToExclude);
-    suggestedQuestions.forEach(addToExclude);
-    followUpQuestionsRef.current.forEach(addToExclude);
-    addToExclude(lastQuestion);
-
-    const excludeList = Array.from(excludeAccumulator);
-    const buildFallbackFollowUps = (existing: string[] = []) =>
-      buildSuggestedQuestionFallbacks(2, excludeList, existing);
-
-    const excluded = new Set(excludeList.map(question => question.toLowerCase()));
-    const merged = (generated ?? []).filter(question => !excluded.has(question.toLowerCase()));
-    for (const candidate of buildFallbackFollowUps(merged)) {
-      if (merged.length >= 2) break;
-      if (!merged.some(existing => existing.toLowerCase() === candidate.toLowerCase())) merged.push(candidate);
-    }
-    return merged.slice(0, 2);
-  }, [suggestedQuestions]);
-
-  const sendMessage = useCallback(async (messageInput?: SuggestedMessage, retryCount = 0) => {
-    const isObjectInput = typeof messageInput === "object" && messageInput !== null;
-    const promptText = isObjectInput
-      ? messageInput.prompt
-      : typeof messageInput === "string"
-        ? messageInput
-        : input.trim();
-
-    const displayText = isObjectInput
-      ? messageInput.display ?? messageInput.prompt
-      : typeof messageInput === "string"
-        ? messageInput
-        : input.trim();
-
-    const askedLabel = isObjectInput
-      ? messageInput.askedLabel ?? messageInput.display ?? messageInput.prompt
-      : typeof messageInput === "string"
-        ? messageInput
-        : undefined;
-    const skipTracking = isObjectInput ? Boolean(messageInput.skipTracking) : false;
-
-    if (!promptText || isLoading) return;
-
-    let shouldGenerateFollowUps = false;
-    let followUpPromise: Promise<{ id: number; questions: string[]; error: boolean }> | null = null;
-    let assistantMessageId: string | null = null;
-
-    const requestId = ++followUpRequestIdRef.current;
-
-    const userMessage: ChatMessage = {
-      id: Date.now().toString(),
-      role: "user",
-      content: displayText,
-      timestamp: new Date(),
-    };
-
-    // Only add user message on first attempt
-    if (retryCount === 0) {
-      setMessages(prev => [...prev, userMessage]);
-      setInput("");
-      if (askedLabel && !skipTracking) {
-        setAskedQuestions(prev => {
-          const next = new Set(prev);
-          next.add(askedLabel);
-          return next;
-        });
-      }
-      if (displayText && promptText) {
-        presetPromptMapRef.current.set(displayText, promptText);
-      }
+    if (preset) setAsked(previous => new Set(previous).add(preset));
+    if (!retry) {
+      const message: Message = { id: nextId(), role: 'user', content: display, timestamp: new Date() };
+      setMessages(previous => [...previous, message]);
+      if (!preset) setInput('');
     }
     setIsLoading(true);
-
+    const request = requests.createController('reply', preset && AI_GENERATION_TIMEOUT_MS, new Error(timeoutMessage));
     try {
-      // Add timeout controller
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 30000); // 30 second timeout
-
-      const requestBody = {
-        message: promptText,
-        transcript,
-        topics: sanitizedTopicsForChat,
-        videoId,
-        chatHistory: messages,
-        ...(selectedLanguage && { targetLanguage: selectedLanguage }),
-      };
-
-      const response = await paidFetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(requestBody),
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeoutId);
-
-      const rawText = await response.text();
-
-      if (!response.ok) {
-        let errorDetails = `Failed to get response (${response.status})`;
-
-        if (response.status === 429 || response.status === 503) {
-          throw new Error("Service temporarily unavailable");
-        }
-
-        if (rawText) {
-          try {
-            const errorPayload = JSON.parse(rawText);
-            if (errorPayload && typeof errorPayload === "object") {
-              const errorMessage = typeof errorPayload.error === "string" ? errorPayload.error : "";
-              const errorExplanation = typeof errorPayload.details === "string" ? errorPayload.details : "";
-              const fallbackMessage = typeof errorPayload.message === "string" ? errorPayload.message : "";
-
-              const composed = [errorMessage || fallbackMessage, errorExplanation]
-                .filter(Boolean)
-                .join(": ")
-                .trim();
-
-              if (composed.length > 0) {
-                errorDetails = composed;
-              }
-            }
-          } catch {
-            // ignore JSON parse errors and keep default message
-          }
-        }
-
-        throw new Error(errorDetails);
+      const answer: Reply = preset
+        ? { content: await awaitWithSignal(presetReply(preset, request.signal), request.signal) }
+        : await chatReply(paidFetch, JSON.stringify({
+            message: prompt, transcript, topics: chatTopics, videoId,
+            chatHistory: messages.slice(Math.max(0, historyLength - CHAT_HISTORY_LIMIT), historyLength)
+              .map(({ role, content }) => ({ role, content })),
+            ...(selectedLanguage && { targetLanguage: selectedLanguage }),
+          }), retry ? 1 : 0, request.signal);
+      const id = reply(answer.content, answer.citations);
+      if (!retry || retry.index === messages.length - 1 || messages[retry.index].id === followUp.anchor) {
+        const exclude = [...dismissed.current, ...suggestedQuestions, ...followUp.questions, prompt];
+        setFollowUp({ anchor: id, questions: followUps(exclude, answer.followUpQuestions) });
       }
-
-      if (!rawText) {
-        throw new Error("Empty response received from chat service.");
-      }
-
-      let rawData: unknown;
-      try {
-        rawData = JSON.parse(rawText);
-      } catch (parseError) {
-        console.error("Failed to parse chat response JSON:", parseError, rawText);
-        throw new Error("Received malformed data from chat service.");
-      }
-
-      if (rawData && typeof rawData === "object" && "error" in rawData) {
-        const errorPayload = rawData as { error?: string; details?: string; message?: string };
-        const composed = [errorPayload.error || errorPayload.message, errorPayload.details]
-          .filter(Boolean)
-          .join(": ")
-          .trim();
-        throw new Error(composed || "Chat service returned an error.");
-      }
-
-      const parsedData = chatApiResponseSchema.parse(rawData);
-      followUpPromise = Promise.resolve({
-        id: requestId,
-        questions: resolveFollowUpQuestions(promptText, parsedData.followUpQuestions),
-        error: false,
-      });
-      const normalizedContent = normalizeBracketTimestamps(parsedData.content);
-
-      const assistantMessage: ChatMessage = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: normalizedContent,
-        citations: parsedData.citations || [],
-        timestamp: new Date(),
-      };
-      assistantMessageId = assistantMessage.id;
-
-      setMessages(prev => [...prev, assistantMessage]);
-      shouldGenerateFollowUps = true;
     } catch (error) {
-      console.error("Chat message error:", error);
-      
-      // Retry logic for temporary failures
-      const errorName = error instanceof Error ? error.name : '';
-      const errorMessage = error instanceof Error ? error.message : '';
-      if (retryCount < 2 && (
-        errorName === 'AbortError' ||
-        errorMessage.includes('temporarily unavailable') ||
-        errorMessage.includes('Empty response')
-      )) {
-        // Wait before retrying
-        await new Promise(resolve => setTimeout(resolve, 1500 * (retryCount + 1)));
-        return sendMessage(
-          isObjectInput ? messageInput : promptText,
-          retryCount + 1
-        );
-      }
-      
-      // Provide specific error messages
-      let errorContent = "Sorry, I encountered an error processing your request.";
-      
-      if (errorName === 'AbortError') {
-        errorContent = "The request took too long to process. Please try again with a simpler question.";
-      } else if (errorMessage.includes('temporarily unavailable')) {
-        errorContent = "The AI service is temporarily unavailable. Please try again in a moment.";
-      } else if (errorMessage.includes('Empty response')) {
-        errorContent = "I couldn't generate a proper response. Please try rephrasing your question.";
-      } else if (errorMessage && errorMessage !== errorContent) {
-        errorContent = errorMessage;
-      }
-      
-      const errorMsg: ChatMessage = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: errorContent,
-        timestamp: new Date(),
-      };
-      setMessages(prev => [...prev, errorMsg]);
+      if (request.signal.reason?.name === 'AbortError') return;
+      setAsked(asked);
+      const fallback = presetError[preset ?? 'keytakeaways'];
+      const content = errorMessage(error, `${fallback} Please try again.`);
+      if (retry) toast.error(content);
+      else reply(content);
     } finally {
+      request.abort();
       setIsLoading(false);
-      if (followUpPromise) {
-        const { id, questions, error } = await followUpPromise;
-        if (followUpRequestIdRef.current === id) {
-          if (!error && shouldGenerateFollowUps) {
-            if (assistantMessageId && questions.length > 0) {
-              setFollowUpQuestions(questions);
-              setFollowUpAnchorId(assistantMessageId);
-            } else if (assistantMessageId) {
-              setFollowUpQuestions([]);
-              setFollowUpAnchorId(null);
-            }
-          }
-          setLoadingFollowUps(false);
-        }
-      }
     }
-  }, [input, isLoading, messages, transcript, sanitizedTopicsForChat, videoId, resolveFollowUpQuestions, selectedLanguage, paidFetch]);
+  }, [requests, isLoading, transcript, asked, presetReply, paidFetch, chatTopics, videoId, messages,
+    selectedLanguage, suggestedQuestions, followUp]);
 
-  const executeKeyTakeaways = useCallback(
-    async ({ skipUserMessage = false }: { skipUserMessage?: boolean } = {}) => {
-      if (transcript.length === 0) {
-        return;
-      }
-
-      if (isLoading) {
-        return;
-      }
-
-      if (!skipUserMessage && askedQuestions.has(KEY_TAKEAWAYS_LABEL)) {
-        return;
-      }
-
-      presetPromptMapRef.current.set(KEY_TAKEAWAYS_LABEL, PRESET_KEY_TAKEAWAYS);
-
-      if (!skipUserMessage) {
-        const userMessage: ChatMessage = {
-          id: Date.now().toString(),
-          role: "user",
-          content: translatedKeyTakeawaysLabel,
-          timestamp: new Date(),
-        };
-        setMessages(prev => [...prev, userMessage]);
-      }
-
-      setAskedQuestions(prev => {
-        const next = new Set(prev);
-        next.add(KEY_TAKEAWAYS_LABEL);
-        return next;
-      });
-
-      setIsLoading(true);
-      let followUpPromise: Promise<{ id: number; questions: string[]; error: boolean }> | null = null;
-      let shouldGenerateFollowUps = false;
-      let assistantMessageId: string | null = null;
-
-      if (transcript.length > 0) {
-        const requestId = followUpRequestIdRef.current + 1;
-        followUpRequestIdRef.current = requestId;
-        setLoadingFollowUps(true);
-        followUpPromise = (async () => {
-          try {
-            const questions = resolveFollowUpQuestions(KEY_TAKEAWAYS_LABEL);
-            return { id: requestId, questions, error: false as const };
-          } catch {
-            return { id: requestId, questions: [] as string[], error: true as const };
-          }
-        })();
-      }
-
-      try {
-        const requestVideoInfo: Partial<VideoInfo> = {
-          title: videoInfo?.title ?? videoTitle ?? "Untitled video",
-          author: videoInfo?.author,
-          description: videoInfo?.description,
-        };
-
-        const controller = initialRequests.current.createController('summary', AI_GENERATION_TIMEOUT_MS);
-        const flowId = await requestAnalysisIntent(videoId, controller.signal);
-        controller.signal.throwIfAborted();
-        const summaryResponse = await paidFetch("/api/generate-summary", {
-          method: "POST",
-          signal: controller.signal,
-          headers: { "Content-Type": "application/json", 'x-analysis-flow': flowId, 'x-analysis-video': videoId },
-          body: JSON.stringify({
-            transcript,
-            videoInfo: requestVideoInfo,
-            videoId,
-            ...(selectedLanguage && { targetLanguage: selectedLanguage }),
-          }),
-        });
-
-        if (!summaryResponse.ok) {
-          const errorData = await summaryResponse.json().catch(() => ({}));
-          const errorText = typeof errorData.error === "string" ? errorData.error : "Failed to generate takeaways.";
-          throw new Error(errorText);
-        }
-
-        const rawSummary = await summaryResponse.json();
-        const parsedSummary = summaryResponseSchema.parse(rawSummary);
-        const content = 'summaryContent' in parsedSummary
-          ? parsedSummary.summaryContent
-          : parsedSummary.summary;
-
-        const normalizedContent = normalizeBracketTimestamps(content);
-
-        const assistantMessage: ChatMessage = {
-          id: (Date.now() + 1).toString(),
-          role: "assistant",
-          content: normalizedContent,
-          timestamp: new Date(),
-        };
-
-        setMessages(prev => [...prev, assistantMessage]);
-        assistantMessageId = assistantMessage.id;
-        shouldGenerateFollowUps = true;
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : "Failed to generate takeaways. Please try again.";
-
-        setMessages(prev => [...prev, {
-          id: (Date.now() + 2).toString(),
-          role: "assistant",
-          content: errorMessage,
-          timestamp: new Date(),
-        }]);
-
-        setAskedQuestions(prev => {
-          const next = new Set(prev);
-          next.delete(KEY_TAKEAWAYS_LABEL);
-          return next;
-        });
-      } finally {
-        initialRequests.current.cleanup('summary');
-        setIsLoading(false);
-        if (followUpPromise) {
-          const { id, questions, error } = await followUpPromise;
-          if (followUpRequestIdRef.current === id) {
-            if (!error && shouldGenerateFollowUps) {
-              if (assistantMessageId && questions.length > 0) {
-                setFollowUpQuestions(questions);
-                setFollowUpAnchorId(assistantMessageId);
-              } else if (assistantMessageId) {
-                setFollowUpQuestions([]);
-                setFollowUpAnchorId(null);
-              }
-            }
-            setLoadingFollowUps(false);
-          }
-        }
-      }
-    },
-    [askedQuestions, isLoading, transcript, videoInfo, videoId, videoTitle, resolveFollowUpQuestions, selectedLanguage, translatedKeyTakeawaysLabel, paidFetch]
-  );
-
-  const executeTopQuotes = useCallback(
-    async ({ skipUserMessage = false }: { skipUserMessage?: boolean } = {}) => {
-      if (transcript.length === 0) {
-        return;
-      }
-
-      if (isLoading) {
-        return;
-      }
-
-      if (!skipUserMessage && askedQuestions.has(TOP_QUOTES_LABEL)) {
-        return;
-      }
-
-      presetPromptMapRef.current.set(TOP_QUOTES_LABEL, PRESET_TOP_QUOTES);
-
-      if (!skipUserMessage) {
-        const userMessage: ChatMessage = {
-          id: Date.now().toString(),
-          role: "user",
-          content: translatedTopQuotesLabel,
-          timestamp: new Date(),
-        };
-        setMessages(prev => [...prev, userMessage]);
-      }
-
-      setAskedQuestions(prev => {
-        const next = new Set(prev);
-        next.add(TOP_QUOTES_LABEL);
-        return next;
-      });
-
-      setIsLoading(true);
-      let followUpPromise: Promise<{ id: number; questions: string[]; error: boolean }> | null = null;
-      let shouldGenerateFollowUps = false;
-      let assistantMessageId: string | null = null;
-
-      if (transcript.length > 0) {
-        const requestId = followUpRequestIdRef.current + 1;
-        followUpRequestIdRef.current = requestId;
-        setLoadingFollowUps(true);
-        followUpPromise = (async () => {
-          try {
-            const questions = resolveFollowUpQuestions(TOP_QUOTES_LABEL);
-            return { id: requestId, questions, error: false as const };
-          } catch {
-            return { id: requestId, questions: [] as string[], error: true as const };
-          }
-        })();
-      }
-
-      try {
-        const requestVideoInfo: Partial<VideoInfo> = {
-          title: videoInfo?.title ?? videoTitle ?? "Untitled video",
-          author: videoInfo?.author,
-          description: videoInfo?.description,
-        };
-
-        const response = await paidFetch("/api/top-quotes", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            transcript,
-            videoInfo: requestVideoInfo,
-            ...(selectedLanguage && { targetLanguage: selectedLanguage }),
-          }),
-        });
-
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          const errorText = typeof errorData.error === "string" ? errorData.error : "Failed to generate top quotes.";
-          throw new Error(errorText);
-        }
-
-        const data = await response.json();
-        const content = typeof data.quotesMarkdown === "string" && data.quotesMarkdown.trim().length > 0
-          ? data.quotesMarkdown
-          : null;
-
-        if (!content) {
-          throw new Error("No quotes were returned. Please try again.");
-        }
-
-        const assistantMessage: ChatMessage = {
-          id: (Date.now() + 1).toString(),
-          role: "assistant",
-          content,
-          timestamp: new Date(),
-        };
-
-        setMessages(prev => [...prev, assistantMessage]);
-        assistantMessageId = assistantMessage.id;
-        shouldGenerateFollowUps = true;
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : "Failed to generate top quotes. Please try again.";
-
-        setMessages(prev => [...prev, {
-          id: (Date.now() + 2).toString(),
-          role: "assistant",
-          content: errorMessage,
-          timestamp: new Date(),
-        }]);
-
-        setAskedQuestions(prev => {
-          const next = new Set(prev);
-          next.delete(TOP_QUOTES_LABEL);
-          return next;
-        });
-      } finally {
-        setIsLoading(false);
-        if (followUpPromise) {
-          const { id, questions, error } = await followUpPromise;
-          if (followUpRequestIdRef.current === id) {
-            if (!error && shouldGenerateFollowUps) {
-              if (assistantMessageId && questions.length > 0) {
-                setFollowUpQuestions(questions);
-                setFollowUpAnchorId(assistantMessageId);
-              } else if (assistantMessageId) {
-                setFollowUpQuestions([]);
-                setFollowUpAnchorId(null);
-              }
-            }
-            setLoadingFollowUps(false);
-          }
-        }
-      }
-    },
-    [askedQuestions, isLoading, transcript, videoInfo, videoTitle, resolveFollowUpQuestions, selectedLanguage, translatedTopQuotesLabel, paidFetch]
-  );
-
-  const handleAskKeyTakeaways = useCallback(() => {
-    void executeKeyTakeaways();
-  }, [executeKeyTakeaways]);
-
-  const handleAskTopQuotes = useCallback(() => {
-    void executeTopQuotes();
-  }, [executeTopQuotes]);
-
-  useEffect(() => {
-    const handleExplain = (event: Event) => {
-      const custom = event as CustomEvent<SelectionActionPayload>;
-      const detail = custom.detail;
-      if (!detail?.text?.trim()) {
-        return;
-      }
-
-      const prompt = `Explain "${detail.text.trim()}"`;
-
-      sendMessage(prompt);
-    };
-
-    window.addEventListener(EXPLAIN_SELECTION_EVENT, handleExplain as EventListener);
-    return () => {
-      window.removeEventListener(EXPLAIN_SELECTION_EVENT, handleExplain as EventListener);
-    };
-  }, [sendMessage, videoTitle]);
-
-  const handleSuggestedQuestionClick = useCallback((displayedQuestion: string, index: number) => {
-    if (isLoading) {
-      return;
-    }
-
-    // Get the original question (in English) at this index
-    const originalQuestion = suggestedQuestions[index];
-
-    if (!originalQuestion) {
-      console.warn('Question index out of bounds, using displayed question as fallback');
-      // Fallback to displayed question if index is invalid
-      sendMessage({
-        prompt: displayedQuestion,
-        display: displayedQuestion,
-        skipTracking: true,
-      });
-      return;
-    }
-
-    setSuggestedQuestions(prev => prev.filter((_, i) => i !== index));
-    dismissedQuestionsRef.current.add(originalQuestion);
-
-    sendMessage({
-      prompt: originalQuestion, // Send original English question to API
-      display: displayedQuestion, // Show translated question to user
-      skipTracking: true,
-    });
-  }, [isLoading, sendMessage, suggestedQuestions]);
-
-  const handleFollowUpQuestionClick = useCallback((displayedQuestion: string, index: number) => {
-    if (isLoading) {
-      return;
-    }
-
-    // Get the original question (in English) at this index
-    const originalQuestion = followUpQuestions[index];
-
-    if (!originalQuestion) {
-      console.warn('Follow-up question index out of bounds, using displayed question as fallback');
-      // Fallback to displayed question if index is invalid
-      sendMessage({
-        prompt: displayedQuestion,
-        display: displayedQuestion,
-        skipTracking: true,
-      });
-      return;
-    }
-
-    setFollowUpQuestions(prev => {
-      const next = prev.filter((_, i) => i !== index);
-      if (next.length === 0) {
-        setFollowUpAnchorId(null);
-      }
-      return next;
-    });
-    dismissedQuestionsRef.current.add(originalQuestion);
-    sendMessage({
-      prompt: originalQuestion, // Send original English question to API
-      display: displayedQuestion, // Show translated question to user
-      skipTracking: true,
-    });
-  }, [isLoading, sendMessage, followUpQuestions]);
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey && !isComposingRef.current && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
-      e.preventDefault();
-      sendMessage();
-    }
+  const explain: ExplainSelection = ({ text }) => {
+    void send({ prompt: `Explain "${text}"` });
   };
+  useImperativeHandle(explainRef, () => explain);
+
+  function questionButtons(prompts: string[], labels: string[], update: (remaining: string[]) => void) {
+    if (!labels.length) return null;
+    function choose(display: string, index: number) {
+      const prompt = prompts[index];
+      if (prompt) {
+        dismissed.current.add(prompt);
+        update(prompts.filter((_, i) => i !== index));
+      }
+      void send({ prompt: prompt || display, display });
+    }
+    return (
+      <div className="flex w-full flex-col items-end gap-2">
+        {labels.map((label, index) => (
+          <Button key={`${label}-${index}`} variant="pill" size="sm"
+            className="self-end w-fit h-auto max-w-full sm:max-w-[80%] justify-start text-left whitespace-normal break-words leading-snug py-2 px-4 transition-colors hover:bg-neutral-100"
+            onClick={() => choose(label, index)} disabled={isLoading}>
+            {label}
+          </Button>
+        ))}
+      </div>
+    );
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent) {
+    if (event.key !== 'Enter' || event.shiftKey || isComposingRef.current ||
+        event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    event.preventDefault();
+    void send({ prompt: input.trim() });
+  }
 
   const handleRetry = useCallback((messageId: string) => {
-    const messageIndex = messages.findIndex(m => m.id === messageId);
-    if (messageIndex > 0) {
-      const userMessage = messages[messageIndex - 1];
-      if (userMessage.role === 'user') {
-        // Remove the assistant message being retried
-        setMessages(prev => prev.filter((_, i) => i !== messageIndex));
-        // Pass retryCount > 0 to prevent re-adding the user message
-        const presetPrompt = presetPromptMapRef.current.get(userMessage.content);
-        if (presetPrompt === PRESET_KEY_TAKEAWAYS) {
-          void executeKeyTakeaways({ skipUserMessage: true });
-          return;
-        }
-        if (presetPrompt === PRESET_TOP_QUOTES) {
-          void executeTopQuotes({ skipUserMessage: true });
-          return;
-        }
-        if (typeof presetPrompt === "string") {
-          sendMessage({
-            prompt: presetPrompt,
-            display: userMessage.content,
-            askedLabel: userMessage.content,
-          }, 1);
-        } else {
-          sendMessage(userMessage.content, 1);
-        }
-      }
-    }
-  }, [messages, executeKeyTakeaways, executeTopQuotes, sendMessage]);
+    const index = messages.findIndex(message => message.id === messageId);
+    const original = messages[index]?.replyTo;
+    if (original) void send(original.question, { index, historyLength: original.historyLength });
+  }, [messages, send]);
 
-  const handleImageGenerated = useCallback((data: {
-    imageUrl: string;
-    modelUsed: string;
-    remaining: number | null;
-    limit: number;
-    aspectRatio: string;
-    style: string;
-  }) => {
-    const imageMessage: ChatMessage = {
-      id: `img-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+  function handleImageGenerated(imageUrl: string) {
+    setMessages(previous => [...previous, {
+      id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
       role: 'assistant',
       content: '✨ Your cheatsheet is ready!',
-      imageUrl: data.imageUrl,
-      imageMetadata: {
-        modelUsed: data.modelUsed,
-        aspectRatio: data.aspectRatio,
-        style: data.style,
-      },
-      timestamp: new Date()
-    };
-
-    setMessages(prev => [...prev, imageMessage]);
-
-    // Auto-scroll to the new image message
-    setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, 100);
-  }, []);
-
-  const hasAskedKeyTakeaways = askedQuestions.has(KEY_TAKEAWAYS_LABEL);
-  const hasAskedTopQuotes = askedQuestions.has(TOP_QUOTES_LABEL);
+      imageUrl,
+      timestamp: new Date(),
+    }]);
+    setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
+  }
 
   return (
-    <TooltipProvider delayDuration={0} skipDelayDuration={0} disableHoverableContent={false}>
+    <TooltipProvider skipDelayDuration={0} disableHoverableContent={false}>
       <div className="w-full h-full flex flex-col">
-        <ScrollArea className="flex-1 px-6" ref={(node) => {
-          if (node) {
-            // Radix ScrollArea has a viewport element as its first child
-            const viewport = node.querySelector('[data-slot="scroll-area-viewport"]') as HTMLDivElement;
-            scrollViewportRef.current = viewport;
-          }
-        }}>
+        <ScrollArea className="flex-1 px-6" viewportRef={scrollViewportRef}>
           <div className="space-y-3.5 pt-3">
             <div className="flex w-full flex-col items-end gap-2">
               <ImageCheatsheetCard
+                key={viewerId}
                 paidFetch={paidFetch}
                 transcript={transcript}
                 videoId={videoId}
                 videoTitle={videoTitle}
                 videoAuthor={videoInfo?.author}
-                isAuthenticated={isAuthenticated}
+                isAuthenticated={!!viewerId}
                 onRequestSignIn={onRequestSignIn}
                 onImageGenerated={handleImageGenerated}
                 selectedLanguage={selectedLanguage}
                 onRequestTranslation={onRequestTranslation}
               />
-              {!hasAskedKeyTakeaways && (
+              {(Object.keys(presets) as Preset[]).filter(name => !asked.has(name)).map(name => (
                 <Button
+                  key={name}
                   variant="pill"
                   size="sm"
-                  onClick={handleAskKeyTakeaways}
-                  disabled={isLoading || transcript.length === 0}
+                  onClick={() => send({ prompt: presets[name], display: labels[name], preset: name })}
+                  disabled={isLoading || !transcript.length}
                   className="self-end w-fit max-w-full sm:max-w-[80%] h-auto justify-start text-left whitespace-normal break-words leading-snug py-2 px-4 transition-colors hover:bg-neutral-100"
                 >
-                  {translatedKeyTakeawaysLabel}
+                  {labels[name]}
                 </Button>
-              )}
-              {!hasAskedTopQuotes && (
-                <Button
-                  variant="pill"
-                  size="sm"
-                  onClick={handleAskTopQuotes}
-                  disabled={isLoading || transcript.length === 0}
-                  className="self-end w-fit max-w-full sm:max-w-[80%] h-auto justify-start text-left whitespace-normal break-words leading-snug py-2 px-4 transition-colors hover:bg-neutral-100"
-                >
-                  {translatedTopQuotesLabel}
-                </Button>
-              )}
-              <SuggestedQuestions
-                questions={displayedSuggestedQuestions}
-                onQuestionClick={handleSuggestedQuestionClick}
-                isLoading={loadingQuestions}
-                isChatLoading={isLoading}
-              />
+              ))}
+              {questionButtons(suggestedQuestions, displayedSuggestedQuestions, setSuggestedQuestions)}
             </div>
             <div ref={chatMessagesContainerRef}>
               <SelectionActions
-                containerRef={chatMessagesContainerRef as unknown as RefObject<HTMLElement | null>}
-                onExplain={(payload) => {
-                  triggerExplainSelection({
-                    ...payload,
-                    source: 'chat'
-                  });
-                }}
-                onTakeNote={(payload) => {
-                  onTakeNoteFromSelection?.({
-                    ...payload,
-                    source: 'chat'
-                  });
-                }}
+                containerRef={chatMessagesContainerRef}
+                onExplain={explain}
+                onTakeNote={onTakeNoteFromSelection}
                 source="chat"
               />
               {messages.map((message) => {
-                const showFollowUps =
-                  followUpQuestions.length > 0 &&
-                  followUpAnchorId !== null &&
-                  message.id === followUpAnchorId;
+                const showFollowUps = followUp.questions.length > 0 && message.id === followUp.anchor;
                 return (
                   <Fragment key={message.id}>
                     <ChatMessageComponent
                       message={message}
-                      onCitationClick={onCitationClick}
                       onTimestampClick={onTimestampClick}
-                      onRetry={message.role === 'assistant' ? handleRetry : undefined}
-                      onSaveNote={message.role === 'assistant' ? onSaveNote : undefined}
+                      onRetry={message.replyTo && handleRetry}
+                      onSaveNote={onSaveNote}
                     />
                     {showFollowUps && (
                       <div className="mt-3">
-                        <SuggestedQuestions
-                          questions={displayedFollowUpQuestions}
-                          onQuestionClick={handleFollowUpQuestionClick}
-                          isLoading={loadingFollowUps}
-                          isChatLoading={isLoading}
-                        />
+                        {questionButtons(followUp.questions, displayedFollowUpQuestions, questions =>
+                          setFollowUp({ ...followUp, questions }))}
                       </div>
                     )}
                   </Fragment>
@@ -1197,14 +442,8 @@ export function AIChat({
                 isComposingRef.current = true;
               }}
               onCompositionEnd={() => {
-                // Delay resetting the flag so the keydown handler for the
-                // same Enter keystroke still sees isComposing as true.
-                // In some browsers (e.g. Chrome with Chinese IME),
-                // compositionend fires before keydown for the Enter key
-                // that confirms the composition.
-                compositionTimeoutRef.current = setTimeout(() => {
-                  isComposingRef.current = false;
-                }, 0);
+                // Some IMEs confirm the selection before dispatching the same Enter key.
+                compositionTimeoutRef.current = setTimeout(() => { isComposingRef.current = false; }, 0);
               }}
               placeholder="Ask about the video..."
               className="resize-none rounded-[20px] text-xs bg-neutral-100 border-[#ebecee] pr-11"
@@ -1212,7 +451,7 @@ export function AIChat({
               disabled={isLoading}
             />
             <Button
-              onClick={() => sendMessage()}
+              onClick={() => send({ prompt: input.trim() })}
               disabled={!input.trim() || isLoading}
               size="icon"
               className="absolute right-2 bottom-2 rounded-full h-8 w-8"

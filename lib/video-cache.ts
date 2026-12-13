@@ -1,0 +1,112 @@
+import { listOrEmpty } from './fields';
+import { checked } from './supabase/result';
+import { buildVideoSlug } from './utils';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { ensureMergedFormat } from './transcript-sentence-merger';
+import type { Topic, TranscriptSegment } from './types';
+
+interface AnalysisRow {
+  id: string;
+  youtube_id: string;
+  slug?: string | null;
+  title: string;
+  author: string | null;
+  duration: number;
+  thumbnail_url: string | null;
+  transcript: TranscriptSegment[];
+  topics: Topic[] | null;
+  summary: string | { content?: string } | null;
+  suggested_questions: string[] | null;
+  model_used: string | null;
+  language: string | null;
+  available_languages: string[] | null;
+  created_at: string;
+  updated_at: string;
+  created_by: string | null;
+}
+
+// Only a successful empty lookup is a miss. Never start generation on a read failure.
+export async function findAnalysis(client: SupabaseClient, value: string, column: 'youtube_id' | 'slug' = 'youtube_id') {
+  const result = await client.from('video_analyses').select('*').eq(column, value).maybeSingle<AnalysisRow>();
+  if (column === 'slug' && result.error?.code === '42703') return null;
+  return checked(result, 'video-cache').data;
+}
+
+export function cachedAnalysis(row: AnalysisRow) {
+  // Existing highlight coordinates refer to the stored rows and their character offsets.
+  const topics = row.topics && listOrEmpty(row.topics).filter(topic => topic && typeof topic === 'object' && !Array.isArray(topic));
+  const indexed = topics?.some(topic => listOrEmpty(topic.segments).some(segment =>
+    segment?.startSegmentIdx !== undefined && segment.startSegmentIdx !== null &&
+    segment.endSegmentIdx !== undefined && segment.endSegmentIdx !== null));
+  const transcript = indexed
+    ? listOrEmpty(row.transcript).map(caption => ({ ...caption, start: Number(caption?.start), duration: Number(caption?.duration) }))
+    : ensureMergedFormat(row.transcript);
+  return {
+    cached: true,
+    videoDbId: row.id,
+    topics, transcript,
+    videoInfo: {
+      title: row.title, author: row.author ?? undefined, duration: row.duration, thumbnail: row.thumbnail_url ?? undefined,
+    },
+    summary: row.summary,
+    suggestedQuestions: row.suggested_questions,
+    cacheDate: row.created_at,
+  };
+}
+
+export async function findVideoId(client: SupabaseClient, youtubeId: string) {
+  const result = await client.from('video_analyses').select('id').eq('youtube_id', youtubeId).maybeSingle<{ id: string }>();
+  return checked(result, 'video-cache').data?.id;
+}
+
+export async function findVideoLink(client: SupabaseClient, userId: string, videoId: string) {
+  const result = await client.from('user_videos').select('id').eq('user_id', userId).eq('video_id', videoId).maybeSingle<{ id: string }>();
+  return checked(result, 'library').data;
+}
+
+export function linkVideo(client: SupabaseClient, userId: string, videoId: string, favorite?: boolean) {
+  return client.from('user_videos').upsert({
+    user_id: userId, video_id: videoId, is_favorite: favorite, accessed_at: new Date().toISOString(),
+  }, { onConflict: 'user_id,video_id' });
+}
+
+interface LibraryRow {
+  id: string;
+  accessed_at: string;
+  is_favorite: boolean;
+  video: Pick<AnalysisRow, 'youtube_id' | 'title' | 'author' | 'duration' | 'thumbnail_url' | 'slug' | 'topics'>;
+}
+
+// The initial schema has no slug column. Only retry an undefined-column error.
+async function withOptionalSlug<T extends { error: { code: string } | null }>(
+  read: (prefix: 'slug,' | '') => PromiseLike<T>,
+) {
+  const result = await read('slug,');
+  return result.error?.code === '42703' ? read('') : result;
+}
+
+export function sitemapVideos(client: SupabaseClient, limit: number) {
+  type Row = Pick<AnalysisRow, 'title' | 'youtube_id' | 'slug' | 'updated_at'>;
+  return withOptionalSlug(slug => client.from('video_analyses')
+    .select(`${slug}updated_at,youtube_id,title`)
+    .order('updated_at', { ascending: false }).limit(limit)
+    .overrideTypes<Row[], { merge: false }>());
+}
+
+export async function libraryVideos(client: SupabaseClient, userId: string) {
+  const { data } = checked(await withOptionalSlug(slug => client.from('user_videos')
+    .select(`id,accessed_at,is_favorite,video:video_analyses(youtube_id,title,author,duration,thumbnail_url,${slug}topics)`)
+    .eq('user_id', userId).order('accessed_at', { ascending: false })
+    .overrideTypes<LibraryRow[], { merge: false }>()));
+
+  // Keep the full topic text, transcript and other server-only fields out of the grid payload.
+  return data!.map(({ id, accessed_at, is_favorite, video }) => {
+    const { youtube_id, title, author, duration, thumbnail_url, topics } = video;
+    const slug = buildVideoSlug(title, youtube_id, video.slug);
+    return {
+      id, title, author, duration, accessedAt: accessed_at, favorite: is_favorite,
+      youtubeId: youtube_id, thumbnail: thumbnail_url, topicCount: topics?.length,
+      href: slug ? `/v/${slug}` : `/analyze/${youtube_id}?cached=true`,
+    };
+  });
+}

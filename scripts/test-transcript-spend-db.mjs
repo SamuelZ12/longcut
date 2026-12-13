@@ -1,9 +1,9 @@
+import { localPostgres } from './lib/local-postgres.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 
-// No connection strings, environment credentials, or host ports. Disposable local cluster only.
-const container = `longcut-spend-test-${process.pid}-${Date.now()}`;
+const { container, ready, close } = localPostgres('spend');
 const args = ['exec', '-i', container, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-At'];
 const sql = text => execFileSync('docker', args, { input: text, encoding: 'utf8' }).trim();
 const parse = output => JSON.parse(output.trim().split('\n').at(-1));
@@ -28,14 +28,8 @@ function worker(text) {
     child.stdin.end(text);
   });
 }
-execFileSync('docker', ['run', '--rm', '-d', '--name', container, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', 'postgres:17']);
 try {
-  let ready = false;
-  for (let i = 0; i < 60; i++) {
-    if (spawnSync('docker', ['exec', container, 'pg_isready', '-U', 'postgres']).status === 0) { ready = true; break; }
-    await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  assert.ok(ready);
+  await ready();
   sql(`CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;
     CREATE ROLE migration_executor LOGIN NOSUPERUSER CREATEROLE BYPASSRLS;
     ALTER DATABASE postgres OWNER TO migration_executor; REVOKE CREATE ON SCHEMA public FROM PUBLIC;
@@ -171,5 +165,5 @@ try {
   assert.equal(sql('SELECT count(*) FROM public.transcript_spend_attempts'), '0');
   console.log('PASS: write failure never grants admission. All database assertions passed.');
 } finally {
-  execFileSync('docker', ['rm', '-f', container], { stdio: 'ignore' });
+  close();
 }

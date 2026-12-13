@@ -28,7 +28,6 @@ vi.mock('@/lib/guest-usage', () => ({
 }));
 vi.mock('@/lib/video-save-utils', () => ({ saveVideoAnalysisWithRetry: state.save }));
 vi.mock('@/lib/youtube-transcript-provider', () => ({ fetchYouTubeTranscript: state.direct }));
-vi.mock('@/lib/mock-data', () => ({ shouldUseMockData: () => false }));
 // Advance only the follower's wall-clock budget when requested. Database clocks
 // and actual PostgreSQL IO stay real; normal coalescing tests use real delays.
 vi.mock('node:timers/promises', async importOriginal => {
@@ -84,6 +83,7 @@ describe.skipIf(!local)('real transcript route + cache/spend RPCs on independent
     Object.assign(state, { user: { id: 'one' }, eligible: true, used: false, authError: null, failRpc: '', lostAck: '', fastPoll: false, clockOffset: 0 });
     const realNow = Date.now.bind(Date);
     vi.spyOn(Date, 'now').mockImplementation(() => realNow() + state.clockOffset);
+    vi.stubEnv('NEXT_PUBLIC_USE_MOCK_DATA', 'false');
     vi.stubEnv('SUPADATA_API_KEY', 'mock'); vi.stubEnv('SUPADATA_SPEND_POLICY', 'native-v1');
     state.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
       if (!signatures[name]) throw new Error(`Unexpected RPC ${name}`);

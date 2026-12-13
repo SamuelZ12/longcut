@@ -1,165 +1,142 @@
 "use client";
 
-import React, { useRef } from "react";
-import { Topic, TranscriptSegment, TranslationRequestHandler } from "@/lib/types";
-import { getTopicHSLColor } from "@/lib/utils";
-import { TopicCard } from "@/components/topic-card";
-import { cn } from "@/lib/utils";
+import React, { memo, useMemo, type MouseEvent } from "react";
+import { Topic, TranslationRequestHandler } from "@/lib/types";
+import { cn, formatDuration, topicColors } from "@/lib/utils";
+import { useTopicTranslation } from "@/lib/hooks/use-translated-labels";
 
-interface VideoProgressBarProps {
+export interface VideoProgressBarProps {
   videoDuration: number;
   currentTime: number;
   topics: Topic[];
   selectedTopic: Topic | null;
   onSeek: (time: number) => void;
-  onTopicSelect?: (topic: Topic, fromPlayAll?: boolean) => void;
-  onPlayTopic?: (topic: Topic) => void;
-  transcript?: TranscriptSegment[];
-  isLoadingThemeTopics?: boolean;
+  onTopicSelect: (topic: Topic) => void;
   videoId?: string;
   selectedLanguage?: string | null;
   onRequestTranslation?: TranslationRequestHandler;
 }
 
 export function normalizeDensityBuckets(density: number[]) {
-  const maxDensity = Math.max(...density);
-  if (maxDensity === 0) {
-    return density;
-  }
-  return density.map((d) => d / maxDensity);
+  const max = Math.max(...density);
+  return max === 0 ? density : density.map(count => count / max);
 }
 
+const selected = {
+  ring: "z-30 ring-2 ring-white", opacity: 1, tint: 0.15, dot: "w-3.5 h-3.5",
+  shadow: "scale-[1.01] shadow-[0px_0px_11px_0px_rgba(0,0,0,0.1)]",
+};
+const normal = { ring: "", opacity: 0.7, tint: 0.08, dot: "w-3 h-3", shadow: "" };
+
+type Reel = {
+  topic: Topic;
+  style: typeof selected;
+  topicColor: string;
+  onClick: () => void;
+};
+
+const TopicCard = memo(function TopicCard({
+  topic, topicColor, style, onClick, selectedLanguage, onRequestTranslation,
+}: Reel & Pick<VideoProgressBarProps, 'selectedLanguage' | 'onRequestTranslation'>) {
+  const key = selectedLanguage ? `topic-title:${selectedLanguage}:${topic.title}` : null;
+  const title = useTopicTranslation(topic.title, key, onRequestTranslation);
+
+  return (
+    <button
+      className={cn(
+        "w-full px-3 py-1.5 rounded-xl",
+        "flex items-center justify-between gap-2.5",
+        "transition-all duration-200",
+        "hover:scale-[1.01] hover:shadow-[0px_0px_11px_0px_rgba(0,0,0,0.1)]",
+        "text-left",
+        style.shadow,
+      )}
+      style={{ backgroundColor: `hsl(${topicColor} / ${style.tint})` }}
+      onClick={onClick}
+    >
+      <div className="flex items-start gap-2 flex-1 min-w-0">
+        <div
+          className={cn(
+            "rounded-full shrink-0 transition-all mt-0.5",
+            style.dot
+          )}
+          style={{ backgroundColor: `hsl(${topicColor})` }}
+        />
+        <div className="flex-1 min-w-0">
+          <span className="font-medium text-sm truncate block">{title}</span>
+        </div>
+      </div>
+
+      <span className="font-mono text-xs text-muted-foreground shrink-0">
+        {formatDuration(topic.duration)}
+      </span>
+    </button>
+  );
+});
+
+// Only the playhead moves on each tick. Keep the 100 density bars and clip markers intact.
+const Markers = memo(function Markers({ reels, duration }: { reels: Reel[]; duration: number }) {
+  const density = Array<number>(100).fill(0);
+  const bucketSize = duration / density.length;
+  const segments = reels.flatMap(({ topic, style, topicColor, onClick }) => topic.segments
+    .filter(({ start, end }) => Number.isFinite(start) && Number.isFinite(end) && start < duration && end > 0 && start < end)
+    .map((segment, i) => {
+      const start = Math.max(0, segment.start);
+      const end = Math.min(duration, segment.end);
+      const last = Math.min(Math.floor(end / bucketSize), density.length - 1);
+      for (let b = Math.floor(start / bucketSize); b <= last; b++) density[b]++;
+      return (
+        <div key={`${topic.id}-${i}`}
+          className={cn("absolute top-2 h-8 rounded-md transition-all cursor-pointer hover:opacity-100 hover:scale-105", style.ring)}
+          style={{
+            left: `${start / duration * 100}%`, width: `${Math.max((end - start) / duration * 100, 1)}%`,
+            backgroundColor: `hsl(${topicColor})`, opacity: style.opacity,
+          }}
+          onClick={event => { event.stopPropagation(); onClick(); }}
+        />
+      );
+    }));
+
+  return (
+    <>
+      <div className="absolute inset-0 flex pointer-events-none">
+        {normalizeDensityBuckets(density).map((value, i) => (
+          <div key={i} className="flex-1 h-full transition-opacity"
+            style={{ backgroundColor: `hsl(var(--primary) / ${value * 0.2})` }} />
+        ))}
+      </div>
+      <div className="absolute inset-0 z-20">{segments}</div>
+    </>
+  );
+});
+
 export function VideoProgressBar({
-  videoDuration,
-  currentTime,
-  topics,
-  selectedTopic,
-  onSeek,
-  onTopicSelect,
-  onPlayTopic,
-  videoId,
-  selectedLanguage = null,
-  onRequestTranslation,
+  videoDuration, currentTime, topics, selectedTopic, onSeek, onTopicSelect,
+  videoId, selectedLanguage, onRequestTranslation,
 }: VideoProgressBarProps) {
-  const progressBarRef = useRef<HTMLDivElement>(null);
-  const hasDuration = videoDuration > 0;
+  const reels = useMemo(() => {
+    const colorFor = topicColors(videoId);
+    return topics.map((topic, index) => ({
+      topic,
+      topicColor: colorFor(index),
+      style: selectedTopic?.id === topic.id ? selected : normal,
+      onClick: () => onTopicSelect(topic),
+    }));
+  }, [topics, videoId, selectedTopic, onTopicSelect]);
 
-  const handleBackgroundClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    // Clicking empty space seeks to that position
-    if (!progressBarRef.current) return;
-
-    const rect = progressBarRef.current.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const percentage = clickX / rect.width;
-    const clickTime = percentage * videoDuration;
-
-    onSeek(clickTime);
-  };
-
-  const handleTopicClick = (e: React.MouseEvent<HTMLDivElement>, topic: Topic) => {
-    // Clicking a topic auto-plays it
-    e.stopPropagation();
-    onTopicSelect?.(topic);
-    onPlayTopic?.(topic);
-  };
-
-  // Calculate topic density heatmap
-  const calculateDensity = () => {
-    if (!videoDuration) return [];
-    const buckets = 100; // Number of heatmap segments
-    const bucketSize = videoDuration / buckets;
-    const density = new Array(buckets).fill(0);
-
-    topics.forEach((topic) => {
-      topic.segments.forEach((segment) => {
-        const startBucket = Math.floor(segment.start / bucketSize);
-        const endBucket = Math.min(
-          Math.floor(segment.end / bucketSize),
-          buckets - 1
-        );
-        for (let i = startBucket; i <= endBucket; i++) {
-          density[i]++;
-        }
-      });
-    });
-
-    return normalizeDensityBuckets(density);
-  };
-
-  const density = calculateDensity();
-
-  // Flatten segments for rendering without nested maps
-  const allSegments = hasDuration
-    ? topics.flatMap((topic, topicIndex) =>
-      topic.segments.map((segment, segmentIndex) => ({
-        key: `${topic.id}-${segmentIndex}`,
-        topic,
-        topicIndex,
-        segment,
-        segmentIndex,
-      }))
-    )
-    : [];
-
-  const getSegmentStyles = (segment: Topic['segments'][number]) => {
-    const startPercentage = (segment.start / videoDuration) * 100;
-    const widthPercentage = ((segment.end - segment.start) / videoDuration) * 100;
-    const minWidth = 1; // Ensure tiny segments are still clickable
-
-    return {
-      left: `${startPercentage}%`,
-      width: `${Math.max(widthPercentage, minWidth)}%`,
-    };
-  };
+  function seek(event: MouseEvent<HTMLDivElement>) {
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    onSeek((event.clientX - left) / width * videoDuration);
+  }
 
   return (
     <div className="relative w-full space-y-2">
-      {/* Main progress bar - Click to navigate */}
-      {hasDuration && (
+      {videoDuration > 0 && (
         <div
-          ref={progressBarRef}
           className="relative h-12 bg-muted rounded-lg overflow-hidden cursor-pointer group transition-all hover:ring-2 hover:ring-primary/50"
-          onClick={handleBackgroundClick}
+          onClick={seek}
         >
-          {/* Heatmap background */}
-          <div className="absolute inset-0 flex pointer-events-none">
-            {density.map((d, i) => (
-              <div
-                key={i}
-                className="flex-1 h-full transition-opacity"
-                style={{
-                  backgroundColor: `hsl(var(--primary) / ${d * 0.2})`,
-                }}
-              />
-            ))}
-          </div>
-
-          {/* Topic segments */}
-          <div className="absolute inset-0 z-20">
-            {allSegments.map(({ key, topic, topicIndex, segment }) => {
-              const isSelected = selectedTopic?.id === topic.id;
-              const { left, width } = getSegmentStyles(segment);
-
-              return (
-                <div
-                  key={key}
-                  className={cn(
-                    "absolute top-2 h-8 rounded-md transition-all cursor-pointer hover:opacity-100 hover:scale-105",
-                    isSelected && "z-30 ring-2 ring-white"
-                  )}
-                  style={{
-                    left,
-                    width,
-                    backgroundColor: `hsl(${getTopicHSLColor(topicIndex, videoId)})`,
-                    opacity: isSelected ? 1 : 0.7,
-                  }}
-                  onClick={(e) => handleTopicClick(e, topic)}
-                />
-              );
-            })}
-          </div>
-
-          {/* Current time indicator */}
+          <Markers reels={reels} duration={videoDuration} />
           <div
             className="absolute top-0 bottom-0 w-0.5 bg-red-500 z-30 pointer-events-none transition-all"
             style={{
@@ -171,26 +148,16 @@ export function VideoProgressBar({
         </div>
       )}
 
-      {/* Topic insights list */}
       <div className="mt-3">
         <div className="space-y-2">
-          {topics.map((topic, index) => {
-            const isSelected = selectedTopic?.id === topic.id;
-
-            return (
-              <TopicCard
-                key={`${topic.id}:${topic.title}`}
-                topic={topic}
-                isSelected={isSelected}
-                onClick={() => onTopicSelect?.(topic)}
-                topicIndex={index}
-                onPlayTopic={() => onPlayTopic?.(topic)}
-                videoId={videoId}
-                selectedLanguage={selectedLanguage}
-                onRequestTranslation={onRequestTranslation}
-              />
-            );
-          })}
+          {reels.map(reel => (
+            <TopicCard
+              key={`${reel.topic.id}:${reel.topic.title}`}
+              {...reel}
+              selectedLanguage={selectedLanguage}
+              onRequestTranslation={onRequestTranslation}
+            />
+          ))}
         </div>
       </div>
     </div>

@@ -1,77 +1,52 @@
 import { z } from 'zod';
-import { STRICT_TIMESTAMP_RANGE_REGEX } from '@/lib/timestamp-utils';
+import { TOPIC_TITLE_LIMIT, TOPIC_DESCRIPTION_LIMIT, CHAT_HISTORY_LIMIT, citationSchema, QUOTE_TEXT_LIMIT } from '@/lib/schemas';
 import {
   getEffectiveProviderKey,
   getProviderDefaultModel,
 } from '@/lib/ai-providers/provider-config';
 
-// Shared regex
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-// YouTube Video ID validation
-const YOUTUBE_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
 const youtubeIdSchema = z.string()
-  .regex(YOUTUBE_ID_REGEX, 'Invalid YouTube video ID format')
+  .regex(/^[a-zA-Z0-9_-]{11}$/, 'Invalid YouTube video ID format')
   .max(11);
 
-// Video info validation
+const language = z.string().min(2).max(10);
+const position = z.number().int().min(0);
+const role = z.enum(['user', 'assistant']);
+
 const videoInfoSchema = z.object({
   title: z.string().min(1).max(200).transform(val => val.trim()),
   author: z.string().max(100).transform(val => val.trim()).optional(),
   duration: z.number().int().min(0).max(86400), // Max 24 hours
   thumbnail: z.string().url().optional(),
   // Use nullish() to accept both null and undefined (backward compat for old cached videos)
-  language: z.string().min(2).max(10).nullish().transform(v => v ?? undefined),
-  availableLanguages: z.array(z.string().min(2).max(10)).nullish().transform(v => v ?? undefined)
+  language: language.nullish().transform(v => v ?? undefined),
+  availableLanguages: z.array(language).nullish().transform(v => v ?? undefined)
 });
 
-// Transcript segment validation
 const transcriptSegmentSchema = z.object({
   text: z.string().max(500000),
   start: z.number().min(0),
   duration: z.number().min(0)
 });
 
+export type TranscriptSegment = z.infer<typeof transcriptSegmentSchema>;
+
+const maxSegments = 50_000;
 export const transcriptSchema = z.array(transcriptSegmentSchema)
   .min(1, 'Transcript must have at least one segment')
-  .max(50000, 'Transcript exceeds maximum segments');
+  .max(maxSegments, 'Transcript exceeds maximum segments');
 
-// Topic validation
-const topicSchema = z.object({
-  id: z.string().max(50),
-  title: z.string().min(1).max(100),
-  translatedTitle: z.string().max(200).optional(),
-  description: z.string().max(500).optional(),
-  translatedDescription: z.string().max(1000).optional(),
-  duration: z.number().int().min(0),
-  segments: z.array(z.object({
-    start: z.number().min(0),
-    end: z.number().min(0),
-    text: z.string().max(10000),
-    translatedText: z.string().max(20000).optional(),
-    startSegmentIdx: z.number().int().min(0).optional(),
-    endSegmentIdx: z.number().int().min(0).optional(),
-    startCharOffset: z.number().int().min(0).optional(),
-    endCharOffset: z.number().int().min(0).optional(),
-    hasCompleteSentences: z.boolean().optional(),
-    confidence: z.number().min(0).max(1).optional()
-  })).max(100),
-  keywords: z.array(z.string()).optional(),
-  translatedKeywords: z.array(z.string()).optional(),
-  quote: z.object({
-    timestamp: z.string().regex(STRICT_TIMESTAMP_RANGE_REGEX),
-    text: z.string().max(5000),
-    translatedText: z.string().max(10000).optional()
-  }).optional(),
-  isCitationReel: z.boolean().optional(),
-  autoPlay: z.boolean().optional()
-});
+export function hasCaptions(value: unknown): value is TranscriptSegment[] {
+  return Array.isArray(value) && value.length <= maxSegments &&
+    value.every(row => transcriptSegmentSchema.safeParse(row).success) && value.some(row => row.text.trim());
+}
 
 const DEFAULT_AI_VALIDATION_MODEL =
   process.env.AI_DEFAULT_MODEL ??
   getProviderDefaultModel(getEffectiveProviderKey());
 
-// Model selection validation
 /** @public Read by validation.test.ts through a cache-busting dynamic import knip can't see. */
 export const modelSchema = z
   .string()
@@ -80,8 +55,13 @@ export const modelSchema = z
   .default(DEFAULT_AI_VALIDATION_MODEL);
 
 const topicGenerationModeSchema = z.enum(['smart', 'fast']);
+export type TopicGenerationMode = z.infer<typeof topicGenerationModeSchema>;
 
-// API Request schemas
+const candidates = {
+  includeCandidatePool: z.boolean().optional(),
+  excludeTopicKeys: z.array(z.string().min(1).max(QUOTE_TEXT_LIMIT + '[00:00:00-00:00:00]|'.length)).optional(),
+};
+
 export const videoAnalysisRequestSchema = z.object({
   videoId: youtubeIdSchema,
   videoInfo: videoInfoSchema,
@@ -90,8 +70,7 @@ export const videoAnalysisRequestSchema = z.object({
   mode: topicGenerationModeSchema.optional(),
   forceRegenerate: z.boolean().default(false),
   theme: z.string().min(1).max(80).optional(),
-  includeCandidatePool: z.boolean().optional(),
-  excludeTopicKeys: z.array(z.string().min(1).max(500)).optional(),
+  ...candidates,
   summary: z.string().nullable().optional(),
   suggestedQuestions: z.array(z.string()).nullable().optional()
 });
@@ -100,36 +79,30 @@ export const generateTopicsRequestSchema = z.object({
   transcript: transcriptSchema,
   model: modelSchema.optional(),
   mode: topicGenerationModeSchema.optional(),
-  includeCandidatePool: z.boolean().optional(),
-  excludeTopicKeys: z.array(z.string().min(1).max(500)).optional(),
+  ...candidates,
   videoInfo: videoInfoSchema.optional(),
-  language: z.string().min(2).max(10).optional()
+  language: language.optional()
 });
 
 export const chatRequestSchema = z.object({
   message: z.string().min(1).max(5000),
   transcript: transcriptSchema,
-  topics: z.array(topicSchema).optional(),
+  topics: z.array(z.object({
+    title: z.string().min(1).max(TOPIC_TITLE_LIMIT),
+    description: z.string().max(TOPIC_DESCRIPTION_LIMIT).optional(),
+  })).optional(),
   chatHistory: z.array(z.object({
     id: z.string().optional(),
-    role: z.enum(['user', 'assistant']),
+    role,
     content: z.string(),
-    citations: z.array(z.object({
-      number: z.number(),
-      text: z.string(),
-      start: z.number(),
-      end: z.number(),
-      startSegmentIdx: z.number(),
-      endSegmentIdx: z.number(),
-      startCharOffset: z.number(),
-      endCharOffset: z.number()
-    })).optional(),
+    citations: z.array(citationSchema).optional(),
     timestamp: z.string().or(z.date()).optional()
-  })).max(50).optional(),
-  targetLanguage: z.string().min(2).max(10).optional()
+  })).max(CHAT_HISTORY_LIMIT).optional(),
+  targetLanguage: language.optional()
 });
 
 export const toggleFavoriteRequestSchema = z.object({
+  expectedUserId: z.string().optional(),
   videoId: youtubeIdSchema,
   isFavorite: z.boolean()
 });
@@ -140,12 +113,12 @@ const noteMetadataSchema = z.object({
   transcript: z.object({
     start: z.number().min(0),
     end: z.number().min(0).optional(),
-    segmentIndex: z.number().int().min(0).optional(),
+    segmentIndex: position.optional(),
     topicId: z.string().optional()
   }).optional(),
   chat: z.object({
     messageId: z.string().min(1),
-    role: z.enum(['user', 'assistant']),
+    role,
     timestamp: z.string().optional()
   }).optional(),
   selectedText: z.string().min(1).max(10000).optional(),
@@ -154,7 +127,11 @@ const noteMetadataSchema = z.object({
   extra: z.record(z.string(), z.unknown()).optional()
 }).passthrough().optional();
 
+export type NoteSource = z.infer<typeof noteSourceSchema>;
+export type NoteMetadata = NonNullable<z.infer<typeof noteMetadataSchema>>;
+
 export const noteInsertSchema = z.object({
+  expectedUserId: z.string().optional(),
   youtubeId: youtubeIdSchema,
   videoId: z.string().regex(UUID_REGEX, 'Invalid video record ID').optional(),
   source: noteSourceSchema,
@@ -167,12 +144,6 @@ export const noteDeleteSchema = z.object({
   noteId: z.string().regex(UUID_REGEX, 'Invalid note ID')
 });
 
-// Validation error formatter
-export function formatValidationError(error: z.ZodError<any>): string {
-  const issues = error.issues || [];
-  const errors = issues.map((err: any) => {
-    const field = err.path?.join('.') || 'field';
-    return `${field}: ${err.message}`;
-  });
-  return errors.join(', ');
+export function formatValidationError(error: z.ZodError) {
+  return error.issues.map(issue => `${issue.path.join('.') || 'field'}: ${issue.message}`).join(', ');
 }

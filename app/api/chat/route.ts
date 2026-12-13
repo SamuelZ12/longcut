@@ -1,130 +1,90 @@
+import { requestUser } from '@/lib/request-identity';
+import { rethrowUnavailable } from '@/lib/dependency-unavailable';
+import { errorMessage } from '@/lib/error-message';
 import { NextRequest, NextResponse } from 'next/server';
-import { DependencyUnavailableError } from '@/lib/dependency-unavailable';
-import { TranscriptSegment, Topic, Citation } from '@/lib/types';
+import type { TranscriptSegment } from '@/lib/types';
+import { apiError, requestFields } from '@/lib/api-error';
 import { normalizeTimestampSources } from '@/lib/timestamp-normalization';
 import { extractTimestamps, parseTimestamp } from '@/lib/timestamp-utils';
 import { chatRequestSchema, formatValidationError } from '@/lib/validation';
-import { RateLimiter, RATE_LIMITS, rateLimitResponse } from '@/lib/rate-limiter';
-import { z } from 'zod';
+import { checkRateLimit, RATE_LIMITS, rateLimitResponse } from '@/lib/rate-limiter';
 import { createClient } from '@/lib/supabase/server';
-import { withSecurity } from '@/lib/security-middleware';
+import { SECURITY_PRESETS, withSecurity } from '@/lib/security-middleware';
 import { generateAIResponse } from '@/lib/ai-client';
-import { chatResponseSchema } from '@/lib/schemas';
-import { getLanguageName } from '@/lib/language-utils';
+import { unfencedJson } from '@/lib/json-utils';
+import { CHAT_CITATION_LIMIT, chatResponseSchema } from '@/lib/schemas';
+import { responseLanguage, transcriptContext } from '@/lib/prompts/transcript';
 
-function formatTranscriptForContext(segments: TranscriptSegment[]): string {
-  return segments.map(s => {
-    const mins = Math.floor(s.start / 60);
-    const secs = Math.floor(s.start % 60);
-    const timestamp = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-    return `[${timestamp}] ${s.text}`;
-  }).join('\n');
+const fallback = (content: string) => NextResponse.json(
+  { content, citations: [] }, { headers: { 'X-Chat-Fallback': '1' } },
+);
+
+// Preserve the priority of overlapping provider errors and their case-sensitive codes.
+const failures = [
+  [/429|quota|503/, /rate limit|service unavailable/i,
+    "The AI service is currently at capacity. Please wait a moment and try again."],
+  [/API_KEY|required|401/, /authentication|unauthorized/i,
+    "There's a configuration issue with the AI service. Please try again later."],
+  [/convert/, /schema/i, "I had trouble formatting my response. Please try rephrasing your question."],
+  [/timed out/, /timeout/i, "The request took too long. Please try again with a shorter question."],
+] as const;
+
+function modelFailure(error?: unknown) {
+  const message = errorMessage(error, '');
+  const match = failures.find(([code, description]) => code.test(message) || description.test(message));
+  return fallback(match?.[2] ?? "I apologize, but I'm having trouble processing your request right now. Please try again in a moment.");
 }
 
-function stripCodeFences(raw: string): string {
-  const trimmed = raw.trim();
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  return fenceMatch ? fenceMatch[1].trim() : trimmed;
-}
-
-function recoverPartialResponse(raw: string): { answer: string; timestamps?: string[] } | null {
-  const answerMatch = raw.match(/"answer"\s*:\s*"([\s\S]*?)"/);
-  if (!answerMatch) {
-    return null;
-  }
-
-  const answerValue = answerMatch[1];
-  let decodedAnswer = answerValue;
+function parseReply(raw: string) {
+  const text = unfencedJson(raw);
   try {
-    decodedAnswer = JSON.parse(
-      `"${answerValue.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-    );
+    const reply = JSON.parse(text);
+    if (Array.isArray(reply?.timestamps) && reply.timestamps.every((item: unknown) => typeof item === 'string')) {
+      reply.timestamps = normalizeTimestampSources(reply.timestamps, { limit: CHAT_CITATION_LIMIT });
+    }
+    return chatResponseSchema.parse(reply);
   } catch {
-    decodedAnswer = answerValue.replace(/\\"/g, '"');
+    // Recover only a complete JSON string, including escaped quotes.
+    const answer = text.match(/"answer"\s*:\s*("(?:[^"\\]|\\.)*")/)?.[1];
+    const labels = text.match(/\b\d{1,4}:\d{1,2}(?::\d{1,2})?\b/g) ?? [];
+    const timestamps = [...new Set(labels.filter(label => parseTimestamp(label) !== null))].slice(0, CHAT_CITATION_LIMIT);
+    try { return chatResponseSchema.parse({ answer: JSON.parse(answer ?? 'null'), timestamps }); }
+    catch { return null; }
   }
-
-  const timestampMatches = raw.match(/\b\d{1,2}:\d{1,2}(?::\d{1,2})?\b/g) ?? [];
-  const uniqueTimestamps = Array.from(new Set(timestampMatches)).slice(0, 5);
-
-  return uniqueTimestamps.length > 0
-    ? { answer: decodedAnswer, timestamps: uniqueTimestamps }
-    : { answer: decodedAnswer };
 }
 
-function findClosestSegment(transcript: TranscriptSegment[], targetSeconds: number): { segment: TranscriptSegment; index: number } | null {
-  if (!transcript || transcript.length === 0) return null;
-  
-  let closestIndex = 0;
-  let minDiff = Math.abs(transcript[0].start - targetSeconds);
-  
-  for (let i = 1; i < transcript.length; i++) {
-    const diff = Math.abs(transcript[i].start - targetSeconds);
-    if (diff < minDiff) {
-      minDiff = diff;
-      closestIndex = i;
-    }
+function citations(transcript: TranscriptSegment[], answer: string, timestamps: string[] = []) {
+  let times = normalizeTimestampSources(timestamps, { limit: CHAT_CITATION_LIMIT });
+  if (!times.length) {
+    times = normalizeTimestampSources(extractTimestamps(answer).map(item => item.text), { limit: CHAT_CITATION_LIMIT });
   }
-  
-  return {
-    segment: transcript[closestIndex],
-    index: closestIndex
-  };
+  return times.map(parseTimestamp).filter(time => time !== null).sort((a, b) => a - b).map((time, i) => {
+    const index = transcript.reduce((best, row, j) =>
+      Math.abs(row.start - time) < Math.abs(transcript[best].start - time) ? j : best, 0);
+    const { text, start, duration } = transcript[index];
+    return {
+      number: i + 1, text, start, end: start + duration,
+      startSegmentIdx: index, endSegmentIdx: index, startCharOffset: 0, endCharOffset: text.length,
+    };
+  });
 }
 
 async function handler(request: NextRequest) {
   try {
-    // Parse and validate request body
-    const body = await request.json();
-
-    let validatedData;
-    try {
-      validatedData = chatRequestSchema.parse(body);
-  } catch (error) {
-    if (error instanceof DependencyUnavailableError) throw error;
-      if (error instanceof z.ZodError) {
-        return NextResponse.json(
-          {
-            error: 'Validation failed',
-            details: formatValidationError(error)
-          },
-          { status: 400 }
-        );
-      }
-      throw error;
-    }
-
-    const { message, transcript, topics, chatHistory, targetLanguage } = validatedData;
-
-    // Check rate limiting
+    const result = chatRequestSchema.safeParse(await requestFields(request));
+    if (!result.success) return apiError(400, 'Validation failed', formatValidationError(result.error));
+    const { message, transcript, topics, chatHistory, targetLanguage } = result.data;
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    const rateLimitConfig = user ? RATE_LIMITS.AUTH_CHAT : RATE_LIMITS.ANON_CHAT;
-    const rateLimitResult = await RateLimiter.check('chat', rateLimitConfig);
+    const user = await requestUser(supabase);
+    const limit = await checkRateLimit('chat', user ? RATE_LIMITS.AUTH_CHAT : RATE_LIMITS.ANON_CHAT);
+    const denied = rateLimitResponse(limit);
+    if (denied) return denied;
 
-    if (!rateLimitResult.allowed) {
-      return rateLimitResponse(rateLimitResult) || NextResponse.json(
-        { error: 'Rate limit exceeded' },
-        { status: 429 }
-      );
-    }
-
-    const transcriptContext = formatTranscriptForContext(transcript);
-    const topicsContext = topics ? topics.map((t: Topic) =>
-      `- ${t.title}: ${t.description || ''}`
-    ).join('\n') : '';
-
-    const chatHistoryContext = chatHistory?.map((msg: any) =>
+    const topicsContext = topics?.map(t => `- ${t.title}: ${t.description || ''}`).join('\n');
+    const chatHistoryContext = chatHistory?.map(msg =>
       `${msg.role === 'user' ? 'User' : 'Assistant'}: ${msg.content}`
-    ).join('\n\n') || '';
-
-    // Build language instruction if targetLanguage is provided
-    const languageInstruction = targetLanguage
-      ? (() => {
-          const langName = getLanguageName(targetLanguage);
-          return `\n<languageRequirement>IMPORTANT: You MUST respond in ${langName}. All text in the "answer" and "followUpQuestions" fields must be in ${langName}.</languageRequirement>\n`;
-        })()
-      : '';
-
+    ).join('\n\n');
+    const languageInstruction = responseLanguage(targetLanguage, 'answer', 'followUpQuestions');
     const prompt = `<task>
 <role>You are an expert AI assistant for video transcripts. Prefer the provided transcript when the user asks about the video, but answer general knowledge questions directly.</role>${languageInstruction}
 <context>
@@ -163,230 +123,36 @@ ${chatHistoryContext || 'No prior conversation'}
 </validationChecklist>
 <outputFormat>Return strict JSON object: {"answer":"string","timestamps":["MM:SS"],"followUpQuestions":["First question?","Second question?"]}. No extra commentary.</outputFormat>
 <transcript><![CDATA[
-${transcriptContext}
+${transcriptContext(transcript)}
 ]]></transcript>
 <userQuestion><![CDATA[
 ${message}
 ]]></userQuestion>
 </task>`;
 
-    const maxOutputTokens = 65536;
-
-    let response = '';
-
+    let response;
     try {
       response = await generateAIResponse(prompt, {
-        temperature: 0.6,
-        maxOutputTokens: Math.min(1280, maxOutputTokens),
-        zodSchema: chatResponseSchema
+        signal: request.signal, temperature: 0.6, maxOutputTokens: 1280, zodSchema: chatResponseSchema,
       });
-
-      console.log('=== AI RAW RESPONSE ===');
-      console.log('Response length:', response.length);
-      console.log('Raw response:', response);
-      console.log('=== END RAW RESPONSE ===');
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      console.error('[Chat API] AI generation failed:', error);
-
-      // Rate limit / quota / service unavailable errors
-      if (errorMessage.includes('429') || errorMessage.includes('quota') ||
-          errorMessage.toLowerCase().includes('rate limit') ||
-          errorMessage.toLowerCase().includes('service unavailable') ||
-          errorMessage.includes('503')) {
-        return NextResponse.json({
-          content: "The AI service is currently at capacity. Please wait a moment and try again.",
-          citations: [],
-        });
-      }
-
-      // API key / authentication errors
-      if (errorMessage.includes('API_KEY') || errorMessage.includes('required') ||
-          errorMessage.includes('401') || errorMessage.toLowerCase().includes('authentication') ||
-          errorMessage.toLowerCase().includes('unauthorized')) {
-        console.error('[Chat API] Authentication/API key issue detected');
-        return NextResponse.json({
-          content: "There's a configuration issue with the AI service. Please try again later.",
-          citations: [],
-        });
-      }
-
-      // Schema conversion errors
-      if (errorMessage.toLowerCase().includes('schema') || errorMessage.includes('convert')) {
-        console.error('[Chat API] Schema conversion issue detected');
-        return NextResponse.json({
-          content: "I had trouble formatting my response. Please try rephrasing your question.",
-          citations: [],
-        });
-      }
-
-      // Timeout errors
-      if (errorMessage.toLowerCase().includes('timeout') || errorMessage.includes('timed out')) {
-        return NextResponse.json({
-          content: "The request took too long. Please try again with a shorter question.",
-          citations: [],
-        });
-      }
-
-      // Generic fallback
-      return NextResponse.json({
-        content: "I apologize, but I'm having trouble processing your request right now. Please try again in a moment.",
-        citations: [],
-      });
+      return modelFailure(error);
     }
+    if (response == null) return modelFailure();
+    if (!response) return fallback("I couldn't generate a response. Please try rephrasing your question.");
 
-    if (!response) {
-      return NextResponse.json({
-        content: "I couldn't generate a response. Please try rephrasing your question.",
-        citations: [],
-      });
-    }
-
-    let parsedResponse;
-    try {
-      console.log('=== PARSING JSON RESPONSE ===');
-      console.log('Response to parse:', response);
-      const parsedJson = JSON.parse(response);
-      parsedResponse = chatResponseSchema.parse(parsedJson);
-      console.log('Parsed response:', JSON.stringify(parsedResponse, null, 2));
-      console.log('=== END PARSING ===');
-    } catch (e) {
-      console.log('=== JSON PARSING ERROR ===');
-      console.log('Error:', e);
-      console.log('Response that failed to parse:', response);
-      console.log('=== END PARSING ERROR ===');
-      const fallbackContent = stripCodeFences(response);
-      if (fallbackContent) {
-        try {
-          const fallbackJson = JSON.parse(fallbackContent);
-          parsedResponse = chatResponseSchema.parse(fallbackJson);
-          console.log('Recovered response via fallback JSON parsing.');
-        } catch (fallbackError) {
-          console.log('Fallback JSON parsing failed:', fallbackError);
-          const recovered = recoverPartialResponse(fallbackContent);
-          if (recovered) {
-            parsedResponse = chatResponseSchema.parse(recovered);
-            console.log('Recovered response via partial extraction.');
-          } else {
-            console.log('Unable to recover partial response.');
-            return NextResponse.json({
-              content: "I couldn't generate a valid response. Please try again.",
-              citations: [],
-            });
-          }
-        }
-      } else {
-        const recovered = recoverPartialResponse(response);
-        if (recovered) {
-          parsedResponse = chatResponseSchema.parse(recovered);
-          console.log('Recovered response via direct partial extraction.');
-        } else {
-          return NextResponse.json({
-            content: "I couldn't generate a valid response. Please try again.",
-            citations: [],
-          });
-        }
-      }
-    }
-
-    const { answer, timestamps } = parsedResponse;
-
-    console.log('=== EXTRACTED DATA ===');
-    console.log('Answer:', answer);
-    console.log('Timestamps:', timestamps);
-    console.log('Timestamps is array:', Array.isArray(timestamps));
-    console.log('=== END EXTRACTED DATA ===');
-
-    if (!answer || typeof answer !== 'string') {
-      console.log('=== VALIDATION FAILED ===');
-      console.log('Answer exists:', !!answer);
-      console.log('=== END VALIDATION FAILED ===');
-      return NextResponse.json({
-        content: "I found some information, but couldn't format it correctly.",
-        citations: [],
-      });
-    }
-
-    let normalizedTimestamps = Array.isArray(timestamps)
-      ? normalizeTimestampSources(timestamps, { limit: 5 })
-      : [];
-
-    if (normalizedTimestamps.length === 0) {
-      const extracted = extractTimestamps(answer);
-      normalizedTimestamps = normalizeTimestampSources(
-        extracted.map(item => item.text),
-        { limit: 5 }
-      );
-    }
-
-    console.log('Normalized timestamps:', normalizedTimestamps);
-
-    const citationCandidates: Array<{
-      timestamp: string;
-      seconds: number;
-      segment: TranscriptSegment;
-      index: number;
-    }> = [];
-
-    const seenKeys = new Set<string>();
-
-    for (const timestamp of normalizedTimestamps) {
-      const seconds = parseTimestamp(timestamp);
-      if (seconds === null) continue;
-
-      const closest = findClosestSegment(transcript, seconds);
-      if (!closest) continue;
-
-      const key = `${closest.index}|${timestamp}`;
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-
-      citationCandidates.push({
-        timestamp,
-        seconds,
-        segment: closest.segment,
-        index: closest.index,
-      });
-    }
-
-    citationCandidates.sort((a, b) => a.seconds - b.seconds);
-
-    const citations: Omit<Citation, 'context'>[] = citationCandidates.map((candidate, idx) => ({
-      number: idx + 1,
-      text: candidate.segment.text,
-      start: candidate.segment.start,
-      end: candidate.segment.start + candidate.segment.duration,
-      startSegmentIdx: candidate.index,
-      endSegmentIdx: candidate.index,
-      startCharOffset: 0,
-      endCharOffset: candidate.segment.text.length,
-    }));
-
-    const processedAnswer = answer.trim();
-
-    console.log('=== FINAL RESPONSE ===');
-    console.log('Final answer:', processedAnswer);
-    console.log('Final timestamps:', normalizedTimestamps);
-    console.log('Final citations count:', citations.length);
-    console.log('Final citations:', JSON.stringify(citations, null, 2));
-    console.log('=== END FINAL RESPONSE ===');
-
-    return NextResponse.json({ 
-      content: processedAnswer,
-      citations,
-      ...(parsedResponse.followUpQuestions && { followUpQuestions: parsedResponse.followUpQuestions }),
+    const reply = parseReply(response);
+    if (!reply) return fallback("I couldn't generate a valid response. Please try again.");
+    if (!reply.answer.trim()) return fallback("I found some information, but couldn't format it correctly.");
+    return NextResponse.json({
+      content: reply.answer.trim(),
+      citations: citations(transcript, reply.answer, reply.timestamps),
+      followUpQuestions: reply.followUpQuestions,
     });
-  } catch {
-    return NextResponse.json(
-      { error: 'Failed to generate response' },
-      { status: 500 }
-    );
+  } catch (error) {
+    rethrowUnavailable(error);
+    return apiError(500, 'Failed to generate response');
   }
 }
 
-// Apply security (rate limiting is handled internally in the route)
-export const POST = withSecurity(handler, {
-  paidWork: true,
-  maxBodySize: 10 * 1024 * 1024, // 10MB for large transcripts and chat history
-  allowedMethods: ['POST']
-});
+export const POST = withSecurity(handler, SECURITY_PRESETS.TRANSCRIPT);

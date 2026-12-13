@@ -1,82 +1,31 @@
+import { trimmed } from '@/lib/fields';
 import { NextRequest, NextResponse } from 'next/server';
+import { hasCaptions } from '@/lib/validation';
+import { apiError } from '@/lib/api-error';
 import { withInitialAnalysis } from '@/lib/initial-analysis-spend';
-import { TranscriptSegment, Topic } from '@/lib/types';
-import { withSecurity } from '@/lib/security-middleware';
+import { transcriptContext, languageRequirement } from '@/lib/prompts/transcript';
+import { SECURITY_PRESETS, withSecurity } from '@/lib/security-middleware';
 import { RATE_LIMITS } from '@/lib/rate-limiter';
 import { generateAIResponse } from '@/lib/ai-client';
 import { suggestedQuestionsSchema } from '@/lib/schemas';
-import { buildSuggestedQuestionFallbacks } from '@/lib/suggested-question-fallback';
-import { getLanguageName } from '@/lib/language-utils';
-
-function formatTranscriptForContext(segments: TranscriptSegment[]): string {
-  return segments.map(s => {
-    const mins = Math.floor(s.start / 60);
-    const secs = Math.floor(s.start % 60);
-    const timestamp = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-    return `[${timestamp}] ${s.text}`;
-  }).join('\n');
-}
+import { buildSuggestedQuestionFallbacks, questionList } from '@/lib/suggested-question-fallback';
 
 async function handler(request: NextRequest) {
   try {
-    const {
-      transcript,
-      topics,
-      videoTitle,
-      count,
-      exclude,
-      lastQuestion,
-      language,
-      targetLanguage
-    } = await request.json();
+    const { transcript, topics, videoTitle, count, exclude, lastQuestion, language, targetLanguage } = await request.json();
+    if (!hasCaptions(transcript)) return apiError(400, 'Valid transcript is required');
 
-    if (!transcript || !Array.isArray(transcript)) {
-      return NextResponse.json(
-        { error: 'Valid transcript is required' },
-        { status: 400 }
-      );
-    }
-
-    const requestedCountRaw = typeof count === 'number' ? Math.round(count) : 3;
-    const requestedCount = Math.min(Math.max(requestedCountRaw, 1), 5);
-
-    const excludeList = Array.isArray(exclude)
-      ? exclude
-          .filter((item: unknown): item is string => typeof item === 'string')
-          .map(item => item.trim())
-          .filter(item => item.length > 0)
-      : [];
-    const uniqueExclude = Array.from(new Set(excludeList));
+    const requestedCount = typeof count === 'number' ? Math.min(5, Math.max(1, Math.round(count))) : 3;
+    const uniqueExclude = [...new Set(questionList(exclude))];
     const excludeLower = new Set(uniqueExclude.map(item => item.toLowerCase()));
-
-    const lastViewerQuestion = typeof lastQuestion === 'string'
-      ? lastQuestion.trim()
-      : '';
-
-    const exclusionsSection = uniqueExclude.length
-      ? uniqueExclude.map(q => `  <item>${q}</item>`).join('\n')
-      : '  <item>None</item>';
-
-    const fullTranscript = formatTranscriptForContext(transcript);
-    const topicsContext = Array.isArray(topics) && topics.length > 0
-      ? topics.map((t: Topic) => {
-          const suffix = t.description ? `: ${t.description}` : '';
-          return `${t.title}${suffix}`;
-        }).join('\n')
+    const lastViewerQuestion = trimmed(lastQuestion);
+    const exclusionsSection = uniqueExclude.map(q => `  <item>${q}</item>`).join('\n') || '  <item>None</item>';
+    const topicsContext = Array.isArray(topics) && topics.length
+      ? topics.map(t => `${t.title}${t.description ? `: ${t.description}` : ''}`).join('\n')
       : 'None provided';
-
-    // targetLanguage takes precedence over language (transcript source language)
-    // targetLanguage is the user's selected translation language
     const effectiveLanguage = targetLanguage || language;
-    const languageInstruction = effectiveLanguage
-      ? (() => {
-          const langName = getLanguageName(effectiveLanguage);
-          const context = targetLanguage
-            ? `in ${langName} (the user's selected language)`
-            : `in ${langName} to match the transcript language`;
-          return `\n<languageRequirement>IMPORTANT: You MUST generate all questions ${context}.</languageRequirement>\n`;
-        })()
-      : '';
+    const match = targetLanguage ? "(the user's selected language)" : 'to match the transcript language';
+    const languageInstruction = languageRequirement(effectiveLanguage, name => `generate all questions in ${name} ${match}.`);
 
     const prompt = `<task>
 <role>You craft grounded follow-up questions for viewers after watching a video.</role>${languageInstruction}
@@ -109,81 +58,26 @@ ${exclusionsSection}
 </validationChecklist>
 <outputFormat>Return strict JSON with exactly ${requestedCount} strings: ["question 1","question 2",...]. No additional text.</outputFormat>
 <transcript><![CDATA[
-${fullTranscript}
+${transcriptContext(transcript)}
 ]]></transcript>
 </task>`;
 
-    let response = '';
-
-    try {
-      response = await generateAIResponse(prompt, {
-        temperature: 0.6,
-        zodSchema: suggestedQuestionsSchema
-      });
-    } catch {
-      response = '';
-    }
-
-    const fallbackFactory = (existing: string[] = []) =>
-      buildSuggestedQuestionFallbacks(requestedCount, uniqueExclude, existing);
-
-    if (!response) {
-      return NextResponse.json({
-        questions: fallbackFactory()
-      });
-    }
-
     let questions: string[] = [];
     try {
-      const parsed = JSON.parse(response);
-      questions = suggestedQuestionsSchema.parse(parsed);
-    } catch {
-      questions = [];
-    }
+      const raw = await generateAIResponse(prompt, { temperature: 0.6, zodSchema: suggestedQuestionsSchema });
+      const parsed = suggestedQuestionsSchema.parse(JSON.parse(raw));
+      questions = [...new Set(parsed.map(q => q.replace(/\s+/g, ' ').trim()))]
+        .filter(q => q && !excludeLower.has(q.toLowerCase()));
+    } catch { /* The same fallbacks fill empty and partial replies. */ }
 
-    const normalizeQuestion = (value: string) =>
-      typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
-
-    const normalized = Array.from(new Set(
-      questions
-        .filter(q => typeof q === 'string')
-        .map(normalizeQuestion)
-        .filter(q => q.length > 0)
-    ));
-
-    const filtered = normalized.filter(q => !excludeLower.has(q.toLowerCase()));
-
-    let finalQuestions = filtered.slice(0, requestedCount);
-
-    if (finalQuestions.length < requestedCount) {
-      const fallback = fallbackFactory(finalQuestions);
-      for (const candidate of fallback) {
-        if (finalQuestions.length >= requestedCount) {
-          break;
-        }
-        if (!finalQuestions.some(existing => existing.toLowerCase() === candidate.toLowerCase())) {
-          finalQuestions.push(candidate);
-        }
-      }
-    }
-
-    if (finalQuestions.length === 0) {
-      finalQuestions = fallbackFactory();
-    }
-
-    return NextResponse.json({ questions: finalQuestions.slice(0, requestedCount) });
+    const missing = requestedCount - questions.length;
+    if (missing > 0) questions.push(...buildSuggestedQuestionFallbacks(missing, uniqueExclude, questions));
+    return NextResponse.json({ questions: questions.slice(0, requestedCount) });
   } catch {
-    return NextResponse.json(
-      { questions: buildSuggestedQuestionFallbacks(3) },
-      { status: 200 }
-    );
+    return NextResponse.json({ questions: buildSuggestedQuestionFallbacks(3) });
   }
 }
 
-// Apply security with dedicated rate limit for suggested questions
 export const POST = withSecurity(withInitialAnalysis('questions', handler), {
-  paidWork: true,
-  rateLimit: RATE_LIMITS.SUGGESTED_QUESTIONS, // Lightweight, chat-like operation
-  maxBodySize: 10 * 1024 * 1024, // 10MB for large transcripts
-  allowedMethods: ['POST']
+  ...SECURITY_PRESETS.TRANSCRIPT, rateLimit: RATE_LIMITS.SUGGESTED_QUESTIONS,
 });

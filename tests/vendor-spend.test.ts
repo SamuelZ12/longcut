@@ -2,13 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 // Isolate ticket03 vendor accounting; ticket04's real intent boundary has its own DB suite.
 vi.mock('@/lib/initial-analysis-spend', () => ({ withInitialAnalysis: (_operation: unknown, handler: unknown) => handler }));
-vi.mock('@/lib/transcript-cache', () => ({ assertTranscriptCacheOwner: async () => {}, reuseTranscript: vi.fn() }));
+vi.mock('@/lib/transcript-cache', () => ({ assertTranscriptCacheOwner: state.owner, reuseTranscript: vi.fn() }));
 
 const state = vi.hoisted(() => ({
   user: { id: '00000000-0000-4000-8000-000000000001' } as any,
   allowed: true, tier: 'free', topup: 0, unlimited: false, guestUsed: false,
   reserve: { allowed: false, reason: 'budget', retry_at: '2030-01-01T00:00:00Z' } as any,
-  rpc: vi.fn(), direct: vi.fn(), upstream: vi.fn(),
+  owner: vi.fn(), rpc: vi.fn(), direct: vi.fn(), upstream: vi.fn(),
 }));
 vi.mock('next/headers', () => ({ headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) }));
 vi.mock('@/lib/security-middleware', () => ({ withSecurity: (h: unknown) => h, SECURITY_PRESETS: { PAID: {} } }));
@@ -22,9 +22,12 @@ vi.mock('@/lib/access-control', () => ({ hasUnlimitedVideoAllowance: () => state
 vi.mock('@/lib/guest-usage', () => ({ getGuestAccessState: async () => ({
   used: state.guestUsed, identifiers: ['guest-token', 'ip:trusted'], token: 'guest-token', tokenNeedsSet: true,
 }), setGuestCookies: vi.fn() }));
-vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: state.rpc }) }));
+vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: (...args: unknown[]) => {
+  const result = state.rpc(...args);
+  return Object.assign(result, { abortSignal: () => result });
+} }) }));
 vi.mock('@/lib/youtube-transcript-provider', () => ({ fetchYouTubeTranscript: state.direct }));
-vi.mock('@/lib/mock-data', () => ({ shouldUseMockData: () => false }));
+import { transitionTranscriptSpend } from '@/lib/transcript-spend';
 import { POST } from '@/app/api/transcript/route';
 
 export const request = (query = '', body = {}) => new NextRequest(`http://localhost/api/transcript${query}`, {
@@ -39,6 +42,7 @@ beforeEach(() => {
   state.direct.mockResolvedValue(null);
   state.upstream.mockResolvedValue(Response.json({ content: [{ text: 'Hello.', offset: 0, duration: 1000 }] }));
   vi.stubGlobal('fetch', state.upstream);
+  vi.stubEnv('NEXT_PUBLIC_USE_MOCK_DATA', 'false');
   vi.stubEnv('SUPADATA_API_KEY', 'mock');
   vi.stubEnv('SUPADATA_SPEND_POLICY', 'native-v1');
 });
@@ -133,4 +137,29 @@ it('retains uncertain network attempts and makes explicit retry request another 
   expect((await POST(request('?refresh=1', { refresh: true }))).status).toBe(429);
   expect(state.upstream).toHaveBeenCalledTimes(1);
   expect(state.rpc.mock.calls.filter(([name]) => name === 'reserve_transcript_spend')).toHaveLength(2);
+});
+
+it('bounds a spend transition when the database transport stops responding', async () => {
+  vi.useFakeTimers();
+  try {
+    state.rpc.mockReturnValueOnce(new Promise(() => {}));
+    const result = transitionTranscriptSpend('sample', 'release').catch(error => error);
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(await Promise.race([result, Promise.resolve('hung')])).toMatchObject({ dependency: 'transcript-spend' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['lost', 'aborted'])('releases a reservation when the last ownership check is %s', async kind => {
+  state.reserve = { allowed: true, reservation_id: 'reservation' };
+  const controller = new AbortController();
+  state.owner.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+    if (kind === 'lost') throw new Error('Lease lost');
+    controller.abort();
+  });
+  const req = new NextRequest(request(), { signal: controller.signal });
+  expect((await POST(req)).ok).toBe(false);
+  expect(state.upstream).not.toHaveBeenCalled();
+  expect(state.rpc).toHaveBeenLastCalledWith('transition_transcript_spend', { p_id: 'reservation', p_action: 'release' });
 });

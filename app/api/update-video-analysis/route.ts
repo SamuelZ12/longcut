@@ -1,75 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
-import { DependencyUnavailableError, dependencyUnavailable } from '@/lib/dependency-unavailable';
+import { requestFields, apiError } from '@/lib/api-error';
+import { withUser, type Viewer } from '@/lib/security-middleware';
+import { z } from 'zod';
+import { required } from '@/lib/supabase/result';
+
+const patch = z.object({
+  summary: z.union([z.string(), z.object({ content: z.string() }).passthrough()]).nullish(),
+  suggestedQuestions: z.array(z.string()).nullish(),
+});
 
 interface UpdateResult {
   success: boolean;
   video_id: string | null;
 }
 
-async function handler(req: NextRequest) {
-  try {
-    const {
-      videoId,
-      summary,
-      suggestedQuestions
-    } = await req.json();
-
-    if (!videoId) {
-      return NextResponse.json(
-        { error: 'Video ID is required' },
-        { status: 400 }
-      );
-    }
-
-    const supabase = await createClient();
-
-    // Get authenticated user (required by SECURITY_PRESETS.AUTHENTICATED)
-    const {
-      data: { user },
-      error: authError
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      );
-    }
-
-    // Use secure update function with ownership verification
-    const { data: result, error: updateError } = await supabase
-      .rpc('update_video_analysis_secure', {
-        p_youtube_id: videoId,
-        p_user_id: user.id,
-        p_summary: summary ?? null,
-        p_suggested_questions: suggestedQuestions ?? null
-      })
-      .single<UpdateResult>();
-
-    if (updateError) {
-      throw dependencyUnavailable('analysis-update', updateError);
-    }
-
-    // Check if update was authorized
-    if (!result?.success) {
-      return NextResponse.json(
-        { error: 'Not authorized to update this video analysis' },
-        { status: 403 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      videoId: result.video_id
-    });
-
-  } catch (error) {
-    if (error instanceof DependencyUnavailableError) throw error;
-    throw dependencyUnavailable('analysis-update', error);
-  }
+async function handler(req: NextRequest, { user, supabase }: Viewer) {
+  const { videoId, ...fields } = await requestFields(req);
+  if (typeof videoId !== 'string' || !videoId) return apiError(400, 'Video ID is required');
+  const result = patch.safeParse(fields);
+  if (!result.success) return apiError(400, 'Validation failed');
+  const { summary, suggestedQuestions } = result.data;
+  const { data } = await required('analysis-update', () => supabase.rpc('update_video_analysis_secure', {
+    p_youtube_id: videoId, p_user_id: user.id,
+    p_summary: summary ?? null, p_suggested_questions: suggestedQuestions ?? null,
+  }).single<UpdateResult>());
+  if (!data?.success) return apiError(403, 'Not authorized to update this video analysis');
+  return NextResponse.json({ success: true, videoId: data.video_id });
 }
 
-// Require authentication and CSRF protection for state-changing operations
-export const POST = withSecurity(handler, SECURITY_PRESETS.AUTHENTICATED);
+export const POST = withUser(handler);

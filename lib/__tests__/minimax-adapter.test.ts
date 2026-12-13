@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 
-import { createMiniMaxAdapter } from '../ai-providers/minimax-adapter';
+import { createChatAdapter } from '../ai-providers/chat-completions';
 import { chatResponseSchema } from '../schemas';
 
 test('chat optional enrichment survives MiniMax normalization without validation-induced retry', async () => {
@@ -18,7 +18,7 @@ test('chat optional enrichment survives MiniMax normalization without validation
           answer: 'Answer [00:00].', timestamps: ['00:00'], followUpQuestions,
         }) } }] });
       }, async () => {
-        const result = await createMiniMaxAdapter().generate({ prompt: 'Answer and suggest two questions', zodSchema: chatResponseSchema });
+        const result = await createChatAdapter('minimax').generate({ prompt: 'Answer and suggest two questions', zodSchema: chatResponseSchema });
         const data = JSON.parse(result.content);
         assert.equal(data.answer, 'Answer [00:00].');
         assert.deepEqual(data.timestamps, ['00:00']);
@@ -84,7 +84,7 @@ test('MiniMax adapter strips <think> tags and normalizes usage', async () => {
           { status: 200 }
         ),
       async () => {
-        const adapter = createMiniMaxAdapter();
+        const adapter = createChatAdapter('minimax');
         const result = await adapter.generate({ prompt: 'Return JSON' });
 
         assert.equal(result.content, '{"ok":true}');
@@ -116,7 +116,7 @@ test('MiniMax adapter maps 429 base_resp 1002 to retryable rate-limit wording', 
           { status: 429, statusText: 'Too Many Requests' }
         ),
       async () => {
-        const adapter = createMiniMaxAdapter();
+        const adapter = createChatAdapter('minimax');
 
         await assert.rejects(
           () => adapter.generate({ prompt: 'Hello' }),
@@ -154,7 +154,7 @@ test('MiniMax adapter uses prompt-based schema compatibility when zodSchema is p
         );
       },
       async () => {
-        const adapter = createMiniMaxAdapter();
+        const adapter = createChatAdapter('minimax');
         const result = await adapter.generate({
           prompt: 'Return a title object',
           schemaName: 'TopicTitle',
@@ -196,7 +196,7 @@ test('MiniMax adapter coerces metadata values to strings for API compatibility',
         );
       },
       async () => {
-        const adapter = createMiniMaxAdapter();
+        const adapter = createChatAdapter('minimax');
 
         await adapter.generate({
           prompt: 'Translate this text',

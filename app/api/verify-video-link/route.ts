@@ -1,62 +1,20 @@
+import { checked } from '@/lib/supabase/result';
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
-import { ensureUserVideoLink } from '@/lib/video-save-utils';
+import { requestFields, apiError, unavailableResponse } from '@/lib/api-error';
+import { withUser, type Viewer } from '@/lib/security-middleware';
+import { findVideoId, findVideoLink, linkVideo } from '@/lib/video-cache';
 
-/**
- * Verifies and creates a user_videos link if missing.
- *
- * This is a fallback mechanism for when the initial save in /api/video-analysis
- * fails but the video exists. The client can call this endpoint to ensure
- * the video appears in the user's history.
- */
-async function handler(req: NextRequest) {
+async function handler(req: NextRequest, { user, supabase: client }: Viewer) {
+  const { videoId } = await requestFields(req);
+  if (!videoId || typeof videoId !== 'string') return apiError(400, 'videoId is required');
   try {
-    const { videoId } = await req.json();
-
-    if (!videoId || typeof videoId !== 'string') {
-      return NextResponse.json(
-        { error: 'videoId is required' },
-        { status: 400 }
-      );
-    }
-
-    const supabase = await createClient();
-    const {
-      data: { user }
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      );
-    }
-
-    const result = await ensureUserVideoLink(supabase, user.id, videoId);
-
-    if (result.error && !result.linked) {
-      console.error(
-        `[verify-video-link] Failed to link video ${videoId} for user ${user.id}:`,
-        result.error
-      );
-      return NextResponse.json(
-        { linked: false, error: result.error },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json({
-      linked: result.linked,
-      videoId: result.videoId
-    });
-  } catch (error) {
-    console.error('[verify-video-link] Unexpected error:', error);
-    return NextResponse.json(
-      { error: 'Failed to verify video link' },
-      { status: 500 }
-    );
+    const id = await findVideoId(client, videoId);
+    if (!id) return NextResponse.json({ linked: false, error: 'Video not found' }, { status: 404 });
+    if (!await findVideoLink(client, user.id, id)) checked(await linkVideo(client, user.id, id), 'library');
+    return NextResponse.json({ linked: true, videoId: id });
+  } catch {
+    return unavailableResponse();
   }
 }
 
-export const POST = withSecurity(handler, SECURITY_PRESETS.AUTHENTICATED);
+export const POST = withUser(handler);

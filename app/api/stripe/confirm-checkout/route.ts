@@ -2,9 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { getStripeClient } from '@/lib/stripe-client';
-import { createClient } from '@/lib/supabase/server';
 import { createServiceRoleClient } from '@/lib/supabase/admin';
-import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
+import { withUser, type Viewer } from '@/lib/security-middleware';
 import { mapStripeSubscriptionToProfileUpdate } from '@/lib/subscription-manager';
 import { processTopupCheckout } from '@/lib/stripe-topup';
 import type { ProfilesUpdate } from '@/lib/supabase/types';
@@ -13,19 +12,10 @@ const requestSchema = z.object({
   sessionId: z.string().min(1, 'Missing checkout session'),
 });
 
-async function handler(req: NextRequest) {
+async function handler(req: NextRequest, { user }: Viewer) {
   try {
     const body = await req.json();
     const { sessionId } = requestSchema.parse(body);
-
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
-    }
 
     const stripe = getStripeClient();
     const session = await stripe.checkout.sessions.retrieve(sessionId, {
@@ -129,4 +119,4 @@ async function handler(req: NextRequest) {
   }
 }
 
-export const POST = withSecurity(handler, SECURITY_PRESETS.AUTHENTICATED);
+export const POST = withUser(handler);

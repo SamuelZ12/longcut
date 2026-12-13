@@ -1,136 +1,48 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { withSecurity } from '@/lib/security-middleware';
-import { RATE_LIMITS } from '@/lib/rate-limiter';
+import { checked } from '@/lib/supabase/result';
+import { requestFields, apiError, unavailableResponse } from '@/lib/api-error';
+import { withUser, type Viewer, SECURITY_PRESETS } from '@/lib/security-middleware';
+import { findVideoId, findVideoLink } from '@/lib/video-cache';
 
-async function handler(req: NextRequest) {
+async function handler(req: NextRequest, { user, supabase }: Viewer) {
   try {
-    const { videoId } = await req.json();
-
-    if (!videoId) {
-      return NextResponse.json(
-        { error: 'Video ID is required' },
-        { status: 400 }
-      );
-    }
-
-    const supabase = await createClient();
-
-    // Authentication is handled by the security middleware
-    const { data: { user } } = await supabase.auth.getUser();
-
-    if (!user) {
-      // This shouldn't happen as middleware checks authentication
-      return NextResponse.json(
-        { error: 'User not authenticated' },
-        { status: 401 }
-      );
-    }
-
-    // Check if video exists in video_analyses table
-    const { data: video, error: videoError } = await supabase
-      .from('video_analyses')
-      .select('id')
-      .eq('youtube_id', videoId)
-      .single();
-
-    if (videoError || !video) {
-      console.log('Video not found in database:', { videoId, error: videoError });
-      return NextResponse.json(
-        {
-          error: 'Video not found in analyses',
-          details: 'The video must be analyzed before it can be linked to your account',
-          videoId
-        },
-        { status: 404 }
-      );
-    }
-
-    // Check if user profile exists (required due to foreign key constraint)
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('id')
-      .eq('id', user.id)
-      .single();
-
-    if (!profile) {
-      // Profile doesn't exist yet - can happen immediately after OAuth signup
-      console.log('User profile not ready yet:', user.id);
-      return NextResponse.json(
-        {
-          error: 'User profile not ready',
-          message: 'Your account is being set up. Please refresh the page in a moment.',
-          retryable: true
-        },
-        { status: 503 }
-      );
-    }
-
-    // Check if video is already linked to user
-    const { data: existingLink } = await supabase
-      .from('user_videos')
-      .select('id')
-      .eq('user_id', user.id)
-      .eq('video_id', video.id)
-      .single();
-
-    if (existingLink) {
-      // Video is already linked, just update accessed_at silently
-      await supabase
-        .from('user_videos')
-        .update({ accessed_at: new Date().toISOString() })
-        .eq('id', existingLink.id);
-
+    const { videoId } = await requestFields(req);
+    if (typeof videoId !== 'string' || !videoId) return apiError(400, 'Video ID is required');
+    const id = await findVideoId(supabase, videoId);
+    if (!id) {
       return NextResponse.json({
-        success: true,
-        alreadyLinked: true,
-        message: 'Video already in library'
-      });
+        error: 'Video not found in analyses',
+        details: 'The video must be analyzed before it can be linked to your account',
+        videoId,
+      }, { status: 404 });
     }
 
-    // Link new video to user's account
-    const { error: linkError } = await supabase
-      .from('user_videos')
-      .insert({
-        user_id: user.id,
-        video_id: video.id,
-        accessed_at: new Date().toISOString()
-      });
-
-    if (linkError) {
-      console.error('Error linking video to user:', {
-        code: linkError.code,
-        message: linkError.message,
-        details: linkError.details,
-        hint: linkError.hint,
-        userId: user.id,
-        videoId: video.id
-      });
-      return NextResponse.json(
-        { error: 'Failed to link video to user account' },
-        { status: 500 }
-      );
+    // A new OAuth profile can lag the sign-in redirect.
+    const { data: profile } = checked(await supabase.from('profiles').select('id').eq('id', user.id).maybeSingle(), 'profiles');
+    if (!profile) {
+      return NextResponse.json({
+        error: 'User profile not ready',
+        message: 'Your account is being set up. Please refresh the page in a moment.',
+        retryable: true,
+      }, { status: 503 });
     }
 
-    return NextResponse.json({
-      success: true,
-      alreadyLinked: false,
-      message: 'Video successfully linked to user account'
-    });
-
-  } catch (error) {
-    console.error('Error in link-video endpoint:', error);
-    return NextResponse.json(
-      { error: 'An error occurred while linking the video' },
-      { status: 500 }
-    );
+    const alreadyLinked = () => NextResponse.json({ success: true, alreadyLinked: true, message: 'Video already in library' });
+    const existing = await findVideoLink(supabase, user.id, id);
+    const links = supabase.from('user_videos');
+    const accessed_at = new Date().toISOString();
+    if (existing) {
+      checked(await links.update({ accessed_at }).eq('id', existing.id), 'library');
+      return alreadyLinked();
+    }
+    const { error } = await links.insert({ user_id: user.id, video_id: id, accessed_at });
+    // A concurrent request may have created the same link since our read.
+    if (error?.code === '23505' && await findVideoLink(supabase, user.id, id)) return alreadyLinked();
+    checked({ error }, 'library');
+    return NextResponse.json({ success: true, alreadyLinked: false, message: 'Video successfully linked to user account' });
+  } catch {
+    return unavailableResponse();
   }
 }
 
-export const POST = withSecurity(handler, {
-  requireAuth: true,
-  rateLimit: RATE_LIMITS.AUTH_GENERATION,
-  maxBodySize: 1024 * 1024, // 1MB
-  allowedMethods: ['POST']
-  // CSRF protection not needed as authentication is already required
-});
+export const POST = withUser(handler, SECURITY_PRESETS.VIDEO);

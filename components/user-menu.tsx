@@ -1,6 +1,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { resolveWhileActive } from '@/lib/promise-utils'
+import { fetchPlanResponse } from '@/lib/hooks/use-subscription'
 import { useAuth } from '@/contexts/auth-context'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,54 +19,33 @@ import Link from 'next/link'
 import Image from 'next/image'
 import { AuthModal } from '@/components/auth-modal'
 
+const accountLinks = [
+  { href: '/my-videos', label: 'Videos', Icon: Video },
+  { href: '/all-notes', label: 'Notes', Icon: NotebookPen },
+  { href: '/settings', label: 'Settings', Icon: Settings },
+]
+
+async function planLabel() {
+  try {
+    const response = await fetchPlanResponse()
+    if (!response.ok) throw new Error(`Subscription status ${response.status}`)
+    const plan = await response.json()
+    return plan?.tier === 'pro' ? 'Manage Billing' : 'Upgrade Plan'
+  } catch (error) {
+    console.error('Error fetching subscription status', error)
+    return 'Plans'
+  }
+}
+
 export function UserMenu() {
   const { user, loading, signOut } = useAuth()
   const [authModalOpen, setAuthModalOpen] = useState(false)
-  const [subscriptionTier, setSubscriptionTier] = useState<'free' | 'pro' | null>(null)
+  const [planActionLabel, setPlanActionLabel] = useState('Plans')
 
   useEffect(() => {
-    if (!user) {
-      setSubscriptionTier(null)
-      return
-    }
-
-    let isActive = true
-
-    const fetchSubscriptionTier = async () => {
-      try {
-        const response = await fetch('/api/subscription/status', {
-          method: 'GET',
-          headers: { 'Content-Type': 'application/json' },
-        })
-
-        if (!response.ok) {
-          console.error('Failed to fetch subscription status', response.status)
-          if (isActive) setSubscriptionTier(null)
-          return
-        }
-
-        const payload: { tier?: 'free' | 'pro' | null } = await response.json()
-        if (isActive) {
-          setSubscriptionTier(payload?.tier === 'pro' ? 'pro' : 'free')
-        }
-      } catch (error) {
-        console.error('Error fetching subscription status', error)
-        if (isActive) setSubscriptionTier(null)
-      }
-    }
-
-    fetchSubscriptionTier()
-
-    return () => {
-      isActive = false
-    }
+    if (!user) return setPlanActionLabel('Plans')
+    return resolveWhileActive(planLabel(), 'Plans', setPlanActionLabel)
   }, [user])
-
-  const planActionLabel = subscriptionTier === 'pro'
-    ? 'Manage Billing'
-    : subscriptionTier === 'free'
-      ? 'Upgrade Plan'
-      : 'Plans'
 
   if (loading) {
     return (
@@ -84,10 +65,7 @@ export function UserMenu() {
         >
           Sign In
         </Button>
-        <AuthModal
-          open={authModalOpen}
-          onOpenChange={setAuthModalOpen}
-        />
+        <AuthModal open={authModalOpen} onOpenChange={setAuthModalOpen} />
       </>
     )
   }
@@ -124,24 +102,14 @@ export function UserMenu() {
             <span>{planActionLabel}</span>
           </Link>
         </DropdownMenuItem>
-        <DropdownMenuItem asChild>
-          <Link href="/my-videos" className="cursor-pointer">
-            <Video className="mr-2 h-4 w-4" />
-            <span>Videos</span>
-          </Link>
-        </DropdownMenuItem>
-        <DropdownMenuItem asChild>
-          <Link href="/all-notes" className="cursor-pointer">
-            <NotebookPen className="mr-2 h-4 w-4" />
-            <span>Notes</span>
-          </Link>
-        </DropdownMenuItem>
-        <DropdownMenuItem asChild>
-          <Link href="/settings" className="cursor-pointer">
-            <Settings className="mr-2 h-4 w-4" />
-            <span>Settings</span>
-          </Link>
-        </DropdownMenuItem>
+        {accountLinks.map(({ href, label, Icon }) => (
+          <DropdownMenuItem key={href} asChild>
+            <Link href={href} className="cursor-pointer">
+              <Icon className="mr-2 h-4 w-4" />
+              <span>{label}</span>
+            </Link>
+          </DropdownMenuItem>
+        ))}
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={signOut} className="cursor-pointer">
           <LogOut className="mr-2 h-4 w-4" />

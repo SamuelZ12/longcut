@@ -8,19 +8,5 @@ const unlimitedVideoUsers = new Set(
 );
 
 export function hasUnlimitedVideoAllowance(user: User | null | undefined): boolean {
-  if (!user) {
-    return false;
-  }
-
-  if (unlimitedVideoUsers.size === 0) {
-    return false;
-  }
-
-  const normalizedId = user.id.toLowerCase();
-  if (unlimitedVideoUsers.has(normalizedId)) {
-    return true;
-  }
-
-  const email = user.email?.toLowerCase();
-  return email ? unlimitedVideoUsers.has(email) : false;
+  return !!user && [user.id, user.email].some(value => unlimitedVideoUsers.has(value?.toLowerCase() ?? ''));
 }

@@ -1,105 +1,29 @@
-import { useMemo } from 'react';
-import { cn } from '@/lib/utils';
-import { Progress } from '@/components/ui/progress';
+import { formatCount } from '@/lib/utils';
+import type { SubscriptionSummary } from '@/lib/subscription-manager';
 import { Badge } from '@/components/ui/badge';
 
-export interface UsageIndicatorProps {
-  counted: number;
-  baseLimit: number;
-  baseRemaining: number;
-  topupRemaining: number;
-  resetAt?: string | Date | null;
-  compact?: boolean;
-  className?: string;
-  warning?: 'PAST_DUE' | null;
+function formatResetCopy(value: string) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return 'Rolling 30-day window';
+  const days = Math.round((date.getTime() - Date.now()) / 86400000);
+  if (days <= 0) return 'Resets soon';
+  if (days < 7) return `Resets in ${formatCount(days, 'day')}`;
+  return `Resets ${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
 }
 
-function normalizeDate(input?: string | Date | null): Date | null {
-  if (!input) return null;
-  return input instanceof Date ? input : new Date(input);
-}
-
-function formatResetCopy(resetAt: Date | null): string {
-  if (!resetAt || Number.isNaN(resetAt.getTime())) {
-    return 'Rolling 30-day window';
-  }
-
-  const now = new Date();
-  const diffMs = resetAt.getTime() - now.getTime();
-  const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
-
-  if (diffDays <= 0) {
-    return 'Resets soon';
-  }
-
-  if (diffDays === 1) {
-    return 'Resets in 1 day';
-  }
-
-  if (diffDays < 7) {
-    return `Resets in ${diffDays} days`;
-  }
-
-  return `Resets ${resetAt.toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-  })}`;
-}
-
-export function UsageIndicator({
-  counted,
-  baseLimit,
-  baseRemaining,
-  topupRemaining,
-  resetAt,
-  compact = false,
-  className,
-  warning = null,
-}: UsageIndicatorProps) {
-  const { usedBase, progress, resetCopy, totalRemaining } = useMemo(() => {
-    const normalizedReset = normalizeDate(resetAt);
-    const used = Math.max(0, baseLimit - baseRemaining);
-    const denominator = baseLimit > 0 ? baseLimit : 1;
-    const pct = Math.min(100, Math.max(0, (used / denominator) * 100));
-    const total = baseRemaining + Math.max(0, topupRemaining);
-
-    return {
-      usedBase: used,
-      progress: pct,
-      resetCopy: formatResetCopy(normalizedReset),
-      totalRemaining: total,
-    };
-  }, [baseLimit, baseRemaining, resetAt, topupRemaining]);
-
-  const baseUsageCopy = baseLimit
-    ? `${usedBase}/${baseLimit} videos`
-    : `${counted} videos`;
-
-  if (compact) {
-    return (
-      <div className={cn('flex items-center gap-3 text-sm', className)}>
-        <div className="flex flex-col">
-          <span className="font-medium">Usage</span>
-          <span className="text-muted-foreground text-xs">{resetCopy}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="font-medium">{totalRemaining}</span>
-          {topupRemaining > 0 && (
-            <Badge variant="secondary" className="text-xs">
-              +{topupRemaining} top-up
-            </Badge>
-          )}
-        </div>
-      </div>
-    );
-  }
+export function UsageIndicator({ usage, pastDue }: { usage: SubscriptionSummary['usage']; pastDue: boolean }) {
+  const { counted, baseLimit, baseRemaining, topupRemaining, totalRemaining, resetAt } = usage;
+  const used = Math.max(0, baseLimit - baseRemaining);
+  const progress = Math.min(100, used / Math.max(1, baseLimit) * 100) || 0;
+  const label = 'Monthly usage';
+  const baseUsageCopy = baseLimit ? `${used}/${baseLimit} videos` : `${counted} videos`;
 
   return (
-    <div className={cn('space-y-2', className)}>
+    <div className="space-y-2">
       <div className="flex items-center justify-between text-sm">
         <div className="flex items-center gap-2">
-          <span className="font-semibold">Monthly usage</span>
-          {warning === 'PAST_DUE' && (
+          <span className="font-semibold">{label}</span>
+          {pastDue && (
             <Badge variant="destructive" className="text-xs">
               Payment past due
             </Badge>
@@ -115,14 +39,18 @@ export function UsageIndicator({
         </div>
       </div>
 
-      <Progress value={progress} className="h-2" />
+      <div aria-valuemax={100} aria-valuemin={0} role="progressbar"
+        aria-label={label} aria-valuenow={Math.round(progress)} data-slot="progress"
+        className="bg-primary/20 relative w-full overflow-hidden rounded-full h-2">
+        <div data-slot="progress-indicator"
+          className="bg-primary h-full w-full flex-1 transition-all"
+          style={{ transform: `translateX(-${100 - progress}%)` }} />
+      </div>
 
       <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>{resetCopy}</span>
+        <span>{formatResetCopy(resetAt)}</span>
         <span>{totalRemaining} total remaining</span>
       </div>
     </div>
   );
 }
-
-UsageIndicator.displayName = 'UsageIndicator';

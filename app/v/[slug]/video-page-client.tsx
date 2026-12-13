@@ -2,34 +2,11 @@
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Topic, TranscriptSegment, VideoInfo } from '@/lib/types';
 
-interface VideoPageClientProps {
-  videoId: string;
-  slug: string;
-  initialVideo: {
-    youtube_id: string;
-    title: string;
-    author: string;
-    duration: number | null;
-    thumbnail_url: string | null;
-    transcript: TranscriptSegment[];
-    topics: Topic[];
-    videoInfo: VideoInfo;
-    summary: string;
-    suggested_questions?: string[] | null;
-    created_at: string;
-    updated_at: string;
-  };
-}
-
-export function VideoPageClient({ videoId, slug }: VideoPageClientProps) {
+export function VideoPageClient({ videoId, slug }: { videoId: string; slug: string }) {
   const router = useRouter();
 
   useEffect(() => {
-    // Redirect to the existing analyze page with cached parameter
-    // This ensures we use the existing, tested UI/UX while the server-rendered
-    // page provides SEO benefits
     const url = `/analyze/${videoId}?cached=true&slug=${encodeURIComponent(slug)}`;
     router.replace(url);
   }, [videoId, slug, router]);

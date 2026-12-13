@@ -8,11 +8,5 @@
   ],
   "ignoreDependencies": [
     "eslint-config-next"
-  ],
-  "ignoreIssues": {
-    "components/ui/**": [
-      "exports",
-      "types"
-    ]
-  }
+  ]
 }

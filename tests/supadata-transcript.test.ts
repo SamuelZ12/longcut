@@ -112,6 +112,27 @@ it.each(['headers', 'body'])('bounds waiting for stalled %s, aborts locally, and
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each(['headers', 'body'])('keeps timeout metadata stable if late %s arrive', async phase => {
+  vi.useFakeTimers();
+  const delayed = Promise.withResolvers<Response>();
+  const lateBody = Promise.withResolvers<unknown>();
+  const headers = new Headers({ 'x-billable-requests': '5' });
+  upstream.mockImplementation(() => phase === 'headers' ? delayed.promise : Promise.resolve({
+    status: 200, headers, json: () => lateBody.promise,
+  }));
+  const request = fetchSupadataTranscript(input);
+  await vi.advanceTimersByTimeAsync(SUPADATA_TIMEOUT_MS);
+  const result = await request;
+  const snapshot = structuredClone(result);
+  expect(result.reason).toBe('timeout');
+  delayed.resolve(Response.json(nativeBody, { headers }));
+  lateBody.resolve({ jobId: 'late-reply' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(result).toEqual(snapshot);
+  expectOneNativeCall();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('treats transport failures as unknown acceptance and redacts thrown details', async () => {
   upstream.mockRejectedValue(new Error('secret-test-key cookie=secret'));
   expect(await fetchSupadataTranscript(input)).toMatchObject({ outcome: 'unknown_upstream_acceptance', reason: 'network_failure' });
@@ -137,4 +158,27 @@ it('publishes native-mode cache identity with requested language isolation', () 
   expect(supadataNativeCacheIdentity(input.videoId, 'en')).toBe('["supadata","native","v1","abcdefghijk","en"]');
   expect(supadataNativeCacheIdentity(input.videoId)).toBe('["supadata","native","v1","abcdefghijk",null]');
   expect(supadataNativeCacheIdentity(input.videoId, 'es')).not.toBe(supadataNativeCacheIdentity(input.videoId, 'en'));
+});
+
+it('treats a lost response body as uncertain even after successful headers', async () => {
+  upstream.mockResolvedValue({
+    status: 200, headers: new Headers({ 'x-billable-requests': '1' }),
+    json: async () => { throw new TypeError('body stream closed'); },
+  });
+  expect(await fetchSupadataTranscript(input)).toMatchObject({
+    outcome: 'unknown_upstream_acceptance', reason: 'network_failure', metadata: { billableCredits: 1 },
+  });
+  expectOneNativeCall();
+});
+
+it('keeps a 202 job warning if the body stream fails', async () => {
+  upstream.mockResolvedValue({
+    status: 202, headers: new Headers({ 'x-billable-requests': '1' }),
+    json: async () => { throw new TypeError('body stream closed'); },
+  });
+  expect(await fetchSupadataTranscript(input)).toMatchObject({
+    outcome: 'unknown_upstream_acceptance', reason: 'unexpected_job',
+    metadata: { billableCredits: 1, billingKind: 'precharge_estimate', upstreamStatus: 202 },
+  });
+  expectOneNativeCall();
 });

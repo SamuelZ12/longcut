@@ -1,371 +1,123 @@
-import { Topic, TranscriptSegment } from '@/lib/types';
-import {
-  buildTranscriptIndex,
-  findTextInTranscript,
-  type TranscriptIndex,
-} from '@/lib/quote-matcher';
-import { parseTimestampRange as parseTimestampRangeStrict } from '@/lib/timestamp-utils';
+import { listOrEmpty } from '@/lib/fields';
+import type { Topic, TranscriptSegment } from '@/lib/types';
+import { buildTranscriptIndex, findTextInTranscript, type TranscriptIndex } from '@/lib/quote-matcher';
+import { parseTimestampRange } from '@/lib/timestamp-utils';
 
 type TopicSegment = Topic['segments'][number];
+type QuoteMatch = NonNullable<ReturnType<typeof findTextInTranscript>>;
 
-function coerceToNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
-  }
-
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-
-  return null;
+export function sameCaptions(active: TranscriptSegment[], saved: TranscriptSegment[]) {
+  return Array.isArray(saved) && saved.length === active.length && active.every(({ text, start, duration }, i) =>
+    text === saved[i]?.text && start === Number(saved[i].start) && duration === Number(saved[i].duration));
 }
 
-function normalizeSegment(segment: TopicSegment | null | undefined): TopicSegment | null {
-  if (!segment) return null;
+function finiteNumber(value: unknown) {
+  if (typeof value === 'string' && value.trim()) value = Number(value);
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
 
-  const start = coerceToNumber((segment as any).start);
-  const end = coerceToNumber((segment as any).end);
+// Older cached rows can store times as strings. Keep only rows with both
+// endpoints (or a start and duration) and preserve their original order.
+function timedRows<Row extends { start: number }, Result>(
+  rows: Row[] | null | undefined, field: keyof Row, convert: (row: Row, start: number, value: number) => Result,
+): Result[] {
+  return listOrEmpty(rows).flatMap(row => {
+    const start = finiteNumber(row?.start);
+    const value = finiteNumber(row?.[field]);
+    if (start === undefined || value === undefined) return [];
+    return [convert(row, start, value)];
+  });
+}
 
-  if (start === null || end === null) {
-    return null;
-  }
+export function normalizeTranscript(transcript: TranscriptSegment[] | null | undefined): TranscriptSegment[] {
+  return timedRows(transcript, 'duration', (row, start, duration) => ({ text: String(row.text ?? ''), start, duration }));
+}
 
-  const startSegmentIdx = coerceToNumber((segment as any).startSegmentIdx);
-  const endSegmentIdx = coerceToNumber((segment as any).endSegmentIdx);
-  const startCharOffset = coerceToNumber((segment as any).startCharOffset);
-  const endCharOffset = coerceToNumber((segment as any).endCharOffset);
+function normalizeSegments(segments: TopicSegment[]): TopicSegment[] {
+  return timedRows(segments, 'end', (row, start, end) => ({
+    ...row, start, end,
+    startSegmentIdx: finiteNumber(row.startSegmentIdx),
+    endSegmentIdx: finiteNumber(row.endSegmentIdx),
+    startCharOffset: finiteNumber(row.startCharOffset),
+    endCharOffset: finiteNumber(row.endCharOffset),
+  }));
+}
 
+function timeAt({ text, start, duration }: TranscriptSegment, offset: number) {
+  if (!text || duration <= 0) return start;
+  return start + duration * (Math.max(0, Math.min(offset, text.length)) / text.length);
+}
+
+function matchedSegment(transcript: TranscriptSegment[], match: QuoteMatch, text: string): TopicSegment {
+  const { startSegmentIdx, endSegmentIdx, startCharOffset, endCharOffset } = match;
+  const last = transcript[endSegmentIdx];
+  const start = timeAt(transcript[startSegmentIdx], startCharOffset);
+  let end = timeAt(last, endCharOffset);
+  if (!Number.isFinite(end) || end <= start) end = last.start + last.duration;
+  if (end <= start) end = start + Math.max(5, last.duration);
   return {
-    ...segment,
-    start,
-    end,
-    startSegmentIdx: startSegmentIdx ?? undefined,
-    endSegmentIdx: endSegmentIdx ?? undefined,
-    startCharOffset: startCharOffset ?? undefined,
-    endCharOffset: endCharOffset ?? undefined,
-  };
-}
-
-function normalizeSegments(segments: TopicSegment[] | null | undefined): TopicSegment[] {
-  if (!Array.isArray(segments)) return [];
-
-  const normalized: TopicSegment[] = [];
-  for (const segment of segments) {
-    const normalizedSegment = normalizeSegment(segment);
-    if (normalizedSegment) {
-      normalized.push(normalizedSegment);
-    }
-  }
-  return normalized;
-}
-
-function normalizeTranscriptSegment(
-  segment: TranscriptSegment | null | undefined,
-): TranscriptSegment | null {
-  if (!segment) return null;
-
-  const start = coerceToNumber((segment as any).start);
-  const duration = coerceToNumber((segment as any).duration);
-
-  if (start === null || duration === null) {
-    return null;
-  }
-
-  const text =
-    typeof (segment as any).text === 'string'
-      ? (segment as any).text
-      : String((segment as any).text ?? '');
-
-  return {
-    text,
-    start,
-    duration,
-  };
-}
-
-export function normalizeTranscript(
-  transcript: TranscriptSegment[] | null | undefined,
-): TranscriptSegment[] {
-  if (!Array.isArray(transcript)) return [];
-
-  const normalized: TranscriptSegment[] = [];
-  for (const segment of transcript) {
-    const normalizedSegment = normalizeTranscriptSegment(segment);
-    if (normalizedSegment) {
-      normalized.push(normalizedSegment);
-    }
-  }
-  return normalized;
-}
-
-function computeDuration(segments: TopicSegment[] = []): number {
-  return segments.reduce((total, segment) => {
-    if (!segment) return total;
-    const start = coerceToNumber((segment as any).start);
-    const end = coerceToNumber((segment as any).end);
-    if (start === null || end === null) return total;
-    return total + Math.max(0, end - start);
-  }, 0);
-}
-
-function parseTimestampRange(timestamp?: string | null): { start: number; end: number } | null {
-  if (typeof timestamp !== 'string') return null;
-  const trimmed = timestamp.trim();
-  if (!trimmed) return null;
-  return parseTimestampRangeStrict(trimmed);
-}
-
-function approximateTimeOffset(segment: TranscriptSegment | undefined, charOffset?: number | null): number {
-  if (!segment) {
-    return 0;
-  }
-
-  const duration = coerceToNumber((segment as any).duration);
-  if (duration === null || duration <= 0) {
-    return 0;
-  }
-
-  if (
-    typeof charOffset !== 'number' ||
-    !segment.text ||
-    segment.text.length === 0 ||
-    Number.isNaN(charOffset)
-  ) {
-    return 0;
-  }
-
-  const safeLength = Math.max(1, segment.text.length);
-  const clampedOffset = Math.max(0, Math.min(charOffset, safeLength));
-  const ratio = clampedOffset / safeLength;
-  return duration * ratio;
-}
-
-function createSegmentFromMatch(
-  match: NonNullable<ReturnType<typeof findTextInTranscript>>,
-  transcript: TranscriptSegment[],
-  preferredText?: string,
-): TopicSegment | null {
-  const startSegment = transcript[match.startSegmentIdx];
-  const endSegment = transcript[match.endSegmentIdx];
-  if (!startSegment || !endSegment) {
-    return null;
-  }
-
-  const startOffsetSeconds = approximateTimeOffset(startSegment, match.startCharOffset);
-  const endOffsetSeconds = approximateTimeOffset(
-    endSegment,
-    typeof match.endCharOffset === 'number' ? match.endCharOffset : endSegment.text.length,
-  );
-
-  const startTime = startSegment.start + startOffsetSeconds;
-  let endTime = endSegment.start + endOffsetSeconds;
-
-  if (!Number.isFinite(endTime) || endTime <= startTime) {
-    endTime = endSegment.start + (endSegment.duration || 0);
-    if (endTime <= startTime) {
-      endTime = startTime + Math.max(5, endSegment.duration || 0);
-    }
-  }
-
-  const fallbackText = transcript
-    .slice(match.startSegmentIdx, match.endSegmentIdx + 1)
-    .map((segment) => segment.text)
-    .join(' ')
-    .trim();
-
-  return {
-    start: startTime,
-    end: endTime,
-    text: (preferredText || fallbackText || '').trim(),
-    startSegmentIdx: match.startSegmentIdx,
-    endSegmentIdx: match.endSegmentIdx,
-    startCharOffset: typeof match.startCharOffset === 'number' ? match.startCharOffset : 0,
-    endCharOffset:
-      typeof match.endCharOffset === 'number'
-        ? match.endCharOffset
-        : endSegment.text.length,
+    start, end, text: text.trim(), startSegmentIdx, endSegmentIdx, startCharOffset, endCharOffset,
     hasCompleteSentences: match.matchStrategy !== 'fuzzy-ngram',
   };
 }
 
-function findSegmentIndexByTime(transcript: TranscriptSegment[], time: number): number {
-  if (!Number.isFinite(time)) return -1;
-
-  for (let i = 0; i < transcript.length; i++) {
-    const segment = transcript[i];
-    const segmentEnd = segment.start + segment.duration;
-    if (time >= segment.start && time <= segmentEnd) {
-      return i;
-    }
-    if (time < segment.start) {
-      return Math.max(0, i - 1);
-    }
+function indexAt(transcript: TranscriptSegment[], time: number) {
+  for (const [i, segment] of transcript.entries()) {
+    if (time < segment.start) return Math.max(0, i - 1);
+    if (time <= segment.start + segment.duration) return i;
   }
-
   return transcript.length - 1;
 }
 
-function createSegmentFromTimestamp(
-  timestamp: string | undefined,
-  transcript: TranscriptSegment[],
-  preferredText?: string,
-): TopicSegment | null {
-  const range = parseTimestampRange(timestamp);
-  if (!range) return null;
-
-  let startIdx = findSegmentIndexByTime(transcript, range.start);
-  let endIdx = findSegmentIndexByTime(transcript, range.end);
-
-  if (startIdx === -1) startIdx = 0;
-  if (endIdx === -1) endIdx = transcript.length - 1;
-  if (endIdx < startIdx) endIdx = startIdx;
-
-  const startSegment = transcript[startIdx];
-  const endSegment = transcript[endIdx];
-
-  if (!startSegment || !endSegment) {
-    return null;
+function segmentForRange(transcript: TranscriptSegment[], quote: Topic['quote']): TopicSegment {
+  const range = typeof quote?.timestamp === 'string' && parseTimestampRange(quote.timestamp);
+  let first = 0;
+  let last = 0;
+  let start = transcript[0].start;
+  let end: number;
+  if (range) {
+    first = indexAt(transcript, range.start);
+    last = Math.max(first, indexAt(transcript, range.end));
+    const a = transcript[first];
+    const b = transcript[last];
+    start = Math.max(a.start, Math.min(range.start, a.start + a.duration));
+    const minEnd = start + Math.max(5, b.duration);
+    end = Math.min(b.start + b.duration, Math.max(range.end, minEnd));
+    if (end <= start) end = minEnd;
+  } else {
+    // Legacy topics without a usable quote or timestamp play the first minute.
+    while (last < transcript.length - 1 && transcript[last].start + transcript[last].duration - start < 60) last++;
+    end = transcript[last].start + transcript[last].duration;
   }
-
-  const startTime = Math.max(startSegment.start, Math.min(range.start, startSegment.start + startSegment.duration));
-  let endTime = Math.min(
-    endSegment.start + endSegment.duration,
-    Math.max(range.end, startTime + Math.max(5, endSegment.duration || 0)),
-  );
-
-  if (endTime <= startTime) {
-    endTime = startTime + Math.max(5, endSegment.duration || 0);
-  }
-
-  const combinedText = transcript
-    .slice(startIdx, endIdx + 1)
-    .map((segment) => segment.text)
-    .join(' ')
-    .trim();
-
+  const text = (range && quote?.text) || transcript.slice(first, last + 1).map(segment => segment.text).join(' ');
   return {
-    start: startTime,
-    end: endTime,
-    text: (preferredText || combinedText || '').trim(),
-    startSegmentIdx: startIdx,
-    endSegmentIdx: endIdx,
-    startCharOffset: 0,
-    endCharOffset: endSegment.text.length,
-    hasCompleteSentences: false,
+    start, end, text: text.trim(), startSegmentIdx: first, endSegmentIdx: last,
+    startCharOffset: 0, endCharOffset: transcript[last].text.length, hasCompleteSentences: false,
   };
-}
-
-function createFallbackSegment(transcript: TranscriptSegment[]): TopicSegment | null {
-  if (!transcript.length) return null;
-
-  const startSegment = transcript[0];
-  let endIdx = 0;
-  let endTime = startSegment.start;
-
-  for (let i = 0; i < transcript.length; i++) {
-    endIdx = i;
-    endTime = transcript[i].start + transcript[i].duration;
-    if (endTime - startSegment.start >= 60) {
-      break;
-    }
-  }
-
-  const combinedText = transcript
-    .slice(0, endIdx + 1)
-    .map((segment) => segment.text)
-    .join(' ')
-    .trim();
-
-  return {
-    start: startSegment.start,
-    end: endTime,
-    text: combinedText,
-    startSegmentIdx: 0,
-    endSegmentIdx: endIdx,
-    startCharOffset: 0,
-    endCharOffset: transcript[endIdx].text.length,
-    hasCompleteSentences: false,
-  };
-}
-
-function ensureTranscriptIndex(
-  existingIndex: TranscriptIndex | null,
-  transcript: TranscriptSegment[],
-): TranscriptIndex {
-  if (existingIndex) return existingIndex;
-  return buildTranscriptIndex(transcript);
 }
 
 export function hydrateTopicsWithTranscript(
   topics: Topic[] | null | undefined,
   transcript: TranscriptSegment[] | null | undefined,
 ): Topic[] {
-  if (!Array.isArray(topics) || topics.length === 0) {
-    return Array.isArray(topics) ? topics : [];
+  if (!Array.isArray(topics) || !topics.length) return [];
+  const captions = normalizeTranscript(transcript);
+  let index: TranscriptIndex | undefined;
+
+  function recover(quote: Topic['quote']) {
+    if (quote?.text) {
+      index ??= buildTranscriptIndex(captions);
+      const match = findTextInTranscript(index, quote.text, { minSimilarity: 0.75 });
+      if (match) return matchedSegment(captions, match, quote.text);
+    }
+    return segmentForRange(captions, quote);
   }
 
-  const normalizedTranscript = normalizeTranscript(transcript);
-  const hasTranscript = normalizedTranscript.length > 0;
-
-  let transcriptIndex: TranscriptIndex | null = null;
-
-  return topics.map((topic) => {
-    let hydratedSegments = normalizeSegments((topic as any)?.segments);
-
-    if (hasTranscript && hydratedSegments.length === 0) {
-      if (topic.quote?.text) {
-        transcriptIndex = ensureTranscriptIndex(transcriptIndex, normalizedTranscript);
-        const match = findTextInTranscript(
-          normalizedTranscript,
-          topic.quote.text,
-          transcriptIndex,
-          {
-          strategy: 'all',
-          minSimilarity: 0.75,
-          },
-        );
-
-        if (match) {
-          const segment = createSegmentFromMatch(
-            match,
-            normalizedTranscript,
-            topic.quote.text,
-          );
-          if (segment) {
-            hydratedSegments = [segment];
-          }
-        }
-      }
-
-      if (hydratedSegments.length === 0) {
-        const segmentFromTimestamp = createSegmentFromTimestamp(
-          topic.quote?.timestamp,
-          normalizedTranscript,
-          topic.quote?.text,
-        );
-        if (segmentFromTimestamp) {
-          hydratedSegments = [segmentFromTimestamp];
-        }
-      }
-
-      if (hydratedSegments.length === 0) {
-        const fallbackSegment = createFallbackSegment(normalizedTranscript);
-        if (fallbackSegment) {
-          hydratedSegments = [fallbackSegment];
-        }
-      }
-    }
-
-    const durationSeconds = computeDuration(hydratedSegments);
-    const duration = durationSeconds > 0 ? Math.round(durationSeconds) : topic.duration ?? 0;
-
-    return {
-      ...topic,
-      segments: hydratedSegments,
-      duration,
-    };
+  return topics.map(topic => {
+    const segments = normalizeSegments(topic?.segments);
+    if (captions.length && !segments.length) segments.push(recover(topic.quote));
+    const seconds = segments.reduce((sum, segment) => sum + Math.max(0, segment.end - segment.start), 0);
+    const duration = seconds > 0 ? Math.round(seconds) : topic.duration ?? 0;
+    return { ...topic, segments, duration };
   });
 }

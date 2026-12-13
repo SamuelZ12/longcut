@@ -1,262 +1,102 @@
 "use client";
 
-import { useState, useEffect, useImperativeHandle, forwardRef } from "react";
+import { useRef, useState, useEffect, type ComponentProps } from "react";
+import type { NoteInput } from '@/lib/types';
+import type { ExplainSelection } from './selection-actions';
 import { TranscriptViewer } from "@/components/transcript-viewer";
 import { AIChat } from "@/components/ai-chat";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Languages, MessageSquare, PenLine } from "lucide-react";
-import { TranscriptSegment, Topic, Citation, Note, NoteSource, NoteMetadata, VideoInfo, TranslationRequestHandler } from "@/lib/types";
-import { SelectionActionPayload } from "@/components/selection-actions";
-import { NotesPanel, EditingNote } from "@/components/notes-panel";
+import { MessageSquare, PenLine } from "lucide-react";
+import { NotesPanel } from "@/components/notes-panel";
 import { cn } from "@/lib/utils";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { LanguageSelector } from "@/components/language-selector";
 
-const translationSelectorEnabled = (() => {
-  const raw = process.env.NEXT_PUBLIC_ENABLE_TRANSLATION_SELECTOR;
-  if (!raw) {
-    return false;
+const showMenu = ["true", "1", "yes", "on"].includes(
+  process.env.NEXT_PUBLIC_ENABLE_TRANSLATION_SELECTOR?.toLowerCase() ?? ""
+);
+
+type RightColumnTabsProps = Omit<ComponentProps<typeof TranscriptViewer>, 'onExplain' | 'visible'>
+  & Omit<ComponentProps<typeof AIChat>, 'explainRef'>
+  & Omit<ComponentProps<typeof NotesPanel>, "onSignInClick" | "isAuthenticated" | "onAddNote">
+  & Pick<ComponentProps<typeof LanguageSelector>, "onLanguageChange" | "currentSourceLanguage" | "availableLanguages">
+  & { showChatTab: boolean; paidWorkUnavailable: boolean; onTakeNoteFromSelection: (note: NoteInput) => void };
+
+const tabs = [
+  { id: "chat", label: "Chat", Icon: MessageSquare },
+  { id: "notes", label: "Notes", Icon: PenLine },
+] as const;
+
+type Tab = ComponentProps<typeof LanguageSelector>["activeTab"];
+
+export function RightColumnTabs(props: RightColumnTabsProps) {
+  const { showChatTab, paidWorkUnavailable, selectedLanguage = null } = props;
+  const [activeTab, setActiveTab] = useState<Tab>("transcript");
+  const explainRef = useRef<ExplainSelection>(null);
+  const canChat = showChatTab && !paidWorkUnavailable;
+  const isAuthenticated = !!props.viewerId;
+  function onTakeNoteFromSelection(note: NoteInput) {
+    if (isAuthenticated) setActiveTab("notes");
+    props.onTakeNoteFromSelection(note);
   }
-  const normalized = raw.toLowerCase();
-  return normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on";
-})();
-
-interface RightColumnTabsProps {
-  paidFetch?: typeof fetch;
-  paidWorkUnavailable?: boolean;
-  transcript: TranscriptSegment[];
-  selectedTopic: Topic | null;
-  onTimestampClick: (seconds: number, endSeconds?: number, isCitation?: boolean, citationText?: string, isWithinHighlightReel?: boolean, isWithinCitationHighlight?: boolean) => void;
-  currentTime?: number;
-  topics?: Topic[];
-  citationHighlight?: Citation | null;
-  videoId: string;
-  videoTitle?: string;
-  videoInfo?: VideoInfo | null;
-  onCitationClick: (citation: Citation) => void;
-  showChatTab?: boolean;
-  cachedSuggestedQuestions?: string[] | null;
-  notes?: Note[];
-  onSaveNote?: (payload: { text: string; source: NoteSource; sourceId?: string | null; metadata?: NoteMetadata | null }) => Promise<void>;
-  onTakeNoteFromSelection?: (payload: SelectionActionPayload) => void;
-  editingNote?: EditingNote | null;
-  onSaveEditingNote?: (payload: { noteText: string; selectedText: string; metadata?: NoteMetadata }) => void;
-  onCancelEditing?: () => void;
-  isAuthenticated?: boolean;
-  onRequestSignIn?: () => void;
-  selectedLanguage?: string | null;
-  translationCache?: Map<string, string>;
-  onRequestTranslation?: TranslationRequestHandler;
-  onLanguageChange?: (languageCode: string | null) => void;
-  availableLanguages?: string[];
-  currentSourceLanguage?: string;
-  onRequestExport?: () => void;
-  exportButtonState?: {
-    tooltip?: string;
-    disabled?: boolean;
-    badgeLabel?: string;
-    isLoading?: boolean;
-  };
-  onAddNote?: () => void;
-  onDeleteNote?: (noteId: string) => Promise<void>;
-}
-
-export interface RightColumnTabsHandle {
-  switchToTranscript: () => void;
-  switchToChat?: () => void;
-  switchToNotes: () => void;
-}
-
-export const RightColumnTabs = forwardRef<RightColumnTabsHandle, RightColumnTabsProps>(({
-  paidFetch,
-  paidWorkUnavailable = false,
-  transcript,
-  selectedTopic,
-  onTimestampClick,
-  currentTime,
-  topics,
-  citationHighlight,
-  videoId,
-  videoTitle,
-  videoInfo,
-  onCitationClick,
-  showChatTab,
-  cachedSuggestedQuestions,
-  notes,
-  onSaveNote,
-  onTakeNoteFromSelection,
-  editingNote,
-  onSaveEditingNote,
-  onCancelEditing,
-  isAuthenticated,
-  onRequestSignIn,
-  selectedLanguage = null,
-  translationCache,
-  onRequestTranslation,
-  onLanguageChange,
-  availableLanguages,
-  currentSourceLanguage,
-  onRequestExport,
-  exportButtonState,
-  onAddNote,
-  onDeleteNote
-}, ref) => {
-  const [activeTab, setActiveTab] = useState<"transcript" | "chat" | "notes">("transcript");
-  const showTranslationSelector = translationSelectorEnabled;
-
-  // Expose methods to parent to switch tabs
-  useImperativeHandle(ref, () => ({
-    switchToTranscript: () => {
-      setActiveTab("transcript");
-    },
-    switchToChat: () => {
-      if (showChatTab) {
-        setActiveTab("chat");
-      }
-    },
-    switchToNotes: () => {
-      setActiveTab("notes");
-    }
-  }));
+  const panels = { ...props, selectedLanguage, isAuthenticated, onTakeNoteFromSelection };
 
   useEffect(() => {
-    // If chat tab is removed while active, switch to transcript
-    if ((!showChatTab || paidWorkUnavailable) && activeTab === "chat") {
-      setActiveTab("transcript");
-    }
-  }, [showChatTab, paidWorkUnavailable, activeTab]);
+    if (!canChat && activeTab === "chat") setActiveTab("transcript");
+  }, [canChat, activeTab]);
+
+  const explain: ExplainSelection = selection => {
+    if (!canChat) return;
+    setActiveTab("chat");
+    explainRef.current?.(selection);
+  };
+
+  function panel(tab: Tab) {
+    return cn("absolute inset-0", tab !== activeTab && "hidden");
+  }
 
   return (
     <Card className="h-full flex flex-col overflow-hidden p-0 gap-0 border-0">
       <div className="flex items-center gap-2 p-2 rounded-t-3xl border-b">
         <div className="flex-1">
-          {showTranslationSelector ? (
-            <LanguageSelector
-              activeTab={activeTab}
-              selectedLanguage={selectedLanguage}
-              availableLanguages={availableLanguages}
-              currentSourceLanguage={currentSourceLanguage}
-              isAuthenticated={isAuthenticated}
-              onTabSwitch={setActiveTab}
-              onLanguageChange={onLanguageChange}
-              onRequestSignIn={onRequestSignIn}
-            />
-          ) : (
-            <div className={cn(
-              "flex items-center gap-0 rounded-2xl w-full",
-              activeTab === "transcript"
-                ? "bg-neutral-100"
-                : "hover:bg-white/50"
-            )}>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setActiveTab("transcript")}
-                className={cn(
-                  "flex-1 justify-center gap-2 rounded-2xl border-0",
-                  activeTab === "transcript"
-                    ? "text-foreground hover:bg-neutral-100"
-                    : "text-muted-foreground hover:text-foreground hover:bg-transparent"
-                )}
-              >
-                <Languages className="h-4 w-4" />
-                Transcript
-              </Button>
-            </div>
-          )}
+          <LanguageSelector {...panels} activeTab={activeTab} onTabSwitch={setActiveTab} showMenu={showMenu} />
         </div>
-        {showChatTab && !paidWorkUnavailable && (
+        {tabs.filter(tab => tab.id !== "chat" || canChat).map(({ id, label, Icon }) => (
           <Button
+            key={id}
             variant="ghost"
             size="sm"
-            onClick={() => setActiveTab("chat")}
+            onClick={() => setActiveTab(id)}
             className={cn(
               "flex-1 justify-center gap-2 rounded-2xl",
-              activeTab === "chat"
+              activeTab === id
                 ? "bg-neutral-100 text-foreground"
-                : "text-muted-foreground hover:text-foreground hover:bg-white/50"
+                : "text-muted-foreground hover:text-foreground hover:bg-white/50",
+              id === "notes" && !props.notes?.length && "opacity-75"
             )}
           >
-            <MessageSquare className="h-4 w-4" />
-            Chat
+            <Icon className="h-4 w-4" />
+            {label}
           </Button>
-        )}
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setActiveTab("notes")}
-          className={cn(
-            "flex-1 justify-center gap-2 rounded-2xl",
-            activeTab === "notes"
-              ? "bg-neutral-100 text-foreground"
-              : "text-muted-foreground hover:text-foreground hover:bg-white/50",
-            notes?.length ? undefined : "opacity-75"
-          )}
-        >
-          <PenLine className="h-4 w-4" />
-          Notes
-        </Button>
+        ))}
       </div>
 
+      {/* Keep hidden panels mounted so a tab switch preserves the user's place. */}
       <div className="flex-1 overflow-hidden relative">
-        {/* Keep both components mounted but toggle visibility */}
-        <div className={cn("absolute inset-0", activeTab !== "transcript" && "hidden")}>
-          <TranscriptViewer
-            transcript={transcript}
-            selectedTopic={selectedTopic}
-            onTimestampClick={onTimestampClick}
-            currentTime={currentTime}
-            topics={topics}
-            citationHighlight={citationHighlight}
-            onTakeNoteFromSelection={onTakeNoteFromSelection}
-            videoId={videoId}
-            selectedLanguage={selectedLanguage}
-            onRequestTranslation={onRequestTranslation}
-            onRequestExport={onRequestExport}
-            exportButtonState={exportButtonState}
-          />
+        <div className={panel("transcript")}>
+          <TranscriptViewer {...panels} visible={activeTab === "transcript"} onExplain={explain} />
         </div>
-        <div className={cn("absolute inset-0", (activeTab !== "chat" || !showChatTab) && "hidden")}>
-          {!paidWorkUnavailable && <AIChat
-            paidFetch={paidFetch}
-            transcript={transcript}
-            topics={topics || []}
-            videoId={videoId}
-            videoTitle={videoTitle}
-            videoInfo={videoInfo}
-            onCitationClick={onCitationClick}
-            onTimestampClick={onTimestampClick}
-            cachedSuggestedQuestions={cachedSuggestedQuestions}
-            onSaveNote={onSaveNote}
-            onTakeNoteFromSelection={onTakeNoteFromSelection}
-            selectedLanguage={selectedLanguage}
-            translationCache={translationCache}
-            onRequestTranslation={onRequestTranslation}
-            isAuthenticated={isAuthenticated}
-            onRequestSignIn={onRequestSignIn}
-          />}
+        <div className={cn(panel("chat"), !showChatTab && "hidden")}>
+          {!paidWorkUnavailable && <AIChat {...panels} explainRef={explainRef} />}
         </div>
-        <div className={cn("absolute inset-0", activeTab !== "notes" && "hidden")}
-        >
-          <TooltipProvider delayDuration={0}>
-            <NotesPanel
-              notes={notes}
-              editingNote={editingNote}
-              onSaveEditingNote={onSaveEditingNote}
-              onCancelEditing={onCancelEditing}
-              isAuthenticated={isAuthenticated}
-              onSignInClick={onRequestSignIn}
-              currentTime={currentTime}
-              onTimestampClick={onTimestampClick}
-              onAddNote={onAddNote}
-              onDeleteNote={onDeleteNote}
-            />
+        <div className={panel("notes")}>
+          <TooltipProvider>
+            <NotesPanel {...panels} onSignInClick={props.onRequestSignIn}
+              onAddNote={() => onTakeNoteFromSelection({ text: "", source: "custom" })} />
           </TooltipProvider>
         </div>
       </div>
     </Card>
   );
-});
-
-RightColumnTabs.displayName = "RightColumnTabs";
+}

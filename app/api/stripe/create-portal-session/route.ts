@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { withSecurity } from '@/lib/security-middleware';
+import { withUser, type Viewer, SECURITY_PRESETS } from '@/lib/security-middleware';
 import { getStripeClient } from '@/lib/stripe-client';
 import { resolveAppUrl } from '@/lib/utils';
 
@@ -15,21 +14,8 @@ import { resolveAppUrl } from '@/lib/utils';
  *   url: string  // Stripe Customer Portal URL
  * }
  */
-async function handler(req: NextRequest) {
+async function handler(req: NextRequest, { user, supabase }: Viewer) {
   try {
-    // Auth is already validated by middleware, just get user for profile query
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      );
-    }
-
     // Fetch only the Stripe customer ID (PERFORMANCE OPTIMIZATION)
     // This replaces getUserSubscriptionStatus() which fetches entire subscription object
     // Saves ~50-100ms by querying single field instead of 10+ fields
@@ -111,12 +97,4 @@ async function handler(req: NextRequest) {
   }
 }
 
-// Use custom security config without rate limiting for better performance (~100ms savings)
-// Billing portal is low-risk: auth + CSRF protection is sufficient, Stripe handles actual operations
-export const POST = withSecurity(handler, {
-  requireAuth: true,
-  csrfProtection: true,
-  maxBodySize: 1024,
-  allowedMethods: ['POST'],
-  // rateLimit: intentionally omitted for performance
-});
+export const POST = withUser(handler, { ...SECURITY_PRESETS.BILLING, rateLimit: undefined });

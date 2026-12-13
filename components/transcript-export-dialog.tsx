@@ -22,38 +22,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { TranscriptExportFormat, TranscriptExportMode } from "@/lib/transcript-export";
+import type { TranscriptExportFormat, TranscriptExportMode } from "@/lib/transcript-export";
 import { SUPPORTED_LANGUAGES } from "@/lib/language-utils";
+import type { useTranscriptExport } from "@/lib/hooks/use-transcript-export";
 
-interface TranscriptExportDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  format: TranscriptExportFormat;
-  onFormatChange: (format: TranscriptExportFormat) => void;
-  exportMode: TranscriptExportMode;
-  onExportModeChange: (mode: TranscriptExportMode) => void;
-  targetLanguage: string;
-  onTargetLanguageChange: (language: string) => void;
-  includeSpeakers: boolean;
-  onIncludeSpeakersChange: (value: boolean) => void;
-  includeTimestamps: boolean;
-  onIncludeTimestampsChange: (value: boolean) => void;
-  disableTimestampToggle?: boolean;
-  onConfirm: () => void;
-  isExporting: boolean;
-  error?: string | null;
-  disableDownloadMessage?: string | null;
-  hasSpeakerData?: boolean;
-  willConsumeTopup?: boolean;
-  videoTitle?: string;
-  translationProgress?: { completed: number; total: number } | null;
-}
+type Option<T> = { value: T; title: string; description: string };
 
-const formatOptions: Array<{
-  value: TranscriptExportFormat;
-  title: string;
-  description: string;
-}> = [
+const formatOptions: Option<TranscriptExportFormat>[] = [
   {
     value: "txt",
     title: "Full transcript (.txt)",
@@ -71,11 +46,7 @@ const formatOptions: Array<{
   },
 ];
 
-const modeOptions: Array<{
-  value: TranscriptExportMode;
-  title: string;
-  description: string;
-}> = [
+const modeOptions: Option<TranscriptExportMode>[] = [
   {
     value: "original",
     title: "Original",
@@ -94,28 +65,12 @@ const modeOptions: Array<{
 ];
 
 export function TranscriptExportDialog({
-  open,
-  onOpenChange,
-  format,
-  onFormatChange,
-  exportMode,
-  onExportModeChange,
-  targetLanguage,
-  onTargetLanguageChange,
-  includeSpeakers,
-  onIncludeSpeakersChange,
-  includeTimestamps,
-  onIncludeTimestampsChange,
-  disableTimestampToggle = false,
-  onConfirm,
-  isExporting,
-  error,
-  disableDownloadMessage,
-  hasSpeakerData = false,
-  willConsumeTopup = false,
-  videoTitle,
-  translationProgress,
-}: TranscriptExportDialogProps) {
+  open, onOpenChange, format, onFormatChange, exportMode, onExportModeChange,
+  targetLanguage, onTargetLanguageChange, includeSpeakers, onIncludeSpeakersChange,
+  includeTimestamps, onIncludeTimestampsChange, onConfirm, isExporting, error,
+  disableDownloadMessage, hasSpeakerData, willConsumeTopup, videoTitle, translationProgress,
+}: ReturnType<typeof useTranscriptExport>["dialog"]) {
+  const disableTimestampToggle = format === "srt";
   const title = videoTitle ? `Export ${videoTitle}` : "Export transcript";
 
   return (
@@ -191,8 +146,7 @@ export function TranscriptExportDialog({
                         {lang.name} ({lang.nativeName})
                       </SelectItem>
                     ))}
-                    {/* Fallback if target is English (though usually original is English) */}
-                     <SelectItem value="en">English</SelectItem>
+                    <SelectItem value="en">English</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -230,7 +184,7 @@ export function TranscriptExportDialog({
                 </p>
               </div>
               <Switch
-                checked={includeSpeakers && hasSpeakerData}
+                checked={includeSpeakers}
                 onCheckedChange={onIncludeSpeakersChange}
                 disabled={!hasSpeakerData}
                 aria-label="Include speaker labels"

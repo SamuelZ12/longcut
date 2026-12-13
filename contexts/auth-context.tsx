@@ -1,8 +1,9 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { User } from '@supabase/supabase-js'
+import type { User } from '@supabase/supabase-js'
+import { toast } from 'sonner'
 import { clearCSRFToken } from '@/lib/csrf-client'
 
 interface AuthContextType {
@@ -14,86 +15,59 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null)
-  const [loading, setLoading] = useState(true)
-  const supabase = useMemo(() => createClient(), [])
-  const lastVisibleRef = useRef<number>(Date.now())
-
-  // Memoize visibility handler to avoid recreating on every render
-  const handleVisibilityChange = useCallback(async () => {
-    if (document.visibilityState === 'visible') {
-      const timeSinceHidden = Date.now() - lastVisibleRef.current;
-
-      // Only refresh session if tab was hidden for more than 30 seconds
-      // This avoids unnecessary refreshes for quick tab switches
-      if (timeSinceHidden > 30_000) {
-        try {
-          // Clear CSRF token cache - it may be stale after long background
-          clearCSRFToken();
-
-          // Refresh the session from Supabase
-          const { data: { session }, error } = await supabase.auth.getSession();
-
-          if (error) {
-            console.warn('Session refresh failed on tab return:', error.message);
-            setUser(null);
-          } else {
-            setUser(session?.user ?? null);
-          }
-        } catch (err) {
-          console.error('Unexpected error refreshing session:', err);
-        }
-      }
-    } else if (document.visibilityState === 'hidden') {
-      // Track when tab was hidden
-      lastVisibleRef.current = Date.now();
-    }
-  }, [supabase.auth]);
+  const [auth] = useState(() => createClient().auth)
+  const [user, setUser] = useState<User | null>()
 
   useEffect(() => {
-    // Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setUser(session?.user ?? null)
-      setLoading(false)
-    })
-
-    // Listen for auth changes
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    // Supabase delivers INITIAL_SESSION on subscription, including for guests.
+    let revision = 0
+    const { data: { subscription } } = auth.onAuthStateChange((_event, session) => {
+      revision++
       setUser(session?.user ?? null)
     })
 
-    // Listen for tab visibility changes to refresh session (client-side only)
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-    }
+    let hiddenAt = Date.now()
+    async function refreshOnReturn() {
+      if (document.visibilityState === 'hidden') hiddenAt = Date.now()
+      if (document.visibilityState !== 'visible' || Date.now() - hiddenAt <= 30_000) return
 
-    return () => {
-      subscription.unsubscribe();
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      const refresh = ++revision
+      clearCSRFToken()
+      try {
+        const { data: { session }, error } = await auth.getSession()
+        if (refresh !== revision) return
+        if (error) {
+          console.warn('Session refresh failed on tab return:', error.message)
+          setUser(null)
+        } else setUser(session?.user ?? null)
+      } catch (error) {
+        console.error('Unexpected error refreshing session:', error)
       }
     }
-  }, [supabase.auth, handleVisibilityChange])
+
+    document.addEventListener('visibilitychange', refreshOnReturn)
+    return () => {
+      revision++
+      subscription.unsubscribe()
+      document.removeEventListener('visibilitychange', refreshOnReturn)
+    }
+  }, [auth])
 
   const signOut = async () => {
-    try {
-      // Call server-side signout to clear HTTP-only cookies
-      await fetch('/api/auth/signout', { method: 'POST' })
-      
-      // Also sign out on client to clear any local state
-      await supabase.auth.signOut()
-    } catch (error) {
-      console.error('Sign out error:', error)
+    const report = (error: unknown) => console.error('Sign out error:', error)
+    // Cookie cleanup and the browser's session can fail independently.
+    const server = await fetch('/api/auth/signout', { method: 'POST' }).catch(report)
+    const browser = await auth.signOut().catch(report)
+    if (!server?.ok && (!browser || browser.error)) {
+      toast.error('Failed to sign out. Please try again.')
+      return
     }
-    
     setUser(null)
     window.location.href = '/'
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, signOut }}>
+    <AuthContext.Provider value={{ user: user ?? null, loading: user === undefined, signOut }}>
       {children}
     </AuthContext.Provider>
   )
