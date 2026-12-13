@@ -1,18 +1,12 @@
+import { localPostgres } from './lib/local-postgres.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 
-// Disposable local PostgreSQL only. No external URL, credentials or published port.
-const container = `longcut-cache-test-${process.pid}-${Date.now()}`;
+const { container, ready, close } = localPostgres('cache');
 const args = ['exec', '-i', container, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-At'];
-execFileSync('docker', ['run', '--rm', '-d', '--name', container, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', 'postgres:17']);
 try {
-  let ready = false;
-  for (let i = 0; i < 60; i++) {
-    if (spawnSync('docker', ['exec', container, 'pg_isready', '-U', 'postgres']).status === 0) { ready = true; break; }
-    await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  assert.ok(ready, 'Disposable PostgreSQL ready');
+  await ready();
   execFileSync('docker', args, { input: `CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;
     CREATE ROLE service_role NOLOGIN BYPASSRLS; CREATE ROLE migration_executor LOGIN NOSUPERUSER CREATEROLE BYPASSRLS;
     ALTER DATABASE postgres OWNER TO migration_executor; REVOKE CREATE ON SCHEMA public FROM PUBLIC;
@@ -34,4 +28,4 @@ try {
     env: { ...process.env, TRANSCRIPT_CACHE_TEST_CONTAINER: container }, stdio: 'inherit',
   });
   assert.equal(result.status, 0, 'Transcript-cache PostgreSQL integration');
-} finally { execFileSync('docker', ['rm', '-f', container], { stdio: 'ignore' }); }
+} finally { close(); }

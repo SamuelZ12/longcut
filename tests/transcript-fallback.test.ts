@@ -7,7 +7,6 @@ vi.mock('@/lib/transcript-cache', () => ({ assertTranscriptCacheOwner: async () 
 vi.mock('@/lib/initial-analysis-spend', () => ({ withInitialAnalysis: (_operation: unknown, handler: unknown) => handler }));
 vi.mock('@/lib/security-middleware', () => ({ withSecurity: (handler: unknown) => handler, SECURITY_PRESETS: { PAID: {} } }));
 vi.mock('@/lib/youtube-transcript-provider', () => ({ fetchYouTubeTranscript: direct }));
-vi.mock('@/lib/mock-data', () => ({ shouldUseMockData: () => false }));
 vi.mock('@/lib/transcript-spend', () => ({
   transcriptEligibility: async () => ({ allowed: true, tier: 'free', identifiers: ['user:test'] }),
   reserveTranscriptSpend: async () => ({ allowed: true, reservationId: 'test' }),
@@ -24,6 +23,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   direct.mockResolvedValue(null);
   vi.stubGlobal('fetch', upstream);
+  vi.stubEnv('NEXT_PUBLIC_USE_MOCK_DATA', 'false');
   vi.stubEnv('SUPADATA_API_KEY', 'mock-secret');
   vi.spyOn(console, 'info').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -87,5 +87,18 @@ it('keeps direct success free of Supadata calls', async () => {
   direct.mockResolvedValue({ segments: [{ text: 'Hello.', start: 0, duration: 2 }], language: 'en' });
   const response = await POST(request());
   expect(response.status).toBe(200);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it('keeps local sample captions in seconds and stays offline', async () => {
+  vi.stubEnv('NEXT_PUBLIC_USE_MOCK_DATA', 'true');
+  const { transcript, transcriptDuration } = await (await POST(request())).json();
+  expect(transcriptDuration).toBe(2120);
+  expect(transcript[0].start).toBe(0.24);
+  for (const { start, duration } of transcript) {
+    expect(Number.isFinite(start)).toBe(true);
+    expect(duration).toBeGreaterThan(0);
+  }
+  expect(direct).not.toHaveBeenCalled();
   expect(upstream).not.toHaveBeenCalled();
 });

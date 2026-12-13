@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { createClient } from '@/lib/supabase/server';
-import { withSecurity } from '@/lib/security-middleware';
+import { withUser, type Viewer, SECURITY_PRESETS } from '@/lib/security-middleware';
 import { getStripeClient, STRIPE_PRICE_IDS } from '@/lib/stripe-client';
 import {
   createOrRetrieveStripeCustomer,
@@ -32,25 +31,12 @@ const createCheckoutSessionSchema = z.object({
  *   url: string  // Stripe Checkout hosted page URL
  * }
  */
-async function handler(req: NextRequest) {
+async function handler(req: NextRequest, { user, supabase }: Viewer) {
   // Declare variables outside try block so they're accessible in catch block
   let priceId: string | undefined;
   let validatedData: z.infer<typeof createCheckoutSessionSchema> | undefined;
 
   try {
-    // Get authenticated user
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      );
-    }
-
     // Fetch all needed profile data in a single query (PERFORMANCE OPTIMIZATION)
     // This replaces 3-4 sequential queries with 1 batched query, saving ~150-200ms
     const { data: profile, error: profileError } = await supabase
@@ -286,12 +272,4 @@ async function handler(req: NextRequest) {
   }
 }
 
-// Use custom security config without rate limiting for better performance (~100ms savings)
-// Stripe checkout is low-risk: auth + CSRF protection is sufficient
-export const POST = withSecurity(handler, {
-  requireAuth: true,
-  csrfProtection: true,
-  maxBodySize: 1024,
-  allowedMethods: ['POST'],
-  // rateLimit: intentionally omitted for performance
-});
+export const POST = withUser(handler, { ...SECURITY_PRESETS.BILLING, rateLimit: undefined });

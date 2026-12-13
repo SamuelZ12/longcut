@@ -1,335 +1,185 @@
-import { useState, useCallback, useMemo, useEffect } from 'react';
+import { errorMessage } from '../error-message';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { createTranscriptExport, type TranscriptExportFormat, type TranscriptExportMode } from '@/lib/transcript-export';
-import { isProSubscriptionActive, type SubscriptionStatusResponse } from './use-subscription';
-import type { TranscriptSegment, Topic, VideoInfo, TranslationRequestHandler } from '@/lib/types';
-import type { BulkTranslationHandler } from './use-translation';
+import { createTranscriptExport, hasSpeakerMetadata, type TranscriptExportFormat, type TranscriptExportMode } from '@/lib/transcript-export';
+import type { SubscriptionSummary } from '@/lib/subscription-manager';
+import type { TranscriptSegment, Topic, VideoInfo } from '@/lib/types';
+import type { useTranslation } from './use-translation';
+import type { useSubscription } from './use-subscription';
 
-interface UseTranscriptExportOptions {
+interface ExportOptions extends ReturnType<typeof useSubscription> {
   videoId: string | null;
   transcript: TranscriptSegment[];
   topics: Topic[];
   videoInfo: VideoInfo | null;
-  user: any;
-  hasSpeakerData: boolean;
-  subscriptionStatus: SubscriptionStatusResponse | null;
-  isCheckingSubscription: boolean;
-  fetchSubscriptionStatus: (options?: { force?: boolean }) => Promise<SubscriptionStatusResponse | null>;
+  user: { id: string } | null;
   onAuthRequired: () => void;
-  onRequestTranslation: TranslationRequestHandler;
-  onBulkTranslation: BulkTranslationHandler;
-  translationCache: Map<string, string>;
+  translateTranscript: ReturnType<typeof useTranslation>['translateTranscript'];
+}
+
+function restriction({ tier, status, usage }: SubscriptionSummary) {
+  if (tier !== 'pro') return 'free';
+  if (!['active', 'trialing', 'past_due'].includes(status ?? '')) return 'inactive';
+  if (usage.totalRemaining <= 0) return 'exhausted';
+}
+
+const limits = {
+  free: { tooltip: 'Upgrade to Pro to export transcripts', message: null },
+  inactive: {
+    tooltip: 'Reactivate your subscription to export transcripts',
+    message: 'Your subscription is not active. Visit billing to reactivate and continue exporting transcripts.',
+  },
+  exhausted: {
+    tooltip: "You've hit your export limit. Purchase a top-up or wait for reset.",
+    message: "You've hit your export limit. Purchase a top-up or wait for your cycle reset.",
+  },
+};
+
+function download({ blob, filename }: ReturnType<typeof createTranscriptExport>) {
+  const anchor = document.createElement('a');
+  anchor.href = URL.createObjectURL(blob);
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(anchor.href);
 }
 
 export function useTranscriptExport({
-  videoId,
-  transcript,
-  topics,
-  videoInfo,
-  user,
-  hasSpeakerData,
-  subscriptionStatus,
-  isCheckingSubscription,
-  fetchSubscriptionStatus,
-  onAuthRequired,
-  onBulkTranslation,
-  translationCache,
-}: UseTranscriptExportOptions) {
+  videoId, transcript, topics, videoInfo, user, onAuthRequired,
+  subscriptionStatus, isCheckingSubscription, fetchSubscriptionStatus, translateTranscript,
+}: ExportOptions) {
   const router = useRouter();
-
-  const [isExportDialogOpen, setIsExportDialogOpen] = useState(false);
-  const [exportFormat, setExportFormat] = useState<TranscriptExportFormat>('txt');
-  const [exportMode, setExportMode] = useState<TranscriptExportMode>('original');
-  const [targetLanguage, setTargetLanguage] = useState<string>('es'); // Default to Spanish
-  const [includeTimestamps, setIncludeTimestamps] = useState(true);
-  const [includeSpeakers, setIncludeSpeakers] = useState(false);
-  const [exportErrorMessage, setExportErrorMessage] = useState<string | null>(null);
-  const [exportDisableMessage, setExportDisableMessage] = useState<string | null>(null);
-  const [isExportingTranscript, setIsExportingTranscript] = useState(false);
-  const [showExportUpsell, setShowExportUpsell] = useState(false);
-  const [translationProgress, setTranslationProgress] = useState<{
-    completed: number;
-    total: number;
-  } | null>(null);
-
-  useEffect(() => {
-    if (exportFormat === 'srt' && !includeTimestamps) {
-      setIncludeTimestamps(true);
-    }
-  }, [exportFormat, includeTimestamps]);
+  const [panel, setPanel] = useState<'export' | 'upsell' | null>(null);
+  const [format, setFormat] = useState<TranscriptExportFormat>('txt');
+  const [exportMode, setMode] = useState<TranscriptExportMode>('original');
+  const [targetLanguage, setLanguage] = useState('es');
+  const [includeTimestamps, setTimestamps] = useState(true);
+  const [speakerLabels, setSpeakers] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [disableDownloadMessage, setDisabled] = useState<string | null>(null);
+  const [isExporting, setExporting] = useState(false);
+  const [translationProgress, setProgress] = useState<{ completed: number; total: number } | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const hasSpeakerData = useMemo(() => hasSpeakerMetadata(transcript), [transcript]);
+  const includeSpeakers = speakerLabels && hasSpeakerData;
+  const ready = videoId && transcript.length > 0;
 
   useEffect(() => {
-    if (!hasSpeakerData && includeSpeakers) {
-      setIncludeSpeakers(false);
-    }
-  }, [hasSpeakerData, includeSpeakers]);
+    if (!hasSpeakerData) setSpeakers(false);
+  }, [hasSpeakerData]);
 
-  const handleExportDialogOpenChange = useCallback((open: boolean) => {
-    setIsExportDialogOpen(open);
-    if (!open) {
-      setExportErrorMessage(null);
-      setExportDisableMessage(null);
-      // Reset non-essential state
-      setExportMode('original');
-    }
-  }, []);
+  useEffect(() => {
+    setPanel(null);
+    setDisabled(null);
+    setError(null);
+    setExporting(false);
+    setProgress(null);
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [videoId, user?.id, videoInfo?.language]);
 
-  const handleRequestExport = useCallback(async () => {
-    if (!videoId || transcript.length === 0) {
+  const loading = (isExporting && 'Preparing export…') || (isCheckingSubscription && 'Checking export availability…');
+  const reason = subscriptionStatus && restriction(subscriptionStatus);
+  const locked = (!user && 'Sign in to export transcripts') || (reason && limits[reason].tooltip);
+  function buttonState() {
+    if (!ready) return { disabled: true, tooltip: 'Transcript is still loading' };
+    if (loading) return { disabled: true, isLoading: true, tooltip: loading };
+    return locked ? { badgeLabel: 'Pro', tooltip: locked } : { tooltip: 'Export transcript' };
+  }
+
+  async function handleRequestExport() {
+    if (!ready) {
       toast.error('Transcript is still loading. Try again in a few seconds.');
       return;
     }
+    if (!user) return onAuthRequired();
+    await runExport(false);
+  }
 
-    if (!user) {
-      onAuthRequired();
-      return;
-    }
-
-    const status = await fetchSubscriptionStatus();
-    if (!status) {
-      return;
-    }
-
-    if (status.tier !== 'pro') {
-      setShowExportUpsell(true);
-      return;
-    }
-
-    if (!isProSubscriptionActive(status)) {
-      setExportDisableMessage('Your subscription is not active. Visit billing to reactivate and continue exporting transcripts.');
-      setExportErrorMessage(null);
-      setIsExportDialogOpen(true);
-      return;
-    }
-
-    if (status.usage.totalRemaining <= 0) {
-      setExportDisableMessage("You've hit your export limit. Purchase a top-up or wait for your cycle reset.");
-      setExportErrorMessage(null);
-      setIsExportDialogOpen(true);
-      return;
-    }
-
-    setExportDisableMessage(null);
-    setExportErrorMessage(null);
-    setIsExportDialogOpen(true);
-  }, [
-    videoId,
-    transcript.length,
-    user,
-    onAuthRequired,
-    fetchSubscriptionStatus,
-  ]);
-
-  const handleConfirmExport = useCallback(async () => {
-    if (transcript.length === 0) {
-      setExportErrorMessage('Transcript is still loading. Please try again.');
-      return;
-    }
-
-    const status = await fetchSubscriptionStatus();
-    if (!status) {
-      setExportErrorMessage('Unable to verify your subscription. Please try again.');
-      return;
-    }
-
-    if (status.tier !== 'pro') {
-      setShowExportUpsell(true);
-      setIsExportDialogOpen(false);
-      return;
-    }
-
-    if (!isProSubscriptionActive(status)) {
-      setExportDisableMessage('Your subscription is not active. Visit billing to reactivate and continue exporting transcripts.');
-      return;
-    }
-
-    if (status.usage.totalRemaining <= 0) {
-      setExportDisableMessage("You've hit your export limit. Purchase a top-up or wait for your cycle reset.");
-      return;
-    }
-
-    setIsExportingTranscript(true);
-    setExportErrorMessage(null);
-
+  async function runExport(confirm: boolean) {
+    if (!transcript.length) return setError('Transcript is still loading. Please try again.');
+    if (active.current) return;
+    const controller = active.current = new AbortController();
+    const { signal } = controller;
+    setExporting(confirm);
+    setError(null);
     try {
-      let translatedTranscript: string[] = [];
-
-      // Handle translation if required
-      if (exportMode !== 'original') {
-        const translations: string[] = new Array(transcript.length).fill('');
-
-        // 1. Identify missing translations
-        const segmentsToTranslate: { index: number; text: string }[] = [];
-
-        transcript.forEach((segment, index) => {
-           const cacheKey = `transcript:${index}:${targetLanguage}`;
-           if (translationCache.has(cacheKey)) {
-             translations[index] = translationCache.get(cacheKey)!;
-           } else {
-             segmentsToTranslate.push({ index, text: segment.text });
-           }
-        });
-
-        // 2. Request missing translations using bulk API for faster processing
-        if (segmentsToTranslate.length > 0) {
-          const translationMap = await onBulkTranslation(
-            segmentsToTranslate,
-            targetLanguage,
-            'transcript',
-            videoInfo,
-            (completed, total) => setTranslationProgress({ completed, total })
-          );
-
-          // Apply results from bulk translation
-          for (const [index, translation] of translationMap) {
-            translations[index] = translation;
-          }
-
-          setTranslationProgress(null);
-        }
-
-        translatedTranscript = translations;
+      const status = await fetchSubscriptionStatus({ retry: true });
+      signal.throwIfAborted();
+      if (!status) {
+        if (confirm) setError('Unable to verify your subscription. Please try again.');
+        return;
       }
-
-      const { blob, filename } = createTranscriptExport(transcript, {
-        format: exportFormat,
-        exportMode,
-        translatedTranscript,
-        includeSpeakers: includeSpeakers && hasSpeakerData,
-        includeTimestamps: exportFormat === 'srt' ? true : includeTimestamps,
-        videoTitle: videoInfo?.title,
-        videoAuthor: videoInfo?.author,
-        topics,
-      });
-
-      const downloadUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = downloadUrl;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(downloadUrl);
-
+      const limit = restriction(status);
+      if (limit === 'free') return setPanel('upsell');
+      setDisabled((limit && limits[limit].message) ?? null);
+      if (!confirm) return setPanel('export');
+      if (limit) return;
+      const translatedTranscript = exportMode === 'original' ? [] : await translateTranscript(
+        targetLanguage, videoInfo, (completed, total) => { if (!signal.aborted) setProgress({ completed, total }); }, signal,
+      );
+      signal.throwIfAborted();
+      download(createTranscriptExport(transcript, {
+        format, exportMode, translatedTranscript, topics,
+        includeSpeakers, includeTimestamps,
+        videoTitle: videoInfo?.title, videoAuthor: videoInfo?.author,
+      }));
       toast.success('Transcript export started');
-      setIsExportDialogOpen(false);
-      setExportDisableMessage(null);
+      setPanel(null);
       await fetchSubscriptionStatus({ force: true });
     } catch (error) {
+      if (signal.aborted) return;
       console.error('Transcript export failed:', error);
-      const message =
-        error instanceof Error ? error.message : 'Failed to export transcript. Please try again.';
-      setExportErrorMessage(message);
+      setError(errorMessage(error, 'Failed to export transcript. Please try again.'));
       toast.error("We couldn't generate that export. Try again in a moment.");
     } finally {
-      setIsExportingTranscript(false);
+      if (!signal.aborted) {
+        controller.abort();
+        active.current = null;
+        setExporting(false);
+        setProgress(null);
+      }
     }
-  }, [
-    transcript,
-    fetchSubscriptionStatus,
-    exportFormat,
-    exportMode,
-    targetLanguage,
-    includeSpeakers,
-    hasSpeakerData,
-    includeTimestamps,
-    videoInfo,
-    topics,
-    onBulkTranslation,
-    translationCache
-  ]);
+  }
 
-  const handleUpgradeClick = useCallback(() => {
-    router.push('/pricing');
-  }, [router]);
-
-  const exportButtonState = useMemo(() => {
-    if (!videoId || transcript.length === 0) {
-      return {
-        disabled: true,
-        tooltip: 'Transcript is still loading',
-      };
-    }
-
-    if (isExportingTranscript) {
-      return {
-        disabled: true,
-        isLoading: true,
-        tooltip: 'Preparing export…',
-      };
-    }
-
-    if (isCheckingSubscription) {
-      return {
-        disabled: true,
-        isLoading: true,
-        tooltip: 'Checking export availability…',
-      };
-    }
-
-    if (!user) {
-      return {
-        badgeLabel: 'Pro',
-        tooltip: 'Sign in to export transcripts',
-      };
-    }
-
-    if (subscriptionStatus && subscriptionStatus.tier !== 'pro') {
-      return {
-        badgeLabel: 'Pro',
-        tooltip: 'Upgrade to Pro to export transcripts',
-      };
-    }
-
-    if (subscriptionStatus && !isProSubscriptionActive(subscriptionStatus)) {
-      return {
-        badgeLabel: 'Pro',
-        tooltip: 'Reactivate your subscription to export transcripts',
-      };
-    }
-
-    if (subscriptionStatus && subscriptionStatus.usage.totalRemaining <= 0) {
-      return {
-        badgeLabel: 'Pro',
-        tooltip: "You've hit your export limit. Purchase a top-up or wait for reset.",
-      };
-    }
-
+  function panelProps(target: 'export' | 'upsell') {
     return {
-      tooltip: 'Export transcript',
+      open: panel === target,
+      onOpenChange(open: boolean) {
+        setPanel(open ? target : null);
+        if (!open && target === 'export') {
+          setError(null);
+          setDisabled(null);
+          setMode('original');
+        }
+      },
     };
-  }, [
-    videoId,
-    transcript.length,
-    isExportingTranscript,
-    isCheckingSubscription,
-    user,
-    subscriptionStatus,
-  ]);
+  }
 
   return {
-    isExportDialogOpen,
-    exportFormat,
-    exportMode,
-    targetLanguage,
-    includeTimestamps,
-    includeSpeakers,
-    exportErrorMessage,
-    exportDisableMessage,
-    isExportingTranscript,
-    showExportUpsell,
-    exportButtonState,
-    translationProgress,
-    setExportFormat,
-    setExportMode,
-    setTargetLanguage,
-    setIncludeTimestamps,
-    setIncludeSpeakers,
-    setShowExportUpsell,
-    handleExportDialogOpenChange,
     handleRequestExport,
-    handleConfirmExport,
-    handleUpgradeClick,
+    exportButtonState: buttonState(),
+    upsell: {
+      ...panelProps('upsell'),
+      onUpgradeClick: () => router.push('/pricing'),
+    },
+    dialog: {
+      ...panelProps('export'),
+      format, exportMode, targetLanguage, includeSpeakers, includeTimestamps, hasSpeakerData,
+      isExporting, error, disableDownloadMessage, translationProgress, onConfirm: () => runExport(true),
+      videoTitle: videoInfo?.title, willConsumeTopup: subscriptionStatus?.willConsumeTopup,
+      onFormatChange(next: TranscriptExportFormat) {
+        setFormat(next);
+        if (next === 'srt') setTimestamps(true);
+      },
+      onIncludeSpeakersChange: setSpeakers,
+      onIncludeTimestampsChange: setTimestamps,
+      onExportModeChange: setMode,
+      onTargetLanguageChange: setLanguage,
+    },
   };
 }

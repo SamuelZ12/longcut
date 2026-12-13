@@ -1,117 +1,93 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { errorMessage } from '@/lib/error-message';
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { NoteMetadata } from "@/lib/types";
+import type { NoteInput } from "@/lib/types";
 import { enhanceNoteQuote } from "@/lib/notes-client";
 import { toast } from "sonner";
 import { Send, Sparkles, Loader2, RotateCcw, Check, Clock } from "lucide-react";
 import { formatDuration } from "@/lib/utils";
 
-interface NoteEditorProps {
-  selectedText: string;
-  metadata?: NoteMetadata | null;
+interface NoteEditorProps extends NoteInput {
   currentTime?: number;
-  onSave: (payload: { noteText: string; selectedText: string; metadata?: NoteMetadata }) => void;
-  onCancel: () => void;
+  onSave: (note: NoteInput) => Promise<void> | void;
 }
 
-export function NoteEditor({ selectedText, metadata, currentTime, onSave }: NoteEditorProps) {
-  const [originalQuote, setOriginalQuote] = useState(selectedText.trim());
-  const [quoteText, setQuoteText] = useState(selectedText.trim());
+export function NoteEditor({ text, source, sourceId, metadata, currentTime, onSave }: NoteEditorProps) {
+  const originalQuote = text.trim();
+  const [quoteText, setQuoteText] = useState(originalQuote);
+  const [pending, setPending] = useState<Promise<void> | void>();
+  const saving = !!pending;
   const [additionalText, setAdditionalText] = useState("");
-  const [isEnhancing, setIsEnhancing] = useState(false);
+  const [enhancement, setEnhancement] = useState<AbortController | null>(null);
+  const isEnhancing = !!enhancement;
   const [hasEnhanced, setHasEnhanced] = useState(false);
   const [capturedTimestamp, setCapturedTimestamp] = useState<number | null>(null);
 
   useEffect(() => {
-    const trimmed = selectedText.trim();
-    setOriginalQuote(trimmed);
-    setQuoteText(trimmed);
+    setEnhancement(null);
+    setPending(undefined);
+    setQuoteText(text.trim());
     setHasEnhanced(false);
     setAdditionalText("");
     setCapturedTimestamp(null);
-  }, [selectedText]);
+  }, [text, source, sourceId, metadata]);
 
-  const handleCaptureTimestamp = useCallback(() => {
-    if (currentTime !== undefined) {
-      setCapturedTimestamp(currentTime);
-    }
-  }, [currentTime]);
+  // A cleanup result belongs to the exact text that was submitted.
+  useEffect(() => () => enhancement?.abort(), [enhancement]);
 
-  const handleSave = useCallback(() => {
-    const baseQuote = (quoteText || originalQuote).trim();
-    const noteParts: string[] = [];
+  const timestampLabel = capturedTimestamp === null ? metadata?.timestampLabel : formatDuration(capturedTimestamp);
 
-    if (baseQuote.length > 0) {
-      noteParts.push(baseQuote);
-    }
+  function handleSave() {
+    const snippet = quoteText.trim();
+    const noteText = [snippet, additionalText.trim()].filter(Boolean).join("\n\n");
+    if (!noteText) return toast.error("Nothing to save yet");
 
-    if (additionalText.trim().length > 0) {
-      noteParts.push(additionalText.trim());
-    }
-
-    if (noteParts.length === 0) {
-      toast.error("Nothing to save yet");
-      return;
-    }
-
-    // Merge metadata
-    let finalMetadata: NoteMetadata | undefined = metadata ? { ...metadata } : undefined;
-
+    const details = { ...metadata };
     if (capturedTimestamp !== null) {
-      finalMetadata = {
-        ...(finalMetadata || {}),
-        transcript: {
-          ...(finalMetadata?.transcript || {}),
-          start: capturedTimestamp,
-        },
-        timestampLabel: formatDuration(capturedTimestamp),
-      };
+      details.transcript = { start: capturedTimestamp };
+      details.timestampLabel = timestampLabel;
     }
+    details.selectedText = snippet || undefined;
+    const request = onSave({ text: noteText, source, sourceId: sourceId ?? metadata?.chat?.messageId, metadata: details });
+    setPending(request);
+    void request?.catch(() => toast.error("Failed to save note"))
+      .finally(() => setPending(current => current === request ? undefined : current));
+  }
 
-    onSave({
-      noteText: noteParts.join("\n\n"),
-      selectedText: baseQuote || originalQuote,
-      metadata: finalMetadata
-    });
-  }, [additionalText, onSave, originalQuote, quoteText, metadata, capturedTimestamp]);
-
-  const handleEnhance = useCallback(async () => {
-    if (isEnhancing || !quoteText.trim()) {
-      return;
-    }
-
-    setIsEnhancing(true);
+  async function handleEnhance() {
+    const request = new AbortController();
+    setEnhancement(request);
     try {
-      const cleaned = await enhanceNoteQuote(quoteText.trim());
+      const cleaned = await enhanceNoteQuote(quoteText.trim(), request.signal);
+      request.signal.throwIfAborted();
       setQuoteText(cleaned);
       setHasEnhanced(true);
       toast.success("Selected text cleaned");
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Failed to enhance note";
-      toast.error(message);
+      if (!request.signal.aborted) toast.error(errorMessage(error, "Failed to enhance note"));
     } finally {
-      setIsEnhancing(false);
+      setEnhancement(current => current === request ? null : current);
     }
-  }, [isEnhancing, quoteText]);
+  }
 
-  const handleResetQuote = useCallback(() => {
+  function handleResetQuote() {
+    setEnhancement(null);
     setQuoteText(originalQuote);
     setHasEnhanced(false);
-  }, [originalQuote]);
+  }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+    if (!saving && !isEnhancing && e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
       e.preventDefault();
       handleSave();
     }
   };
 
   const hasQuote = quoteText.length > 0;
-  const enhancementDisabled = isEnhancing || !quoteText.trim();
+  const enhancementDisabled = saving || isEnhancing || !quoteText.trim();
 
   return (
     <div className="relative rounded-xl bg-neutral-100 border border-[#ebecee] p-4 animate-in fade-in duration-200 w-full max-w-full">
@@ -129,8 +105,9 @@ export function NoteEditor({ selectedText, metadata, currentTime, onSave }: Note
 
           <div className="border-l-2 border-primary/40 bg-white/60 pl-3 pr-3 py-2 mb-3">
             <Textarea
+              disabled={saving}
               value={quoteText}
-              onChange={(e) => setQuoteText(e.target.value)}
+              onChange={event => { setEnhancement(null); setQuoteText(event.target.value); }}
               onKeyDown={handleKeyDown}
               placeholder="Edit the snippet before saving"
               className="resize-none border-none bg-transparent px-1 py-0 text-sm text-foreground/90 leading-relaxed focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:border-none whitespace-pre-wrap break-words min-h-[72px]"
@@ -162,6 +139,7 @@ export function NoteEditor({ selectedText, metadata, currentTime, onSave }: Note
             {hasEnhanced ? (
               <button
                 type="button"
+                disabled={saving}
                 onClick={handleResetQuote}
                 className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
               >
@@ -174,16 +152,14 @@ export function NoteEditor({ selectedText, metadata, currentTime, onSave }: Note
               </span>
             )}
           </div>
+          <div className="text-[11px] uppercase tracking-[0.17em] text-muted-foreground/80 mb-1 mt-4">
+            Your Note
+          </div>
         </>
       )}
 
-      {hasQuote && (
-         <div className="text-[11px] uppercase tracking-[0.17em] text-muted-foreground/80 mb-1 mt-4">
-            Your Note
-         </div>
-      )}
-
       <Textarea
+        disabled={saving}
         value={additionalText}
         onChange={(e) => setAdditionalText(e.target.value)}
         onKeyDown={handleKeyDown}
@@ -198,17 +174,17 @@ export function NoteEditor({ selectedText, metadata, currentTime, onSave }: Note
            type="button"
            variant="ghost"
            size="sm"
-           onClick={handleCaptureTimestamp}
+           disabled={saving}
+           onClick={() => setCapturedTimestamp(currentTime ?? capturedTimestamp)}
            className="text-xs text-muted-foreground hover:text-primary gap-1 px-2 h-7"
          >
             <Clock className="w-3.5 h-3.5" />
-            {capturedTimestamp !== null
-              ? `Timestamp: ${formatDuration(capturedTimestamp)}`
-              : (metadata?.timestampLabel ? `Timestamp: ${metadata.timestampLabel}` : "Capture Timestamp")}
+            {timestampLabel ? `Timestamp: ${timestampLabel}` : "Capture Timestamp"}
          </Button>
 
          <Button
             type="button"
+            disabled={saving || isEnhancing}
             onClick={handleSave}
             size="icon"
             className="rounded-full h-8 w-8 ml-auto"

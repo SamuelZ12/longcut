@@ -33,4 +33,5 @@ const nextConfig: NextConfig = {
 export default nextConfig;
 
 import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
-initOpenNextCloudflareForDev();
+// Build workers must not compete for the local Miniflare SQLite cache.
+if (process.env.NODE_ENV === "development") initOpenNextCloudflareForDev();

@@ -6,11 +6,10 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
 }) }));
 vi.mock('@/lib/audit-logger', () => ({
   AuditLogger: { logSecurityEvent: vi.fn(), logRateLimitExceeded: vi.fn() },
-  AuditAction: { UNAUTHORIZED_ACCESS: 'UNAUTHORIZED_ACCESS' },
 }));
 
 import { GET } from '@/app/api/csrf-token/route';
-import { validateCSRF } from '@/lib/csrf-protection';
+import { validateCSRF, validateCSRFToken } from '@/lib/csrf-protection';
 
 describe('/api/csrf-token', () => {
   it('gives a guest a token that passes CSRF validation', async () => {
@@ -26,4 +25,13 @@ describe('/api/csrf-token', () => {
     });
     expect(await validateCSRF(post)).toEqual({ valid: true });
   });
+});
+
+it('requires both token copies with exactly 64 equal characters', () => {
+  const good = 'a'.repeat(64);
+  for (const left of [null, '', 'a', good, good + 'a']) {
+    for (const right of [null, '', 'a', good, good + 'a', 'b'.repeat(64)]) {
+      expect(validateCSRFToken(left, right)).toBe(left === good && right === good);
+    }
+  }
 });

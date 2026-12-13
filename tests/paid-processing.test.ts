@@ -2,12 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const state = vi.hoisted(() => ({
-  cache: null as any, cacheError: null as any, targetedCacheError: null as any,
+  counted: false, cache: null as any, cacheError: null as any, targetedCacheError: null as any,
   limiterError: null as any, limiterAllowed: true, guestError: null as any,
   profileError: null as any, usageError: null as any, saveError: null as any,
-  creditError: null as any, user: null as any, authError: null as any,
+  imageBalance: null as number | null, quotaLost: false, creditError: null as any, user: null as any, authError: null as any,
   throwConnection: false, guestUsed: false,
-  upstream: vi.fn(), topics: vi.fn(), themes: vi.fn(), text: vi.fn(), rpc: vi.fn(),
+  link: vi.fn(), upstream: vi.fn(), topics: vi.fn(), themes: vi.fn(), text: vi.fn(), rpc: vi.fn(),
 }));
 
 vi.mock('next/headers', () => ({
@@ -15,25 +15,37 @@ vi.mock('next/headers', () => ({
   cookies: async () => ({ get: () => undefined }),
 }));
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
-  auth: { getUser: async () => ({ data: { user: state.user }, error: state.authError }) },
+  auth: { getUser: async () => {
+    if (state.authError instanceof Error) throw state.authError;
+    return { data: { user: state.user }, error: state.authError };
+  } },
   from: (table: string) => {
     let single = false;
     const result = () => {
       if (state.throwConnection) throw new Error('connection refused secret request body');
-      if (table === 'video_analyses') return { data: single ? state.cache : [], error: (single && state.targetedCacheError) || state.cacheError };
-      if (table === 'profiles') return { data: { id: 'user-1', subscription_tier: 'free', topup_credits: 0 }, error: state.profileError };
+      if (table === 'video_analyses') {
+        const row = single && typeof state.cache === 'function' ? state.cache() : state.cache;
+        return { data: single ? row : [], error: (single && state.targetedCacheError) || state.cacheError };
+      }
+      if (table === 'user_videos') return { data: null, error: state.saveError };
+      if (table === 'video_generations') return { data: state.counted ? { id: 'prior' } : null, error: null };
+      if (table === 'profiles') return { data: { id: 'user-1', subscription_tier: state.imageBalance === null ? 'free' : 'pro', topup_credits: 0 }, error: state.profileError };
       return { data: null, error: null };
     };
     const query: any = { then: (resolve: any, reject: any) => Promise.resolve().then(result).then(resolve, reject) };
-    for (const method of ['select', 'eq', 'gte', 'lte', 'or', 'limit', 'upsert']) query[method] = () => query;
+    for (const method of ['select', 'eq', 'gte', 'lte', 'or', 'limit']) query[method] = () => query;
+    query.upsert = (...args: unknown[]) => { state.link(...args); return query; };
     query.maybeSingle = query.single = () => { single = true; return query; };
     return query;
   },
-  rpc: async (name: string) => {
-    state.rpc(name);
-    if (name === 'get_usage_breakdown') return { data: [], error: state.usageError };
+  rpc: async (name: string, params: unknown) => {
+    state.rpc(name, params);
+    if (name === 'get_usage_breakdown' || name === 'get_image_usage_breakdown') return { data: [], error: state.usageError };
     if (name === 'insert_video_analysis_server') return { data: 'saved-id', error: state.saveError };
-    if (name === 'consume_video_credit_atomically') return { data: { allowed: true, generation_id: 'generation-id' }, error: state.creditError };
+    if (name === 'consume_video_credit_atomically' || name === 'consume_image_credit_atomically') {
+      const data = state.quotaLost ? { allowed: false, reason: 'LIMIT_REACHED' } : { allowed: true, generation_id: 'generation-id' };
+      return { data: { ...data, base_remaining: state.imageBalance }, error: state.creditError };
+    }
     throw new Error(`Unexpected RPC ${name}`);
   },
 }) }));
@@ -59,8 +71,7 @@ vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
 vi.mock('@/lib/ai-processing', () => ({ generateTopicsFromTranscript: state.topics, generateThemesFromTranscript: state.themes }));
 vi.mock('@/lib/ai-client', () => ({ generateAIResponse: state.text }));
 vi.mock('@/lib/youtube-transcript-provider', () => ({ fetchYouTubeTranscript: async () => null }));
-vi.mock('@/lib/mock-data', () => ({ shouldUseMockData: () => false }));
-vi.mock('@/lib/translation', () => ({ getTranslationClient: state.upstream }));
+vi.mock('@/lib/translation', () => ({ translateBatch: state.upstream }));
 vi.mock('@/lib/audit-logger', () => ({ AuditLogger: { logRateLimitExceeded: vi.fn() } }));
 vi.mock('@/lib/csrf-protection', () => ({
   validateCSRF: async () => ({ valid: true }), getCSRFTokenFromCookie: () => 'test',
@@ -75,6 +86,7 @@ vi.mock('@/app/v/[slug]/video-page-client', () => ({ VideoPageClient: () => null
 import { POST as cache } from '@/app/api/check-video-cache/route';
 import { GET as checkLimit } from '@/app/api/check-limit/route';
 import { POST as transcript } from '@/app/api/transcript/route';
+import { GET as imageLimit } from '@/app/api/image-limit/route';
 import { POST as analysis } from '@/app/api/video-analysis/route';
 import { POST as summary } from '@/app/api/generate-summary/route';
 import { POST as topics } from '@/app/api/generate-topics/route';
@@ -85,7 +97,8 @@ import { POST as chat } from '@/app/api/chat/route';
 import { POST as image } from '@/app/api/generate-image/route';
 import { POST as enhance } from '@/app/api/notes/enhance/route';
 import { POST as translate } from '@/app/api/translate/route';
-import VideoPage from '@/app/v/[slug]/page';
+import VideoPage, { generateMetadata } from '@/app/v/[slug]/page';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { ServiceUnavailable } from '@/components/service-unavailable';
 
 const payload = {
@@ -105,9 +118,9 @@ const noPaidCalls = () => {
   expect(state.text).not.toHaveBeenCalled();
 };
 beforeEach(() => {
-  Object.assign(state, { cache: null, cacheError: null, targetedCacheError: null, limiterError: null,
+  Object.assign(state, { counted: false, cache: null, cacheError: null, targetedCacheError: null, limiterError: null,
     limiterAllowed: true, guestError: null, profileError: null, usageError: null, saveError: null,
-    creditError: null, user: null, authError: null, throwConnection: false, guestUsed: false });
+    imageBalance: null, quotaLost: false, creditError: null, user: null, authError: null, throwConnection: false, guestUsed: false });
   vi.clearAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   state.topics.mockResolvedValue({ topics: [], candidates: [], modelUsed: 'test' });
@@ -115,6 +128,7 @@ beforeEach(() => {
   state.text.mockResolvedValue({ content: '{"takeaways":[]}' });
   state.upstream.mockImplementation(async () => Response.json({ content: [{ text: 'A useful insight.', offset: 0, duration: 10 }] }));
   vi.stubGlobal('fetch', state.upstream);
+  vi.stubEnv('NEXT_PUBLIC_USE_MOCK_DATA', 'false');
   vi.stubEnv('SUPADATA_API_KEY', 'local-mock-key');
   vi.stubEnv('SUPADATA_SPEND_POLICY', 'native-v1');
 });
@@ -126,6 +140,23 @@ describe('cache and public-page classification', () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
     expect((await VideoPage({ params: Promise.resolve({ slug: 'test-abcdefghijk' }) })).type).toBe(ServiceUnavailable);
+    noPaidCalls();
+  });
+  it.each(['Short overview', { content: 'Short overview' }])('keeps shared video markup and metadata for %j', async summary => {
+    state.cache = {
+      youtube_id: 'abcdefghijk', title: 'Test', author: 'Example', duration: 3661,
+      transcript: payload.transcript, summary, topics: [{ title: 'One useful idea' }],
+    };
+    const params = Promise.resolve({ slug: 'test-abcdefghijk' });
+    const html = renderToStaticMarkup(await VideoPage({ params }));
+    expect(html).toContain('<h1>Test</h1><p>By Example</p>');
+    expect(html).toContain('<li>One useful idea</li>');
+    expect(html).toContain('<p>A useful insight.</p>');
+    expect(html).toContain('"duration":"PT1H1M1S"');
+    expect(html).toContain('"articleBody":"A useful insight."');
+    expect(await generateMetadata({ params })).toMatchObject({
+      description: 'Short overview', alternates: { canonical: 'https://longcut.ai/v/test-abcdefghijk' },
+    });
     noPaidCalls();
   });
   it('handles thrown connection failures', async () => {
@@ -145,6 +176,67 @@ describe('cache and public-page classification', () => {
 });
 
 describe('paid admission', () => {
+  it('authenticates and validates translation requests before calling a model', async () => {
+    const send = (texts: unknown) => translate(request('translate', { texts } as any));
+    expect((await send(['test'])).status).toBe(401);
+    state.user = { id: 'signed-in' };
+    expect((await send([123])).status).toBe(400);
+    expect((await send(Array(10001).fill('row'))).status).toBe(400);
+    expect(await (await send([])).json()).toEqual({ translations: [] });
+    noPaidCalls();
+  });
+
+  it('limits simultaneous translation work and preserves order even when groups finish out of order', async () => {
+    state.user = { id: 'signed-in' };
+    const texts = Array.from({ length: 716 }, (_, i) => String(i));
+    let active = 0;
+    let peak = 0;
+    const received: number[] = [];
+    state.upstream.mockImplementation(async (rows: string[], language: string) => {
+      received.push(rows.length);
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, rows[0] === '0' ? 14 : 2));
+      active--;
+      return rows.map(text => language + '-' + text);
+    });
+    const response = await translate(request('translate', { texts } as any));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ translations: texts.map(text => 'zh-CN-' + text) });
+    expect(received).toEqual([100, 100, 100, 100, 100, 100, 100, 16]);
+    expect(peak).toBeLessThanOrEqual(6);
+  });
+
+  it('keeps all four takeaways when the model overflows a clock component', async () => {
+    state.text.mockResolvedValue(JSON.stringify(['00:60', '02:76', '1:60:02', '90m3s'].map((timestamp, i) => ({
+      label: `Idea ${i}`, insight: 'Details', timestamps: [timestamp],
+    }))));
+    const response = await summary(request('generate-summary'));
+    expect(response.status).toBe(200);
+    expect((await response.json()).summaryContent).toBe([
+      '## Key takeaways', '- **Idea 0**: Details [01:00]', '- **Idea 1**: Details [03:16]',
+      '- **Idea 2**: Details [02:00:02]', '- **Idea 3**: Details [01:30:03]',
+    ].join('\n'));
+  });
+
+  it.each(['wrapped', 'encoded', 'truncated'])('recovers %s takeaways with one model call', async style => {
+    const items = Array.from({ length: 4 }, (_, i) => ({
+      label: `  Idea  ${i}  `, insight: 'A "quote".', timestamps: [`00:0${i}`],
+    }));
+    const replies = {
+      wrapped: JSON.stringify({ items: items.map(({ label, insight, timestamps }) =>
+        ({ title: label, description: insight, timestamp: timestamps[0] })) }),
+      encoded: JSON.stringify(items.map(item => JSON.stringify(item))),
+      truncated: JSON.stringify(items).slice(0, -1) + ',{"label":"unfinished',
+    };
+    state.text.mockResolvedValue(replies[style as keyof typeof replies]);
+    const response = await summary(request('generate-summary'));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      summaryContent: ['## Key takeaways', ...items.map((_, i) => `- **Idea ${i}**: A "quote". [00:0${i}]`)].join('\n'),
+    });
+    expect(state.text).toHaveBeenCalledOnce();
+  });
+
   it.each(['minimax', 'grok', 'gemini'])('chat uses one mocked network dispatch through the real %s adapter/registry for optional enrichment', async provider => {
     const actual = await vi.importActual<typeof import('@/lib/ai-client')>('@/lib/ai-client');
     vi.stubEnv('AI_PROVIDER', provider);
@@ -176,6 +268,14 @@ describe('paid admission', () => {
     const response = await chat(request('chat', { ...payload, message: 'Explain this insight' } as any));
     expect(await response.json()).toMatchObject({ content: 'A useful insight [00:00].', citations: [{ number: 1 }] });
     expect(state.text).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains escaped quotes and line breaks when only the follow-ups were truncated', async () => {
+    const answer = 'She said "look closely".\nSee [00:05] for the next part.';
+    state.text.mockResolvedValue(`{"answer":${JSON.stringify(answer)},"followUpQuestions":["Unfinished`);
+    const response = await chat(request('chat', { ...payload, message: 'What did she say?' } as any));
+    expect(await response.json()).toMatchObject({ content: answer, citations: [{ number: 1 }] });
+    expect(state.text).toHaveBeenCalledOnce();
   });
 
   it('rejects chat-shaped forged standalone questions without an initial flow', async () => {
@@ -236,6 +336,31 @@ describe('paid admission', () => {
     expect((await checkLimit(new NextRequest('http://localhost/api/check-limit'))).status).toBe(503);
     noPaidCalls();
   });
+  it('does not switch a signed-in analysis to guest billing after admission', async () => {
+    state.user = { id: 'user-1' };
+    state.rpc.mockImplementation((operation) => {
+      if (operation === 'claim_initial_analysis_operation') {
+        state.user = null;
+        state.authError = failure;
+      }
+    });
+    try {
+      expect((await analysis(request('video-analysis'))).status).toBe(503);
+      expect(state.rpc).toHaveBeenCalledWith('claim_initial_analysis_operation', expect.anything());
+      expect(state.rpc).not.toHaveBeenCalledWith('guest_usage_server', expect.anything());
+      noPaidCalls();
+    } finally {
+      state.rpc.mockReset();
+    }
+  });
+
+  it('does not return a guest image allowance during an auth outage', async () => {
+    state.authError = failure;
+    const response = await imageLimit(new NextRequest('http://localhost/api/image-limit'));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE', retryable: true });
+  });
+
   it('denies targeted cache failure even after preflight succeeds', async () => {
     state.targetedCacheError = failure;
     expect((await analysis(request('video-analysis'))).status).toBe(503);
@@ -258,6 +383,32 @@ describe('paid admission', () => {
     expect((await analysis(request('video-analysis'))).status).toBe(200);
     noPaidCalls();
   });
+  it.each([false, true])('charges for a saved video only on first access this period (counted=%s)', async counted => {
+    state.user = { id: 'user-1' };
+    state.counted = counted;
+    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [], title: 'Test' };
+    const response = await analysis(request('video-analysis'));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ cached: true, videoDbId: 'cached-id' });
+    // Another request may already have replaced the cached transcript or summary.
+    expect(state.rpc).not.toHaveBeenCalledWith('insert_video_analysis_server', expect.anything());
+    const charges = state.rpc.mock.calls.filter(([name]) => name === 'consume_video_credit_atomically');
+    expect(charges).toHaveLength(counted ? 0 : 1);
+    if (!counted) expect(charges[0][1]).toMatchObject({
+      p_user_id: 'user-1', p_identifier: 'user:user-1', p_youtube_id: payload.videoId, p_video_id: 'cached-id',
+      p_counted: true, p_subscription_tier: 'free', p_base_limit: 3,
+    });
+    noPaidCalls();
+  });
+  it('does not charge for a cached video when its library link could not be saved', async () => {
+    state.user = { id: 'user-1' };
+    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [], title: 'Test' };
+    state.saveError = failure;
+    expect((await analysis(request('video-analysis'))).status).toBe(503);
+    expect(state.rpc).not.toHaveBeenCalledWith('consume_video_credit_atomically', expect.anything());
+    noPaidCalls();
+  });
+
   it('keeps free cache reads working when admission persistence fails', async () => {
     state.limiterError = failure;
     expect((await cache(request('check-video-cache'))).status).toBe(200);
@@ -300,4 +451,353 @@ describe('paid admission', () => {
     await transcript(request('transcript'));
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(failure.message);
   });
+});
+
+it('can check a saved ID without returning a transcript or mistaking a failed lookup for a miss', async () => {
+  state.user = { id: 'viewer' };
+  const probe = () => {
+    const req = request('check-video-cache');
+    req.headers.set('Prefer', 'return=minimal');
+    return cache(req);
+  };
+  expect(await (await probe()).json()).toEqual({ status: 'absent', cached: false, videoId: payload.videoId });
+  state.cache = { id: 'saved', transcript: payload.transcript, topics: [], title: 'Test' };
+  expect(await (await probe()).json()).toEqual({ status: 'found', cached: true, videoId: payload.videoId });
+  expect(state.link).not.toHaveBeenCalled();
+  expect(await (await cache(request('check-video-cache'))).json()).toMatchObject({
+    videoId: payload.videoId, transcript: payload.transcript, videoDbId: 'saved',
+  });
+  expect(state.link).toHaveBeenCalledOnce();
+  state.cacheError = failure;
+  expect((await probe()).status).toBe(503);
+  noPaidCalls();
+});
+
+it('can request a theme for a saved video without an author or thumbnail', async () => {
+  state.cache = {
+    id: 'saved', transcript: payload.transcript, topics: [], title: 'Test', duration: 10,
+    author: null, thumbnail_url: null,
+  };
+  const cached = await (await cache(request('check-video-cache'))).json();
+  const input = { ...payload, videoInfo: cached.videoInfo, theme: 'New topic' };
+  expect((await analysis(request('video-analysis', input))).status).toBe(200);
+  expect(state.topics).toHaveBeenCalledOnce();
+});
+
+it('adds numeric durations when merging old stored captions', async () => {
+  state.cache = { id: 'saved', title: 'Test', transcript: [
+    { start: '0', duration: '2', text: 'The first' },
+    { start: '2', duration: '3', text: 'sentence' },
+  ] };
+  const response = await cache(request('check-video-cache'));
+  expect((await response.json()).transcript).toEqual([{ start: 0, duration: 5, text: 'The first sentence' }]);
+});
+
+it('keeps the original rows when a highlight has caption coordinates', async () => {
+  const transcript = [
+    { start: 0, duration: 2, text: 'The first' },
+    { start: 2, duration: 3, text: 'sentence' },
+  ];
+  state.cache = { id: 'saved', title: 'Test', transcript,
+    topics: [{ segments: [{ startSegmentIdx: 1, endSegmentIdx: 1, startCharOffset: 1 }] }],
+  };
+  const response = await cache(request('check-video-cache'));
+  const saved = await response.json();
+  expect(saved.transcript).toEqual(transcript);
+  expect(saved.transcript[saved.topics[0].segments[0].startSegmentIdx].text).toBe('sentence');
+});
+
+it('uses the language of cached captions for a themed request', async () => {
+  state.cache = { id: 'saved', transcript: payload.transcript, topics: [{ title: 'Saved' }], language: 'es', title: 'Saved', duration: 10 };
+  const input = { ...payload, videoInfo: { ...payload.videoInfo, language: 'en' }, theme: 'Topic' };
+  expect((await analysis(request('video-analysis', input))).status).toBe(200);
+  expect(state.topics).toHaveBeenCalledWith(payload.transcript, expect.objectContaining({ language: 'es' }));
+});
+
+it.each([[], { title: 'invalid' }].map(topics => ({ topics })))('requires admission if saved topics change to $topics', async ({ topics }) => {
+  const saved = { id: 'saved', transcript: payload.transcript, topics: [{ title: 'Cached' }], title: 'Test', duration: 10 };
+  state.cache = vi.fn().mockReturnValueOnce(saved).mockReturnValue({ ...saved, topics });
+  const input = { ...payload, theme: 'New topic' };
+  const req = request('video-analysis', input);
+  req.headers.delete('x-analysis-flow');
+  const response = await analysis(req);
+  expect(response.status).toBe(409);
+  expect(state.cache).toHaveBeenCalledTimes(2);
+  noPaidCalls();
+});
+
+it.each(['cached', 'new', 'image'])('returns the quota response if another request used the last %s credit', async kind => {
+  state.user = { id: 'user-1' };
+  state.quotaLost = true;
+  if (kind === 'cached') state.cache = { id: 'saved', title: 'Test', transcript: payload.transcript, topics: [{}] };
+  vi.stubEnv('GEMINI_API_KEY', 'local-mock-key');
+  state.upstream.mockResolvedValueOnce(Response.json({ contents: [{ parts: [{ inlineData: { data: 'fake' } }] }] }));
+  try {
+    const response = await (kind === 'image' ? image : analysis)(request(kind));
+    expect(response.status).toBe(429);
+    const body = await response.json();
+    expect(body.reason ?? body.code).toBe('LIMIT_REACHED');
+    expect(body.remaining).toBe(0);
+    expect(body.imageUrl).toBeUndefined();
+    expect(state.themes).not.toHaveBeenCalled();
+    expect(state.rpc.mock.calls.filter(([name]) => name.startsWith('consume_'))).toHaveLength(1);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('reports the image balance after all concurrent credit writes', async () => {
+  state.user = { id: 'user-1' };
+  state.imageBalance = 97;
+  vi.stubEnv('GEMINI_API_KEY', 'local-mock-key');
+  state.upstream.mockResolvedValueOnce(Response.json({ contents: [{ parts: [{ inlineData: { data: 'fake' } }] }] }));
+  try {
+    const response = await image(request('generate-image'));
+    expect(await response.json()).toMatchObject({ remaining: 97, limit: 100 });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('keeps vendor keys and error bodies out of image URLs and browser responses', async () => {
+  state.user = { id: 'user-1' };
+  vi.stubEnv('GEMINI_API_KEY', 'local-mock-key');
+  const upstream = new Response('private upstream diagnostics', { status: 503 });
+  state.upstream.mockResolvedValueOnce(upstream);
+  try {
+    const response = await image(request('generate-image'));
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Failed to generate image' });
+    const [url, init] = state.upstream.mock.calls[0];
+    expect.soft(init.redirect).toBe('error');
+    expect.soft(upstream.bodyUsed).toBe(true);
+    expect(String(url)).not.toContain('local-mock-key');
+    expect(new Headers(init.headers).get('x-goog-api-key')).toBe('local-mock-key');
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private upstream diagnostics');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each(['image', 'chat', 'translate'] as const)('does not misclassify a late auth outage on %s', async route => {
+  state.user = { id: 'user-1' };
+  state.rpc.mockImplementation(name => {
+    if (name === 'get_usage_breakdown') {
+      state.user = null;
+      state.authError = failure;
+    }
+  });
+  try {
+    const body = { ...payload, message: 'Question' };
+    const response = await { chat, image, translate }[route](request(route, body));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE', retryable: true });
+    noPaidCalls();
+  } finally {
+    state.rpc.mockReset();
+  }
+});
+
+it('a rejected authentication lookup is still a dependency outage', async () => {
+  const { requestUser } = await import('@/lib/request-identity');
+  const { createClient } = await import('@/lib/supabase/server');
+  state.authError = new Error('sensitive transport detail');
+  await expect(requestUser(await createClient())).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
+});
+
+it('returns a retryable failure if the second chat limiter fails', async () => {
+  state.rpc.mockImplementation((name, args) => {
+    if (name === 'check_rate_limit_server' && args.p_key.includes('ratelimit:chat:')) state.limiterError = failure;
+  });
+  try {
+    const input = { ...payload, message: 'Question' };
+    const response = await chat(request('chat', input));
+    expect(response.status).toBe(503);
+    noPaidCalls();
+  } finally {
+    state.rpc.mockReset();
+  }
+});
+
+it('keeps a temporary subscription read failure retryable', async () => {
+  state.user = { id: 'user-1' };
+  state.profileError = failure;
+  const { GET } = await import('@/app/api/subscription/status/route');
+  const result = await GET(new NextRequest('http://localhost/api/subscription/status'));
+  expect(result.status).toBe(503);
+  expect(await result.json()).toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE', retryable: true });
+});
+
+it('applies the general paid limit once before checking a plan', async () => {
+  const { AuditLogger } = await import('@/lib/audit-logger');
+  state.user = { id: 'user-1' };
+  state.limiterAllowed = false;
+  const input = { ...payload, message: 'Question' };
+  const response = await chat(request('chat', input));
+  expect(response.status).toBe(429);
+  expect(state.rpc.mock.calls.map(([name]) => name)).toEqual(['check_rate_limit_server']);
+  expect(AuditLogger.logRateLimitExceeded).toHaveBeenCalledOnce();
+  noPaidCalls();
+});
+
+it('keeps query parameters out of denial audits', async () => {
+  const { AuditLogger } = await import('@/lib/audit-logger');
+  state.limiterAllowed = false;
+  const response = await chat(request('chat?video=private&token=secret'));
+  expect(response.status).toBe(429);
+  expect(AuditLogger.logRateLimitExceeded).toHaveBeenCalledWith('/api/chat');
+});
+
+it('retries a returned foreign key error after a new profile becomes available', async () => {
+  const { saveVideoAnalysisWithRetry } = await import('@/lib/video-save-utils');
+  const { createClient } = await import('@/lib/supabase/server');
+  vi.useFakeTimers();
+  try {
+    state.saveError = { code: '23503', message: 'violates foreign key constraint' };
+    const saved = saveVideoAnalysisWithRetry(await createClient(), {
+      youtubeId: 'abcdefghijk', title: 'Example', author: null, thumbnailUrl: null,
+      duration: 10, transcript: [], topics: [], userId: 'viewer',
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    state.saveError = null;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await saved).toMatchObject({ success: true, videoId: 'saved-id' });
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it('rejects malformed bodies before dispatching any model', async () => {
+  const { POST: metadata } = await import('@/app/api/video-info/route');
+  state.user = { id: 'user-1' };
+  const responses = [];
+  for (const [name, handler] of Object.entries({ image, chat, translate, metadata })) {
+    const req = new NextRequest('http://localhost/api/' + name, { method: 'POST', body: '{' });
+    responses.push((await handler(req)).status);
+  }
+  expect(responses).toEqual([400, 400, 400, 400]);
+  expect((await metadata(new NextRequest('http://localhost/api/video-info', {
+    method: 'POST', body: JSON.stringify({ url: 42 }),
+  }))).status).toBe(400);
+  noPaidCalls();
+});
+
+it('does not dispatch canceled or padded note enhancements', async () => {
+  state.user = { id: 'user-1' };
+  function input(quote: string, signal?: AbortSignal) {
+    return new NextRequest('http://localhost/api/notes/enhance', {
+      method: 'POST', signal, body: JSON.stringify({ quote }),
+    });
+  }
+  expect((await enhance(input('                a '))).status).toBe(400);
+  expect((await enhance(input('The full selected quote.', AbortSignal.abort()))).ok).toBe(false);
+  noPaidCalls();
+});
+
+it('does not spend an image credit when the caller leaves before the upstream reply', async () => {
+  state.user = { id: 'user-1' };
+  const controller = new AbortController();
+  vi.stubEnv('GEMINI_API_KEY', 'local-mock-key');
+  state.upstream.mockImplementationOnce(async () => {
+    controller.abort();
+    return Response.json({ contents: [{ parts: [{ inlineData: { data: 'unused' } }] }] });
+  });
+  try {
+    const req = new NextRequest(request('generate-image'), { signal: controller.signal });
+    expect((await image(req)).ok).toBe(false);
+    expect(state.upstream.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(state.rpc).not.toHaveBeenCalledWith('consume_image_credit_atomically', expect.anything());
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('preserves a code example inside a complete answer with truncated suggestions through MiniMax', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/ai-client')>('@/lib/ai-client');
+  vi.stubEnv('AI_PROVIDER', 'minimax');
+  vi.stubEnv('MINIMAX_API_KEY', 'local-test');
+  const answer = 'Read [00:00].\n```js\nconst sample = "[value]";\n```';
+  const content = '{"answer":' + JSON.stringify(answer) + ',"followUpQuestions":["unfinished';
+  const network = vi.fn(async () => Response.json({ choices: [{ message: { content } }] }));
+  vi.stubGlobal('fetch', network);
+  state.text.mockImplementation(actual.generateAIResponse);
+  try {
+    const response = await chat(request('chat', Object.assign({ message: 'Question' }, payload)));
+    expect(await response.json()).toMatchObject({ content: answer, citations: [{ number: 1 }] });
+    expect(network).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('never returns an empty chat answer for a whitespace-only completion', async () => {
+  state.text.mockResolvedValue(JSON.stringify({ answer: '   ' }));
+  const response = await chat(request('chat', Object.assign({ message: 'Question' }, payload)));
+  expect((await response.json()).content.trim()).not.toBe('');
+  expect(state.text).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['prose', 'Here is your result:\n\x60\x60\x60json\n{"answer":"See [00:00].","followUpQuestions":["Why?","How?"]}\n\x60\x60\x60'],
+  ['invalid clock', '{"answer":"See [00:00].","timestamps":["100:00:00"]}'],
+  ['broken follow-ups', '{"answer":"See [00:00].","followUpQuestions":["Why?" "How?"]}'],
+])('keeps a complete chat answer despite %s', async (kind, text) => {
+  state.text.mockResolvedValue(text);
+  const response = await chat(request('chat', { ...payload, message: 'What happened?' } as any));
+  const data = await response.json();
+  expect(data).toMatchObject({ content: 'See [00:00].', citations: [{ number: 1 }] });
+  if (kind === 'prose') expect(data.followUpQuestions).toEqual(['Why?', 'How?']);
+  expect(state.text).toHaveBeenCalledOnce();
+});
+
+it('normalizes indexed times without moving stored caption coordinates', async () => {
+  state.cache = { id: 'saved', title: 'Test',
+    topics: [null, { segments: [null, { startSegmentIdx: 0, endSegmentIdx: 0 }] }],
+    transcript: [{ text: ' Keep my spacing ', start: '2', duration: '3' }],
+  };
+  const response = await cache(request('check-video-cache'));
+  expect(await response.json()).toMatchObject({
+    transcript: [{ text: ' Keep my spacing ', start: 2, duration: 3 }],
+  });
+});
+
+it.each([
+  { topics: { title: 'invalid' }, transcript: payload.transcript },
+  { topics: [{ title: 'Saved' }], transcript: [{ text: 'Another track.', start: 0, duration: 10 }] },
+])('does not link or charge for an unusable saved analysis', async saved => {
+  state.user = { id: 'user-1' };
+  state.cache = { id: 'saved', title: 'Test', ...saved };
+  const response = await analysis(request('video-analysis'));
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ noCreditsUsed: true });
+  expect(state.link).not.toHaveBeenCalled();
+  expect(state.rpc.mock.calls.map(([name]) => name)).not.toContain('consume_video_credit_atomically');
+  noPaidCalls();
+});
+
+it.each(['', 'Invalid', '{"answer":" "}'])('marks an unusable model answer for Retry (%s)', async text => {
+  state.text.mockResolvedValue(text);
+  const response = await chat(request('chat', { ...payload, message: 'Question?' } as any));
+  expect(response.status).toBe(200);
+  expect(response.headers.get('X-Chat-Fallback')).toBe('1');
+  expect(await response.json()).toMatchObject({ content: expect.any(String), citations: [] });
+});
+
+it('keeps usable quote text when the model supplies an impossible time', async () => {
+  state.text.mockResolvedValue(JSON.stringify([{ title: 'Intro', quote: 'Original words.', timestamp: '02:76' }]));
+  const { POST } = await import('@/app/api/top-quotes/route');
+  const result = await POST(request('top-quotes'));
+  expect(result.status).toBe(200);
+  expect((await result.json()).quotesMarkdown).toContain('Original words.');
+});
+
+it('does not retry a definite permission error mentioning profiles', async () => {
+  const { saveVideoAnalysisWithRetry } = await import('@/lib/video-save-utils');
+  const { createClient } = await import('@/lib/supabase/server');
+  state.saveError = { code: '42501', message: 'permission denied for table profiles' };
+  vi.useFakeTimers();
+  try {
+    const result = saveVideoAnalysisWithRetry(await createClient(), {
+      youtubeId: 'abcdefghijk', title: 'Video', author: null, thumbnailUrl: null,
+      duration: 10, transcript: [], topics: [], userId: 'viewer',
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await result).toEqual({ success: false });
+    expect(state.rpc).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
 });

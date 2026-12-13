@@ -1,515 +1,192 @@
+import { sameCaptions } from '@/lib/topic-utils';
+import { requestUser } from '@/lib/request-identity';
 import { NextRequest, NextResponse } from 'next/server';
+import type { z } from 'zod';
+import { checked, required } from '@/lib/supabase/result';
 import { initialAnalysisErrorResponse, initialThemeDiscovery, requireInitialAnalysisContext, withInitialAnalysis } from '@/lib/initial-analysis-spend';
 import { assertInitialAIAdmission } from '@/lib/initial-ai-context';
 import { createClient } from '@/lib/supabase/server';
-import {
-  videoAnalysisRequestSchema,
-  formatValidationError
-} from '@/lib/validation';
-import { z } from 'zod';
+import { videoAnalysisRequestSchema, formatValidationError } from '@/lib/validation';
 import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
-import {
-  generateTopicsFromTranscript,
-  generateThemesFromTranscript
-} from '@/lib/ai-processing';
+import { generateTopicsFromTranscript, generateThemesFromTranscript } from '@/lib/ai-processing';
 import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
-import {
-  canGenerateVideo,
-  consumeVideoCreditAtomic,
-  type GenerationDecision
-} from '@/lib/subscription-manager';
+import { canGenerateVideo, consumeVideoCreditAtomic, type GenerationDecision } from '@/lib/subscription-manager';
 import { NO_CREDITS_USED_MESSAGE } from '@/lib/no-credits-message';
-import { ensureMergedFormat } from '@/lib/transcript-format-detector';
-import { TranscriptSegment } from '@/lib/types';
-import { getGuestAccessState, recordGuestUsage, setGuestCookies } from '@/lib/guest-usage';
+import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAccessState } from '@/lib/guest-usage';
 import { saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
-import { DependencyUnavailableError, dependencyUnavailable, unavailableResponse } from '@/lib/dependency-unavailable';
+import { cachedAnalysis, findAnalysis, linkVideo } from '@/lib/video-cache';
+import { rethrowUnavailable, dependencyUnavailable } from '@/lib/dependency-unavailable';
 
-type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
+type Input = z.infer<typeof videoAnalysisRequestSchema>;
+type Cached = Awaited<ReturnType<typeof findAnalysis>>;
 
-function respondWithNoCredits(
-  payload: Record<string, unknown>,
-  status: number
-) {
-  return NextResponse.json(
-    {
-      ...payload,
-      creditsMessage: NO_CREDITS_USED_MESSAGE,
-      noCreditsUsed: true
-    },
-    { status }
-  );
+function noCredits(payload: Record<string, unknown>, status: number) {
+  return NextResponse.json({ ...payload, creditsMessage: NO_CREDITS_USED_MESSAGE, noCreditsUsed: true }, { status });
 }
 
-async function hasCountedGenerationThisPeriod({
-  supabase,
-  userId,
-  youtubeId,
-  videoId,
-  periodStart,
-  periodEnd
-}: {
-  supabase: SupabaseServerClient;
-  userId: string;
-  youtubeId: string;
-  videoId?: string | null;
-  periodStart: Date;
-  periodEnd: Date;
-}): Promise<boolean> {
-  const orConditions = [`youtube_id.eq.${youtubeId}`];
+function denied({ reason, stats, warning, subscription }: Pick<GenerationDecision, 'reason' | 'stats' | 'warning' | 'subscription'>) {
+  const { tier } = subscription;
+  const { baseLimit, totalRemaining, resetAt } = stats;
+  const messages = {
+    free: "You've used all 3 free videos this month. Upgrade to Pro for 100 videos/month ($9.99/mo).",
+    pro: 'You have used all Pro videos this period. Purchase a Top-Up (+20 videos for $2.99) or wait for your next billing cycle.',
+  };
+  const { status, error, message, requiresTopup } = reason === 'SUBSCRIPTION_INACTIVE'
+    ? {
+        status: 402, error: 'Subscription inactive', requiresTopup: false,
+        message: 'Your subscription is not active. Visit the billing portal to reactivate and continue generating videos.',
+      }
+    : { status: 429, error: 'Monthly limit reached', requiresTopup: tier === 'pro', message: messages[tier] };
+  return NextResponse.json({
+    error, message, code: reason, tier, limit: baseLimit, remaining: totalRemaining, resetAt,
+    isAuthenticated: true, warning, requiresTopup,
+  }, {
+    status,
+    headers: { 'X-RateLimit-Remaining': String(Math.max(totalRemaining, 0)), 'X-RateLimit-Reset': resetAt },
+  });
+}
 
-  if (videoId) {
-    orConditions.push(`video_id.eq.${videoId}`);
+async function countedThisPeriod(
+  client: Awaited<ReturnType<typeof createClient>>, userId: string, videoId: string,
+  id: string, { periodStart, periodEnd }: GenerationDecision['stats'],
+) {
+  const ids = [`youtube_id.eq.${videoId}`, id && `video_id.eq.${id}`];
+  const { data } = checked(await client.from('video_generations')
+    .select('id').eq('user_id', userId).eq('counted_toward_limit', true)
+    .gte('created_at', periodStart.toISOString()).lte('created_at', periodEnd.toISOString())
+    .or(ids.filter(Boolean).join(',')).limit(1).maybeSingle(), 'generation-history');
+  return !!data;
+}
+
+async function generate(input: Input, cached?: Cached) {
+  const { theme, mode, excludeTopicKeys, includeCandidatePool } = input;
+  let transcript = input.transcript;
+  let videoInfo: Partial<Input['videoInfo']> = input.videoInfo;
+  // A cached theme may only use the server's transcript and metadata.
+  if (cached) {
+    transcript = cached.transcript;
+    videoInfo = {
+      title: cached.title, author: cached.author ?? undefined, duration: cached.duration,
+      language: cached.language ?? undefined,
+    };
   }
+  requireInitialAnalysisContext(cached?.topics);
+  const result = await generateTopicsFromTranscript(transcript, {
+    videoInfo, theme, mode, language: videoInfo.language,
+    includeCandidatePool: theme ? false : includeCandidatePool,
+    excludeTopicKeys: new Set(excludeTopicKeys),
+  });
+  assertInitialAIAdmission();
+  return result;
+}
 
-  const { data, error } = await supabase
-    .from('video_generations')
-    .select('id')
-    .eq('user_id', userId)
-    .eq('counted_toward_limit', true)
-    .gte('created_at', periodStart.toISOString())
-    .lte('created_at', periodEnd.toISOString())
-    .or(orConditions.join(','))
-    .limit(1)
-    .maybeSingle();
-
-  if (error) {
-    throw dependencyUnavailable('generation-history', error);
+async function themedHighlights(input: Input, cached: Cached, guest: GuestAccessState | null) {
+  try {
+    const { topics } = await generate(input, cached);
+    const result = { topics, theme: input.theme, cached: false };
+    if (!topics.length) {
+      return NextResponse.json({ ...result, error: `No content found for theme: "${input.theme}"` });
+    }
+    const response = NextResponse.json(result);
+    if (guest && !cached) await recordGuestUsage(guest);
+    setGuestCookies(response, guest, { markUsed: !cached });
+    return response;
+  } catch (error) {
+    return initialAnalysisErrorResponse(error)
+      ?? noCredits({ error: 'Failed to generate themed topics. Please try again.' }, 500);
   }
-
-  return Boolean(data);
 }
 
 async function handler(req: NextRequest) {
   try {
-    // Parse and validate request body
-    const body = await req.json();
-
-    let validatedData;
-    try {
-      validatedData = videoAnalysisRequestSchema.parse(body);
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return respondWithNoCredits(
-          {
-            error: 'Validation failed',
-            details: formatValidationError(error)
-          },
-          400
-        );
-      }
-      throw error;
+    const result = videoAnalysisRequestSchema.safeParse(await req.json());
+    if (!result.success) {
+      return noCredits({ error: 'Validation failed', details: formatValidationError(result.error) }, 400);
     }
+    const input = result.data;
+    const { videoId, videoInfo, transcript, theme } = input;
+    const client = await createClient();
+    const user = await requestUser(client);
+    const guest = user ? null : await getGuestAccessState();
+    const row = input.forceRegenerate ? null : await findAnalysis(client, videoId);
+    const cached = row?.topics ? row : null;
 
-    const {
-      videoId,
-      videoInfo,
-      transcript,
-      forceRegenerate,
-      theme,
-      mode
-    } = validatedData;
-
-    const supabase = await createClient();
-    const {
-      data: { user }
-    } = await supabase.auth.getUser();
-
-    const guestState = user ? null : await getGuestAccessState();
-    const unlimitedAccess = hasUnlimitedVideoAllowance(user);
-
-    let cachedVideo: any = null;
-    if (!forceRegenerate) {
-      const { data, error } = await supabase
-        .from('video_analyses')
-        .select('*')
-        .eq('youtube_id', videoId)
-        .maybeSingle();
-
-      if (error) throw dependencyUnavailable('video-cache', error);
-
-      cachedVideo = data ?? null;
+    if (guest?.used && !cached) {
+      const response = noCredits({
+        error: 'Sign in to analyze videos',
+        message: theme
+          ? 'You have used your free preview. Create a free account to keep analyzing videos.'
+          : 'You have used your free preview. Create a free account for 3 videos/month or upgrade for more.',
+        requiresAuth: true, redirectTo: '/?auth=signup',
+      }, 401);
+      setGuestCookies(response, guest);
+      return response;
     }
+    if (theme) return await themedHighlights(input, cached, guest);
 
-    const isCachedAnalysis = Boolean(cachedVideo?.topics);
-
-    let generationDecision: GenerationDecision | null = null;
-    let alreadyCountedThisPeriod = false;
-
-    if (theme) {
-      // Guests only get one fresh analysis; allow themed queries for cached videos
-      if (!user && guestState?.used && !isCachedAnalysis) {
-        const response = respondWithNoCredits(
-          {
-            error: 'Sign in to analyze videos',
-            message: 'You have used your free preview. Create a free account to keep analyzing videos.',
-            requiresAuth: true,
-            redirectTo: '/?auth=signup'
-          },
-          401
-        );
-
-        setGuestCookies(response, guestState);
-        return response;
-      }
-
-      try {
-        if (!isCachedAnalysis) requireInitialAnalysisContext();
-        // A cached-theme exemption applies only to the server's cached video, never arbitrary client transcript content.
-        const themeTranscript = isCachedAnalysis ? cachedVideo.transcript : transcript;
-        const themeVideoInfo = isCachedAnalysis ? {
-          title: cachedVideo.title, author: cachedVideo.author, duration: cachedVideo.duration,
-          language: cachedVideo.language,
-        } : videoInfo;
-        const { topics: themedTopics } = await generateTopicsFromTranscript(
-          themeTranscript,
-          {
-            videoInfo: themeVideoInfo,
-            theme,
-            excludeTopicKeys: new Set(validatedData.excludeTopicKeys ?? []),
-            includeCandidatePool: false,
-            mode,
-            language: videoInfo?.language
-          }
-        );
-
-        assertInitialAIAdmission();
-        // If no topics were generated for the theme, it means the AI couldn't find relevant content
-        if (themedTopics.length === 0) {
-          console.log(`[video-analysis] No content found for theme: "${theme}"`);
-          return NextResponse.json({
-            topics: [],
-            theme,
-            cached: false,
-            topicCandidates: undefined,
-            error: `No content found for theme: "${theme}"`
-          });
-        }
-
-        const response = NextResponse.json({
-          topics: themedTopics,
-          theme,
-          cached: false,
-          topicCandidates: undefined
-        });
-
-        if (!user && guestState) {
-          // Consume the one-time guest allowance only when this isn't a cached analysis
-          const shouldConsumeGuest = !guestState.used && !isCachedAnalysis;
-          if (shouldConsumeGuest) {
-            await recordGuestUsage(guestState);
-          }
-          setGuestCookies(response, guestState, {
-            markUsed: shouldConsumeGuest
-          });
-        }
-
-        return response;
-      } catch (error) {
-        const intentResponse = initialAnalysisErrorResponse(error);
-        if (intentResponse) return intentResponse;
-        if (error instanceof DependencyUnavailableError) throw error;
-        console.error('Error generating theme-specific topics:', error);
-        return respondWithNoCredits(
-          { error: 'Failed to generate themed topics. Please try again.' },
-          500
-        );
+    let charge: GenerationDecision | undefined;
+    if (user && !hasUnlimitedVideoAllowance(user)) {
+      const decision = await canGenerateVideo(user.id, { client });
+      const counted = cached && await countedThisPeriod(client, user.id, videoId, cached.id, decision.stats);
+      if (!counted) {
+        if (!decision.allowed) return denied(decision);
+        charge = decision;
       }
     }
 
-    if (!user) {
-      if (guestState?.used && !isCachedAnalysis) {
-        const response = respondWithNoCredits(
-          {
-            error: 'Sign in to analyze videos',
-            message: 'You have used your free preview. Create a free account for 3 videos/month or upgrade for more.',
-            requiresAuth: true,
-            redirectTo: '/?auth=signup'
-          },
-          401
-        );
-
-        if (guestState) {
-          setGuestCookies(response, guestState);
-        }
-
-        return response;
-      }
-    } else if (!unlimitedAccess) {
-      generationDecision = await canGenerateVideo(user.id, videoId, {
-        client: supabase,
-        skipCacheCheck: true
+    async function recordUsage(videoAnalysisId: string) {
+      if (!charge || !user) return;
+      const credit = await consumeVideoCreditAtomic({
+        userId: user.id, youtubeId: videoId, client, statsSnapshot: charge.stats, videoAnalysisId,
       });
-
-      if (isCachedAnalysis && generationDecision.stats) {
-        alreadyCountedThisPeriod = await hasCountedGenerationThisPeriod({
-          supabase,
-          userId: user.id,
-          youtubeId: videoId,
-          videoId: cachedVideo?.id ?? null,
-          periodStart: generationDecision.stats.periodStart,
-          periodEnd: generationDecision.stats.periodEnd
-        });
-      }
-
-      if (!alreadyCountedThisPeriod && !generationDecision.allowed) {
-        const tier = generationDecision.subscription?.tier ?? 'free';
-        const stats = generationDecision.stats;
-        const resetAt =
-          stats?.resetAt ??
-          new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-
-        let errorMessage = 'Monthly limit reached';
-        let upgradeMessage =
-          'You have reached your monthly quota. Upgrade your plan to continue.';
-        let statusCode = 429;
-
-        if (generationDecision.reason === 'SUBSCRIPTION_INACTIVE') {
-          errorMessage = 'Subscription inactive';
-          upgradeMessage =
-            'Your subscription is not active. Visit the billing portal to reactivate and continue generating videos.';
-          statusCode = 402;
-        } else if (tier === 'free') {
-          upgradeMessage =
-            "You've used all 3 free videos this month. Upgrade to Pro for 100 videos/month ($9.99/mo).";
-        } else if (tier === 'pro') {
-          if (generationDecision.requiresTopupPurchase) {
-            upgradeMessage =
-              'You have used all Pro videos this period. Purchase a Top-Up (+20 videos for $2.99) or wait for your next billing cycle.';
-          } else {
-            upgradeMessage =
-              'You have used your Pro allowance. Wait for your next billing cycle to reset.';
-          }
-        }
-
-        return NextResponse.json(
-          {
-            error: errorMessage,
-            message: upgradeMessage,
-            code: generationDecision.reason,
-            tier,
-            limit: stats?.baseLimit ?? null,
-            remaining: stats?.totalRemaining ?? 0,
-            resetAt,
-            isAuthenticated: true,
-            warning: generationDecision.warning,
-            requiresTopup: generationDecision.requiresTopupPurchase ?? false
-          },
-          {
-            status: statusCode,
-            headers: {
-              'X-RateLimit-Remaining': String(
-                Math.max(stats?.totalRemaining ?? 0, 0)
-              ),
-              'X-RateLimit-Reset': resetAt
-            }
-          }
-        );
-      }
+      if (credit.limitReached) return denied({
+        ...charge, reason: 'LIMIT_REACHED', stats: { ...charge.stats, totalRemaining: 0 },
+      });
+      if (!credit.success) throw dependencyUnavailable('credit-record');
     }
 
-    // Serve cached analysis but still count credits when required
-    if (!forceRegenerate && cachedVideo && cachedVideo.topics) {
-      // If user is logged in, track their access to this video with retry logic
-      if (user) {
-        const saveResult = await saveVideoAnalysisWithRetry(supabase, {
-          youtubeId: videoId,
-          title: cachedVideo.title,
-          author: cachedVideo.author,
-          duration: cachedVideo.duration,
-          thumbnailUrl: cachedVideo.thumbnail_url,
-          transcript: cachedVideo.transcript,
-          topics: cachedVideo.topics,
-          summary: cachedVideo.summary || null,
-          suggestedQuestions: cachedVideo.suggested_questions || null,
-          modelUsed: cachedVideo.model_used,
-          userId: user.id,
-          language: cachedVideo.language || null,
-          availableLanguages: cachedVideo.available_languages || null
-        });
-
-        if (!saveResult.success) {
-          throw dependencyUnavailable('analysis-save');
-        } else if (saveResult.retriedCount > 0) {
-          console.log(
-            `[video-analysis] Successfully saved cached video after ${saveResult.retriedCount} retries`
-          );
-        }
+    if (cached) {
+      // A shared video can hold another language or an older flattened transcript.
+      const saved = cachedAnalysis(cached);
+      if (!Array.isArray(cached.topics) || !sameCaptions(transcript, saved.transcript)) {
+        return noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
       }
-
-      const shouldConsumeCachedCredit = Boolean(
-        user &&
-        !unlimitedAccess &&
-        !alreadyCountedThisPeriod &&
-        generationDecision?.subscription &&
-        generationDecision.stats
-      );
-
-      if (shouldConsumeCachedCredit && user && generationDecision?.subscription && generationDecision.stats) {
-        const consumeResult = await consumeVideoCreditAtomic({
-          userId: user.id,
-          youtubeId: videoId,
-          subscription: generationDecision.subscription,
-          statsSnapshot: generationDecision.stats,
-          videoAnalysisId: cachedVideo.id,
-          counted: true
-        });
-
-        if (!consumeResult.success) {
-          throw dependencyUnavailable('credit-record');
-        } else if (consumeResult.deduplicated) {
-          console.log(`[video-analysis] Deduplicated credit for cached video ${videoId} (user: ${user.id})`);
-        }
-      }
-
-      const themes: string[] = [];
-
-      // Ensure transcript is in merged format (backward compatibility for old cached videos)
-      const originalTranscript = cachedVideo.transcript as TranscriptSegment[];
-      const migratedTranscript = ensureMergedFormat(originalTranscript, {
-        enableLogging: true,
-        context: `YouTube ID: ${videoId}`
-      });
-
-      const response = NextResponse.json({
-        topics: cachedVideo.topics,
-        transcript: migratedTranscript,
-        videoInfo: {
-          title: cachedVideo.title,
-          author: cachedVideo.author,
-          duration: cachedVideo.duration,
-          thumbnail: cachedVideo.thumbnail_url
-        },
-        summary: cachedVideo.summary,
-        suggestedQuestions: cachedVideo.suggested_questions,
-        themes,
-        cached: true,
-        cacheDate: cachedVideo.created_at,
-        // Include the database UUID so the client can pass it directly to
-        // notes/save endpoints, avoiding a youtube_id lookup that fails when
-        // the video_analyses row wasn't persisted due to earlier FK errors.
-        videoDbId: cachedVideo.id
-      });
-
-      if (!user && guestState) {
-        setGuestCookies(response, guestState);
-      }
-
+      if (user) await required('analysis-save', () => linkVideo(client, user.id, cached.id));
+      const response = await recordUsage(cached.id) ?? NextResponse.json({ ...saved, themes: [] });
+      setGuestCookies(response, guest);
       return response;
     }
 
-    requireInitialAnalysisContext();
-    const generationResult = await generateTopicsFromTranscript(
-      transcript,
-      {
-        videoInfo,
-        includeCandidatePool: validatedData.includeCandidatePool,
-        excludeTopicKeys: new Set(validatedData.excludeTopicKeys ?? []),
-        mode,
-        language: videoInfo?.language
-      }
-    );
-    assertInitialAIAdmission();
-    const topics = generationResult.topics;
-    const topicCandidates = generationResult.candidates;
-    const modelUsed = generationResult.modelUsed;
-
-    // Save analysis to database FIRST (before consuming credit)
-    // This ensures credits are only consumed if save succeeds
-    const saveResult = await saveVideoAnalysisWithRetry(supabase, {
-      youtubeId: videoId,
-      title: videoInfo?.title || `YouTube Video ${videoId}`,
-      author: videoInfo?.author || null,
-      duration: videoInfo?.duration ?? 0,
-      thumbnailUrl: videoInfo?.thumbnail || null,
-      transcript: transcript,
-      topics: topics,
-      summary: null, // Summary generated separately via /api/generate-summary
-      suggestedQuestions: null,
-      modelUsed: modelUsed,
-      userId: user?.id || null,
-      language: videoInfo?.language || null,
-      availableLanguages: videoInfo?.availableLanguages || null
+    const { topics, candidates, modelUsed } = await generate(input);
+    const saved = await saveVideoAnalysisWithRetry(client, {
+      youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
+      author: videoInfo.author || null, duration: videoInfo.duration, thumbnailUrl: videoInfo.thumbnail || null,
+      transcript, topics, modelUsed, language: videoInfo.language || null, availableLanguages: videoInfo.availableLanguages || null,
     });
+    if (!saved.success) throw dependencyUnavailable('analysis-save');
+    const videoDbId = saved.videoId;
+    const rejection = await recordUsage(videoDbId);
+    if (rejection) return rejection;
+    if (guest) await recordGuestUsage(guest);
 
-    if (!saveResult.success) {
-      throw dependencyUnavailable('analysis-save');
-    } else if (saveResult.retriedCount > 0) {
-      console.log(
-        `[video-analysis] Successfully saved new video after ${saveResult.retriedCount} retries`
-      );
-    }
-
-    // Only consume credit AFTER successful save
-    if (
-      saveResult.success &&
-      user &&
-      !unlimitedAccess &&
-      generationDecision?.subscription &&
-      generationDecision.stats
-    ) {
-      const consumeResult = await consumeVideoCreditAtomic({
-        userId: user.id,
-        youtubeId: videoId,
-        subscription: generationDecision.subscription,
-        statsSnapshot: generationDecision.stats,
-        videoAnalysisId: saveResult.videoId ?? undefined,
-        counted: true
-      });
-
-      if (!consumeResult.success) {
-        throw dependencyUnavailable('credit-record');
-      } else if (consumeResult.deduplicated) {
-        console.log(`[video-analysis] Deduplicated credit for new video ${videoId} (user: ${user.id})`);
-      }
-    }
-
-    if (!user && guestState) {
-      await recordGuestUsage(guestState);
-    }
-
-    // No additional paid work until required persistence has succeeded.
     let themes: string[] = [];
     try {
-      themes = await initialThemeDiscovery(() => generateThemesFromTranscript(transcript, videoInfo, undefined, videoInfo?.language));
+      themes = await initialThemeDiscovery(() => generateThemesFromTranscript(transcript, videoInfo, undefined, videoInfo.language));
     } catch (error) {
-      if (error instanceof DependencyUnavailableError) throw error;
+      rethrowUnavailable(error);
       console.error('Error generating themes');
     }
-
     const response = NextResponse.json({
-      topics,
-      themes,
-      cached: false,
-      topicCandidates: validatedData.includeCandidatePool
-        ? topicCandidates ?? []
-        : undefined,
-      modelUsed,
-      // Include the database UUID so the client can pass it directly to
-      // notes/save endpoints, avoiding a youtube_id lookup that can fail.
-      videoDbId: saveResult.success ? saveResult.videoId : undefined
+      topics, themes, cached: false, topicCandidates: input.includeCandidatePool ? candidates ?? [] : undefined,
+      modelUsed, videoDbId,
     });
-
-    if (!user && guestState) {
-      setGuestCookies(response, guestState, { markUsed: true });
-    }
-
+    setGuestCookies(response, guest, { markUsed: true });
     return response;
   } catch (error) {
-    const intentResponse = initialAnalysisErrorResponse(error);
-    if (intentResponse) return intentResponse;
-    if (error instanceof DependencyUnavailableError) {
-      const response = unavailableResponse();
-      return new NextResponse(response.body, { status: 503, headers: response.headers });
-    }
-    // Log error details server-side only
+    const response = initialAnalysisErrorResponse(error);
+    if (response) return response;
     console.error('Error in video analysis:', error);
-
-    // Return generic error message to client
-    return respondWithNoCredits(
-      { error: 'An error occurred while processing your request' },
-      500
-    );
+    return noCredits({ error: 'An error occurred while processing your request' }, 500);
   }
 }
 

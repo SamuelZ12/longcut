@@ -1,162 +1,64 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requestUser } from '@/lib/request-identity';
 import { createClient } from '@/lib/supabase/server';
 import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
 import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
-import {
-  canGenerateVideo,
-  TIER_LIMITS,
-} from '@/lib/subscription-manager';
+import { canGenerateVideo } from '@/lib/subscription-manager';
 import { getGuestAccessState, setGuestCookies } from '@/lib/guest-usage';
-import { dependencyUnavailable, unavailableResponse } from '@/lib/dependency-unavailable';
+import { unavailableResponse } from '@/lib/api-error';
+import { dependencyUnavailable } from '@/lib/dependency-unavailable';
 
-/**
- * GET /api/check-limit
- *
- * Checks if a user can generate a video based on their subscription tier and usage
- *
- * Response:
- * {
- *   canGenerate: boolean,
- *   isAuthenticated: boolean,
- *   tier?: 'free' | 'pro',
- *   remaining: number | null,
- *   limit: number | null,
- *   topupCredits?: number,
- *   resetAt: string | null,
- *   unlimited?: boolean,
- *   requiresAuth?: boolean
- * }
- */
 async function handler(_request: NextRequest) {
   try {
     const supabase = await createClient();
 
-    // Check if user is authenticated
-    const {
-      data: { user }, error: authError,
-    } = await supabase.auth.getUser();
-    if (authError && authError.name !== 'AuthSessionMissingError') throw dependencyUnavailable('auth', authError);
-
-    // Handle anonymous guests with a one-time allowance
+    const user = await requestUser(supabase);
     if (!user) {
-      const guestState = await getGuestAccessState();
-      const canGenerate = !guestState.used;
-
+      const guest = await getGuestAccessState();
+      const remaining = Number(!guest.used);
       const response = NextResponse.json({
-        canGenerate,
-        isAuthenticated: false,
-        tier: 'anonymous',
-        status: null,
-        reason: canGenerate ? null : 'AUTH_REQUIRED',
-        warning: null,
-        unlimited: false,
-        requiresAuth: !canGenerate,
-        resetAt: null,
-        requiresTopup: false,
-        willConsumeTopup: false,
+        canGenerate: !guest.used, isAuthenticated: false, tier: 'anonymous', status: null,
+        reason: guest.used ? 'AUTH_REQUIRED' : null, warning: null, unlimited: false,
+        requiresAuth: guest.used, resetAt: null, requiresTopup: false, willConsumeTopup: false,
         usage: {
-          counted: null,
-          cached: null,
-          baseLimit: 1,
-          baseRemaining: canGenerate ? 1 : 0,
-          topupRemaining: 0,
-          totalRemaining: canGenerate ? 1 : 0,
+          counted: null, cached: null, baseLimit: 1, baseRemaining: remaining,
+          topupRemaining: 0, totalRemaining: remaining,
         },
       });
-
-      // Persist a stable guest token for this browser
-      setGuestCookies(response, guestState);
-
+      setGuestCookies(response, guest);
       return response;
     }
 
-    // Check for unlimited access (whitelist)
-    const unlimitedAccess = hasUnlimitedVideoAllowance(user);
-
-    if (unlimitedAccess) {
+    if (hasUnlimitedVideoAllowance(user)) {
       return NextResponse.json({
-        canGenerate: true,
-        isAuthenticated: true,
-        unlimited: true,
-        tier: 'pro',
-        status: 'active',
-        reason: null,
-        warning: null,
+        canGenerate: true, isAuthenticated: true, unlimited: true, tier: 'pro', status: 'active',
+        reason: null, warning: null,
         usage: {
-          counted: null,
-          cached: null,
-          baseLimit: null,
-          baseRemaining: null,
-          topupRemaining: null,
-          totalRemaining: null,
+          counted: null, cached: null, baseLimit: null, baseRemaining: null,
+          topupRemaining: null, totalRemaining: null,
         },
-        resetAt: null,
-        requiresTopup: false,
-        willConsumeTopup: false,
+        resetAt: null, requiresTopup: false, willConsumeTopup: false,
       });
     }
 
-    // Handle authenticated users with subscription system
-    if (user) {
-      const decision = await canGenerateVideo(user.id, undefined, {
-        client: supabase,
-        skipCacheCheck: true,
-      });
-
-      const stats = decision.stats;
-      const tier = decision.subscription?.tier ?? 'free';
-      const resetAt =
-        stats?.resetAt ?? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-      const fallbackBaseLimit = tier === 'pro' ? TIER_LIMITS.pro : TIER_LIMITS.free;
-
-      return NextResponse.json({
-        canGenerate: decision.allowed,
-        isAuthenticated: true,
-        unlimited: false,
-        tier,
-        status: decision.subscription?.status ?? null,
-        reason: decision.allowed ? null : decision.reason,
-        warning: decision.warning ?? null,
-        resetAt,
-        requiresTopup: decision.requiresTopupPurchase ?? false,
-        willConsumeTopup: decision.willConsumeTopup ?? false,
-        usage: {
-          counted: stats?.counted ?? 0,
-          cached: stats?.cached ?? 0,
-          baseLimit: stats?.baseLimit ?? fallbackBaseLimit,
-          baseRemaining: stats?.baseRemaining ?? 0,
-          topupRemaining: stats?.topupRemaining ?? 0,
-          totalRemaining: stats?.totalRemaining ?? 0,
-        },
-      });
-    }
-
-    // Anonymous users cannot generate analyses — force authentication
+    const decision = await canGenerateVideo(user.id, { client: supabase });
+    const { tier, status } = decision.subscription;
+    const { counted, cached, baseLimit, baseRemaining, topupRemaining, totalRemaining, resetAt } = decision.stats;
     return NextResponse.json({
-      canGenerate: false,
-      isAuthenticated: false,
-      tier: 'anonymous',
-      status: null,
-      reason: 'AUTH_REQUIRED',
-      warning: null,
+      canGenerate: decision.allowed,
+      isAuthenticated: true,
       unlimited: false,
-      requiresAuth: true,
-      resetAt: null,
-      requiresTopup: false,
-      willConsumeTopup: false,
-      usage: {
-        counted: null,
-        cached: null,
-        baseLimit: 0,
-        baseRemaining: 0,
-        topupRemaining: 0,
-        totalRemaining: 0,
-      },
+      tier, status,
+      reason: decision.allowed ? null : decision.reason,
+      warning: decision.warning ?? null,
+      resetAt,
+      requiresTopup: decision.reason === 'LIMIT_REACHED' && decision.requiresTopupPurchase,
+      willConsumeTopup: decision.allowed && decision.willConsumeTopup,
+      usage: { counted, cached, baseLimit, baseRemaining, topupRemaining, totalRemaining },
     });
   } catch (error) {
     dependencyUnavailable('spending-eligibility', error);
-    const response = unavailableResponse();
-    return new NextResponse(response.body, { status: 503, headers: response.headers });
+    return unavailableResponse();
   }
 }
 

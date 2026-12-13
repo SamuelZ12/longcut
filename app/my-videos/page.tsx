@@ -1,6 +1,10 @@
+import { ServiceUnavailable } from '@/components/service-unavailable';
+import { AccountPage } from '@/components/account-page';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
+import { dependencyUnavailable } from '@/lib/dependency-unavailable';
+import { libraryVideos } from '@/lib/video-cache';
 import { VideoGrid } from './video-grid';
 
 export default async function MyVideosPage() {
@@ -8,26 +12,15 @@ export default async function MyVideosPage() {
 
   const { data: { user } } = await supabase.auth.getUser();
 
-  if (!user) {
-    redirect('/');
-  }
-
-  // Fetch user's video history with video details
-  const { data: userVideos, error } = await supabase
-    .from('user_videos')
-    .select(`
-      *,
-      video:video_analyses(*)
-    `)
-    .eq('user_id', user.id)
-    .order('accessed_at', { ascending: false });
-
-  if (error) {
-    console.error('Error fetching user videos:', error);
-  }
+  if (!user) redirect('/');
+  const videos = await libraryVideos(supabase, user.id).catch(error => {
+    dependencyUnavailable('library', error);
+    return null;
+  });
+  if (!videos) return <ServiceUnavailable />;
 
   return (
-    <div className="container mx-auto px-4 py-8 max-w-7xl">
+    <AccountPage ownerId={user.id} className="container mx-auto px-4 py-8 max-w-7xl">
       <div className="mb-8">
         <h1 className="text-3xl font-bold mb-2">My Videos</h1>
         <p className="text-muted-foreground">
@@ -35,8 +28,8 @@ export default async function MyVideosPage() {
         </p>
       </div>
 
-      {userVideos && userVideos.length > 0 ? (
-        <VideoGrid videos={userVideos} />
+      {videos.length > 0 ? (
+        <VideoGrid videos={videos} />
       ) : (
         <div className="text-center py-12">
           <p className="text-lg text-muted-foreground mb-4">
@@ -50,6 +43,6 @@ export default async function MyVideosPage() {
           </Link>
         </div>
       )}
-    </div>
+    </AccountPage>
   );
 }

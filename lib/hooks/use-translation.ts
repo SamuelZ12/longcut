@@ -1,234 +1,98 @@
-import { useState, useCallback, useRef } from 'react';
-import { TranslationBatcher } from '@/lib/translation-batcher';
-import type { TranslationContext, TranslationScenario } from '@/lib/translation/types';
-import type { VideoInfo } from '@/lib/types';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
-import { DependencyUnavailableError } from '@/lib/dependency-unavailable';
+import { fetchTranslations, TranslationBatcher } from '@/lib/translation-batcher';
+import { mapTranslationBatches, type TranslationContext, type TranslationScenario } from '@/lib/translation/shared';
+import type { TranscriptSegment, VideoInfo } from '@/lib/types';
+import { rethrowUnavailable } from '@/lib/dependency-unavailable';
 
-export type BulkTranslationHandler = (
-  items: Array<{ index: number; text: string }>,
-  targetLanguage: string,
-  scenario: TranslationScenario,
-  videoInfo?: VideoInfo | null,
-  onProgress?: (completed: number, total: number) => void
-) => Promise<Map<number, string>>;
+function context(scenario: TranslationScenario, info?: VideoInfo | null): TranslationContext {
+  return {
+    scenario, videoTitle: info?.title,
+    topicKeywords: Array.isArray(info?.tags) && info.tags.length ? info.tags : undefined,
+  };
+}
 
-export function useTranslation(paidFetch: typeof fetch = fetch) {
-  const [selectedLanguage, setSelectedLanguage] = useState<string | null>(null);
-  const [translationCache] = useState<Map<string, string>>(new Map());
-  const translationBatcherRef = useRef<TranslationBatcher | null>(null);
-  const errorShownRef = useRef(false);
+function showError(rateLimited: boolean) {
+  if (rateLimited) {
+    toast.error('Translation rate limit exceeded', {
+      description: 'Please wait a moment and try again. Some translations may not be available.',
+      duration: 5000,
+    });
+  } else {
+    toast.error('Translation failed', {
+      description: 'Unable to translate content. Showing original text.',
+      duration: 4000,
+    });
+  }
+}
+
+export function useTranslation(paidFetch: typeof fetch = fetch, source?: TranscriptSegment[]) {
+  const [selectedLanguage, setLanguage] = useState<string | null>(null);
+  const track = useMemo(() => ({ source, cache: new Map<string, string>() }), [source]);
+  const queue = useRef<TranslationBatcher | null>(null);
+  const nextError = useRef(0);
+
+  const clear = useCallback(() => {
+    queue.current?.clear();
+    queue.current = null;
+  }, []);
+  useEffect(() => clear, [source, clear]);
+
+  const handleLanguageChange = useCallback((language: string | null) => {
+    setLanguage(language);
+    if (language) queue.current?.clear();
+    else clear();
+  }, [clear]);
 
   const handleRequestTranslation = useCallback(async (
-    text: string,
-    cacheKey: string,
-    scenario?: TranslationScenario,
-    videoInfo?: VideoInfo | null,
-    targetLanguage?: string
-  ): Promise<string> => {
-    // Use explicit targetLanguage if provided, otherwise fall back to selectedLanguage state
-    const langToUse = targetLanguage ?? selectedLanguage;
-    if (!langToUse) return text;
-
-    if (!translationBatcherRef.current) {
-      translationBatcherRef.current = new TranslationBatcher(
-        20, // batchDelay: collect quickly but allow coalescing
-        1000, // maxBatchSize: larger single request per language
-        translationCache,
-        3, // maxRetries
-        0, // batchThrottleMs: no delay between same-language groups
-        (error: Error, isRateLimitError: boolean) => {
-          // Only show one error toast per batch to avoid spam
-          if (errorShownRef.current) return;
-          errorShownRef.current = true;
-
-          if (isRateLimitError) {
-            toast.error('Translation rate limit exceeded', {
-              description: 'Please wait a moment and try again. Some translations may not be available.',
-              duration: 5000,
-            });
-          } else {
-            toast.error('Translation failed', {
-              description: 'Unable to translate content. Showing original text.',
-              duration: 4000,
-            });
-          }
-
-          // Reset error flag after a delay to allow new errors to be shown
-          setTimeout(() => {
-            errorShownRef.current = false;
-          }, 10000);
-        },
-        paidFetch
-      );
-    }
-
-    // Build translation context from video info
-    const context: TranslationContext | undefined = scenario ? {
-      scenario,
-      videoTitle: videoInfo?.title ?? undefined,
-      topicKeywords: Array.isArray(videoInfo?.tags) && videoInfo.tags.length > 0
-        ? videoInfo.tags
-        : undefined,
-    } : undefined;
-
-    const translation = await translationBatcherRef.current.translate(
-      text,
-      cacheKey,
-      langToUse,
-      context
-    );
-
-    const MAX_CACHE_SIZE = 500;
-    if (translationCache.size >= MAX_CACHE_SIZE && !translationCache.has(cacheKey)) {
-      const firstKey = translationCache.keys().next().value;
-      if (firstKey !== undefined) {
-        translationCache.delete(firstKey);
-      }
-    }
-
-    return translation;
-  }, [translationCache, selectedLanguage, paidFetch]);
-
-  const handleLanguageChange = useCallback((languageCode: string | null) => {
-    setSelectedLanguage(languageCode);
-
-    if (translationBatcherRef.current && !languageCode) {
-      translationBatcherRef.current.clear();
-      translationBatcherRef.current = null;
-    } else if (translationBatcherRef.current) {
-      translationBatcherRef.current.clearPending();
-    }
-  }, []);
-
-  /**
-   * Bulk translation for export - uses chunked parallel API calls for real-time progress
-   * Splits items into chunks and fires multiple parallel requests, updating progress as each completes
-   */
-  const handleBulkTranslation: BulkTranslationHandler = useCallback(async (
-    items,
-    targetLanguage,
-    scenario,
-    videoInfo,
-    onProgress
+    text: string, key: string, scenario?: TranslationScenario, info?: VideoInfo | null, targetLanguage?: string,
   ) => {
-    const results = new Map<number, string>();
+    const language = targetLanguage ?? selectedLanguage;
+    if (!language) return text;
 
-    if (items.length === 0) {
-      return results;
-    }
+    queue.current ??= new TranslationBatcher(20, 1000, track.cache, 3, 0, (_, limited) => {
+      if (Date.now() < nextError.current) return;
+      nextError.current = Date.now() + 10000;
+      showError(limited);
+    }, paidFetch);
 
-    // 1. Check cache first for all items
-    const uncached: Array<{ index: number; text: string }> = [];
-    for (const item of items) {
-      const cacheKey = `transcript:${item.index}:${targetLanguage}`;
-      if (translationCache.has(cacheKey)) {
-        results.set(item.index, translationCache.get(cacheKey)!);
-      } else {
-        uncached.push(item);
-      }
-    }
+    return queue.current.translate(text, key, language, scenario && context(scenario, info));
+  }, [track, selectedLanguage, paidFetch]);
 
-    // Report initial cached progress
-    if (onProgress) {
-      onProgress(results.size, items.length);
-    }
-
-    // All items were cached
-    if (uncached.length === 0) {
-      return results;
-    }
-
-    // 2. Split into chunks for parallel processing with real progress updates
-    const CHUNK_SIZE = 100; // Match API's internal chunk size for optimal performance
-    const chunks: Array<Array<{ index: number; text: string }>> = [];
-    for (let i = 0; i < uncached.length; i += CHUNK_SIZE) {
-      chunks.push(uncached.slice(i, i + CHUNK_SIZE));
-    }
-
-    const context: TranslationContext = {
-      scenario,
-      videoTitle: videoInfo?.title ?? undefined,
-      topicKeywords: Array.isArray(videoInfo?.tags) && videoInfo.tags.length > 0
-        ? videoInfo.tags
-        : undefined,
-    };
-
-    // 3. Process all chunks in parallel with progress updates as each completes
-    // Use a ref-like pattern to track completed count across async callbacks
-    let completedCount = results.size;
-
-    const chunkPromises = chunks.map(async (chunk) => {
-      try {
-        const response = await paidFetch('/api/translate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            texts: chunk.map(item => item.text),
-            targetLanguage,
-            context,
-          }),
-        });
-        if (response.status === 503) throw new DependencyUnavailableError('translation');
-
-        if (!response.ok) {
-          throw new Error(`Translation API error: ${response.status}`);
-        }
-
-        const data = await response.json();
-        const translations: string[] = data.translations;
-
-        // Store results and update cache
-        for (let i = 0; i < chunk.length; i++) {
-          const { index, text } = chunk[i];
-          const translation = translations[i] ?? text;
-          const cacheKey = `transcript:${index}:${targetLanguage}`;
-          translationCache.set(cacheKey, translation);
-          results.set(index, translation);
-        }
-
-        // Update progress after this chunk completes
-        completedCount += chunk.length;
-        if (onProgress) {
-          onProgress(completedCount, items.length);
-        }
-      } catch (error) {
-        if (error instanceof DependencyUnavailableError) throw error;
-        console.error('[Bulk Translation] Chunk error:', error);
-        // Fallback to original text for this chunk
-        for (const item of chunk) {
-          if (!results.has(item.index)) {
-            results.set(item.index, item.text);
-          }
-        }
-        // Still update progress so it doesn't get stuck
-        completedCount += chunk.length;
-        if (onProgress) {
-          onProgress(completedCount, items.length);
-        }
-      }
+  async function translateTranscript(
+    language: string, info: VideoInfo | null, progress: (completed: number, total: number) => void, signal?: AbortSignal,
+  ) {
+    const missing: { index: number; text: string; key: string }[] = [];
+    const output = (track.source ?? []).map(({ text }, index) => {
+      const key = `transcript:${index}:${language}`;
+      const cached = track.cache.get(key);
+      if (cached === undefined) missing.push({ index, text, key });
+      return cached ?? text;
     });
 
-    // Wait for all chunks to complete
-    await Promise.all(chunkPromises);
+    // Report only the outstanding captions. Export can run in parallel with the visible rows.
+    if (!missing.length) return output;
+    let completed = 0;
+    progress(completed, missing.length);
+    const details = context('transcript', info);
+    await mapTranslationBatches(missing, async group => {
+      try {
+        const translated = await fetchTranslations(paidFetch, group.map(row => row.text), language, details, 3, signal);
+        signal?.throwIfAborted();
+        group.forEach(({ index, key, text }, i) => {
+          output[index] = translated[i] ?? text;
+          track.cache.set(key, output[index]);
+        });
+      } catch (error) {
+        signal?.throwIfAborted();
+        rethrowUnavailable(error);
+        console.error('[Bulk Translation] Chunk error:', error);
+      }
+      completed += group.length;
+      progress(completed, missing.length);
+    });
+    return output;
+  }
 
-    // Show error toast if any translations failed
-    const failedCount = items.length - results.size;
-    if (failedCount > 0) {
-      toast.error('Translation partially failed', {
-        description: `${failedCount} segments could not be translated. Using original text.`,
-        duration: 4000,
-      });
-    }
-
-    return results;
-  }, [translationCache, paidFetch]);
-
-  return {
-    selectedLanguage,
-    translationCache,
-    handleRequestTranslation,
-    handleBulkTranslation,
-    handleLanguageChange,
-  };
+  return { selectedLanguage, handleRequestTranslation, translateTranscript, handleLanguageChange };
 }

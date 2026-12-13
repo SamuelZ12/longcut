@@ -12,13 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-
-interface TranscriptExportUpsellProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onUpgradeClick: () => void;
-  onDismiss?: () => void;
-}
+import type { useTranscriptExport } from "@/lib/hooks/use-transcript-export";
 
 const PERKS = [
   "Unlimited transcript exports",
@@ -26,19 +20,9 @@ const PERKS = [
   "Highlight reels, saved notes, and top-up credits",
 ];
 
-export function TranscriptExportUpsell({
-  open,
-  onOpenChange,
-  onUpgradeClick,
-  onDismiss,
-}: TranscriptExportUpsellProps) {
+export function TranscriptExportUpsell({ open, onOpenChange, onUpgradeClick }: ReturnType<typeof useTranscriptExport>['upsell']) {
   return (
-    <Dialog open={open} onOpenChange={(value) => {
-      onOpenChange(value);
-      if (!value) {
-        onDismiss?.();
-      }
-    }}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader className="space-y-1.5">
           <Badge className="w-fit gap-1 bg-amber-500/15 text-amber-700">

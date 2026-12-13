@@ -1,7 +1,8 @@
 export const getWelcomeSubject = () => "Welcome to LongCut";
 
 export const getWelcomeHtmlBody = (fullName?: string | null) => {
-  const greeting = fullName ? `Hey ${fullName},` : 'Hey,';
+  const name = fullName?.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const greeting = name ? `Hey ${name},` : 'Hey,';
 
   return `
 <!DOCTYPE html>

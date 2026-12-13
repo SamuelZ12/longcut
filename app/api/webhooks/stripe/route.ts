@@ -5,7 +5,7 @@ import { getStripeClient } from '@/lib/stripe-client';
 import { createServiceRoleClient } from '@/lib/supabase/admin';
 import { mapStripeSubscriptionToProfileUpdate } from '@/lib/subscription-manager';
 import { processTopupCheckout } from '@/lib/stripe-topup';
-import { AuditLogger, AuditAction } from '@/lib/audit-logger';
+import { AuditLogger } from '@/lib/audit-logger';
 import type { ProfilesUpdate } from '@/lib/supabase/types';
 
 export const runtime = 'nodejs';
@@ -164,7 +164,7 @@ async function handleCheckoutCompleted(
 
     await AuditLogger.log({
       userId,
-      action: AuditAction.SUBSCRIPTION_CREATED,
+      action: 'SUBSCRIPTION_CREATED',
       resourceType: 'subscription',
       resourceId: subscriptionId,
       details: { tier: 'pro', status: subscription.status },
@@ -183,7 +183,7 @@ async function handleCheckoutCompleted(
         );
         await AuditLogger.log({
           userId,
-          action: AuditAction.TOPUP_PURCHASED,
+          action: 'TOPUP_PURCHASED',
           resourceType: 'topup',
           resourceId:
             typeof session.payment_intent === 'string'
@@ -227,7 +227,7 @@ async function handleSubscriptionUpdated(
   console.log(`✅ Successfully updated subscription ${subscription.id} for user ${userId}`);
   await AuditLogger.log({
     userId,
-    action: AuditAction.SUBSCRIPTION_UPDATED,
+    action: 'SUBSCRIPTION_UPDATED',
     resourceType: 'subscription',
     resourceId: subscription.id,
     details: {
@@ -269,7 +269,7 @@ async function handleSubscriptionDeleted(
   console.log(`✅ Successfully downgraded user ${userId} to free tier after subscription ${subscription.id} cancellation`);
   await AuditLogger.log({
     userId,
-    action: AuditAction.SUBSCRIPTION_CANCELED,
+    action: 'SUBSCRIPTION_CANCELED',
     resourceType: 'subscription',
     resourceId: subscription.id,
     details: { downgradedToFree: true },
@@ -350,7 +350,7 @@ async function handleInvoicePaymentFailed(
   console.log(`✅ Successfully marked subscription as past_due for user ${userId} after invoice ${invoice.id} payment failed`);
   await AuditLogger.log({
     userId,
-    action: AuditAction.PAYMENT_FAILED,
+    action: 'PAYMENT_FAILED',
     resourceType: 'invoice',
     resourceId: invoice.id,
     details: { subscriptionId },

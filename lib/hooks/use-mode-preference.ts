@@ -1,111 +1,78 @@
-"use client";
+'use client';
 
-import { useState, useEffect, useCallback } from "react";
-import type { TopicGenerationMode } from "@/lib/types";
-import { createClient } from "@/lib/supabase/client";
-import { useAuth } from "@/contexts/auth-context";
-import { shouldForceSmartModeOnClient } from "@/lib/ai-providers/client-config";
+import { useState, useEffect, useCallback, useRef } from 'react';
+import type { TopicGenerationMode } from '@/lib/types';
+import { createClient } from '@/lib/supabase/client';
+import { checked } from '@/lib/supabase/result';
+import { useAuth } from '@/contexts/auth-context';
+import { shouldForceSmartModeOnClient } from '@/lib/ai-providers/provider-config';
 
-const STORAGE_KEY = "tldw-mode-preference";
-const FORCE_SMART_MODE = shouldForceSmartModeOnClient();
-const DEFAULT_MODE: TopicGenerationMode = FORCE_SMART_MODE ? "smart" : "fast";
+const STORAGE_KEY = 'tldw-mode-preference';
 
-/**
- * Custom hook for managing topic generation mode preference
- * - For authenticated users: syncs with database profile
- * - For anonymous users: uses localStorage
- */
-export function useModePreference() {
-  const { user } = useAuth();
-  const [mode, setMode] = useState<TopicGenerationMode>(DEFAULT_MODE);
-  const [isLoading, setIsLoading] = useState(!FORCE_SMART_MODE);
+function localMode() {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch (error) {
+    console.error('Failed to load mode preference from localStorage:', error);
+  }
+}
 
-  // Load initial preference
+async function profileMode(id: string) {
+  try {
+    const { data } = checked(await createClient().from('profiles').select('topic_generation_mode').eq('id', id).single());
+    return data?.topic_generation_mode;
+  } catch (error) {
+    console.error('Failed to load mode preference from database:', error);
+    return localMode();
+  }
+}
+
+function useSavedMode() {
+  const userId = useAuth().user?.id;
+  const [mode, setMode] = useState<TopicGenerationMode>('fast');
+  const [isLoading, setIsLoading] = useState(true);
+  const pendingRead = useRef<AbortController | null>(null);
+  const writes = useRef(Promise.resolve());
+
   useEffect(() => {
-    if (FORCE_SMART_MODE) {
-      setMode("smart");
+    const read = new AbortController();
+    pendingRead.current = read;
+    function apply(value: unknown) {
+      if (read.signal.aborted) return;
+      if (value === 'smart' || value === 'fast') setMode(value);
       setIsLoading(false);
-      return;
+    }
+    if (userId) void profileMode(userId).then(apply);
+    else apply(localMode());
+    return () => read.abort();
+  }, [userId]);
+
+  const update = useCallback(async (choice: TopicGenerationMode) => {
+    pendingRead.current?.abort();
+    setMode(choice);
+    setIsLoading(false);
+    try {
+      localStorage.setItem(STORAGE_KEY, choice);
+    } catch (error) {
+      console.error('Failed to save mode preference to localStorage:', error);
     }
 
-    const loadPreference = async () => {
-      if (user) {
-        // Fetch from database for authenticated users
-        try {
-          const supabase = createClient();
-          const { data: profile } = await supabase
-            .from("profiles")
-            .select("topic_generation_mode")
-            .eq("id", user.id)
-            .single();
+    if (!userId) return;
+    // Keep writes in click order so the last choice also wins on the next visit.
+    writes.current = writes.current.then(async () => {
+      checked(await createClient().from('profiles').update({
+        topic_generation_mode: choice, updated_at: new Date().toISOString(),
+      }).eq('id', userId));
+    }).catch(error => console.error('Failed to save mode preference to database:', error));
+    return writes.current;
+  }, [userId]);
 
-          if (profile?.topic_generation_mode) {
-            setMode(profile.topic_generation_mode);
-          }
-        } catch (error) {
-          console.error("Failed to load mode preference from database:", error);
-          // Fall back to localStorage
-          const stored = localStorage.getItem(STORAGE_KEY);
-          if (stored === "fast" || stored === "smart") {
-            setMode(stored);
-          }
-        }
-      } else {
-        // Load from localStorage for anonymous users
-        try {
-          const stored = localStorage.getItem(STORAGE_KEY);
-          if (stored === "fast" || stored === "smart") {
-            setMode(stored);
-          }
-        } catch (error) {
-          console.error("Failed to load mode preference from localStorage:", error);
-        }
-      }
-      setIsLoading(false);
-    };
-
-    loadPreference();
-  }, [user]);
-
-  // Update preference
-  const updateMode = useCallback(
-    async (newMode: TopicGenerationMode) => {
-      if (FORCE_SMART_MODE) {
-        setMode("smart");
-        return;
-      }
-
-      setMode(newMode);
-
-      if (user) {
-        // Save to database for authenticated users
-        try {
-          const supabase = createClient();
-          await supabase
-            .from("profiles")
-            .update({
-              topic_generation_mode: newMode,
-              updated_at: new Date().toISOString()
-            })
-            .eq("id", user.id);
-        } catch (error) {
-          console.error("Failed to save mode preference to database:", error);
-        }
-      }
-
-      // Always save to localStorage as backup
-      try {
-        localStorage.setItem(STORAGE_KEY, newMode);
-      } catch (error) {
-        console.error("Failed to save mode preference to localStorage:", error);
-      }
-    },
-    [user]
-  );
-
-  return {
-    mode,
-    setMode: updateMode,
-    isLoading
-  };
+  return { mode, setMode: update, isLoading };
 }
+
+// This provider setting is fixed for the whole build. A locked selector has
+// no local preference or profile to load, subscribe to, or update.
+const smartOnly: ReturnType<typeof useSavedMode> = {
+  mode: 'smart', isLoading: false, setMode: async () => {},
+};
+export const useModePreference = shouldForceSmartModeOnClient() ? () => smartOnly : useSavedMode;

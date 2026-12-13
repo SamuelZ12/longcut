@@ -1,197 +1,107 @@
+import { stringValue } from '@/lib/fields';
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
+import type { SubscriptionSummary } from '@/lib/subscription-manager';
 
-type SubscriptionStatusState =
-  | 'active'
-  | 'trialing'
-  | 'canceled'
-  | 'past_due'
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'unpaid'
-  | null;
+const MINUTE = 60_000;
 
-export interface SubscriptionStatusResponse {
-  tier: 'free' | 'pro';
-  status: SubscriptionStatusState;
-  stripeCustomerId?: string | null;
-  cancelAtPeriodEnd?: boolean;
-  isPastDue?: boolean;
-  canPurchaseTopup?: boolean;
-  nextBillingDate?: string | null;
-  willConsumeTopup?: boolean;
-  usage: {
-    counted: number;
-    cached: number;
-    baseLimit: number;
-    baseRemaining: number;
-    topupCredits: number;
-    topupRemaining: number;
-    totalRemaining: number;
-    resetAt: string;
-  };
+interface Account {
+  signal: AbortSignal;
+  status: SubscriptionSummary | null;
+  expires: number;
+  pending?: Promise<SubscriptionSummary | null>;
+  lastToast: number;
 }
 
-export function isProSubscriptionActive(status: SubscriptionStatusResponse | null): boolean {
-  if (!status) {
-    return false;
+export function fetchPlanResponse(signal?: AbortSignal) {
+  return fetch('/api/subscription/status', { signal, cache: 'no-store', headers: { 'Content-Type': 'application/json' } });
+}
+
+async function requestStatus(signal: AbortSignal) {
+  const response = await fetchPlanResponse(signal);
+  if (response.status !== 401 || signal.aborted) return response;
+
+  try {
+    const { data } = await createClient().auth.getSession();
+    if (data.session) return fetchPlanResponse(signal);
+  } catch (error) {
+    console.warn('Session refresh failed:', error);
   }
-  if (status.tier !== 'pro') {
-    return false;
+  return response;
+}
+
+type Lookup = { status: SubscriptionSummary | null; signIn?: boolean; message?: string };
+
+async function readPlan(signal: AbortSignal): Promise<Lookup> {
+  try {
+    const response = await requestStatus(signal);
+    if (response.status === 401) return { status: null, signIn: true };
+    if (response.ok) return { status: await response.json() };
+    const body = await response.json().catch(() => null);
+    const message = stringValue(body?.error) ?? 'Failed to check subscription status. Please try again.';
+    return { status: null, message };
+  } catch (error) {
+    if (!signal.aborted) console.error('Failed to fetch subscription status:', error);
+    return { status: null, message: 'Unable to check your subscription right now.' };
   }
-  return status.status === 'active' || status.status === 'trialing' || status.status === 'past_due';
 }
 
 interface UseSubscriptionOptions {
-  user: any;
+  user: { id: string } | null;
   onAuthRequired?: () => void;
 }
 
-// Cooldown constants
-const FAILURE_COOLDOWN = 60_000; // 1 minute before retrying after failure
-const ERROR_TOAST_COOLDOWN = 60_000; // 1 minute between error toasts
-
 export function useSubscription({ user, onAuthRequired }: UseSubscriptionOptions) {
-  const [isCheckingSubscription, setIsCheckingSubscription] = useState(false);
-  const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatusResponse | null>(null);
-  const subscriptionStatusFetchedAtRef = useRef<number | null>(null);
-  const subscriptionStatusRef = useRef<SubscriptionStatusResponse | null>(null);
-  const lastVisibleRef = useRef<number>(Date.now());
-  const retryCountRef = useRef<number>(0);
-  const lastFailureTimeRef = useRef<number>(0);
-  const lastErrorToastRef = useRef<number>(0);
+  const userId = user?.id;
+  const [isCheckingSubscription, setChecking] = useState(false);
+  const [subscriptionStatus, setStatus] = useState<SubscriptionSummary | null>(null);
+  const account = useRef<Account | null>(null);
 
-  // Sync subscriptionStatus to ref for use in callback without dependency
   useEffect(() => {
-    subscriptionStatusRef.current = subscriptionStatus;
-  }, [subscriptionStatus]);
+    const controller = new AbortController();
+    const cache: Account = { signal: controller.signal, status: null, expires: 0, lastToast: 0 };
+    account.current = cache;
+    setStatus(null);
+    setChecking(false);
 
-  // Track visibility changes to invalidate stale cache
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        const timeSinceHidden = Date.now() - lastVisibleRef.current;
-        // If tab was hidden for over a minute, invalidate cache
-        if (timeSinceHidden > 60_000) {
-          subscriptionStatusFetchedAtRef.current = null;
-        }
-      } else if (document.visibilityState === 'hidden') {
-        lastVisibleRef.current = Date.now();
-      }
+    let hiddenAt = Date.now();
+    function visibilityChanged() {
+      if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+      if (cache.status && Date.now() - hiddenAt > MINUTE) cache.expires = 0;
+    }
+    document.addEventListener('visibilitychange', visibilityChanged);
+    return () => {
+      controller.abort();
+      document.removeEventListener('visibilitychange', visibilityChanged);
     };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, []);
+  }, [userId]);
 
-  const fetchSubscriptionStatus = useCallback(
-    async (options?: { force?: boolean }): Promise<SubscriptionStatusResponse | null> => {
-      if (!user) {
-        return null;
+  const fetchSubscriptionStatus = useCallback(async ({ force = false, retry = false } = {}) => {
+    const cache = account.current;
+    if (!userId || !cache || cache.signal.aborted) return null;
+    if (!force && cache.pending) return cache.pending;
+    if (!force && (cache.status || !retry) && Date.now() < cache.expires) return cache.status;
+
+    setChecking(true);
+    const pending = readPlan(cache.signal).then(({ status, signIn, message }) => {
+      // A forced refresh supersedes any earlier response, even if the refresh failed.
+      if (cache.signal.aborted || cache.pending !== pending) return null;
+      cache.pending = undefined;
+      cache.expires = Date.now() + MINUTE;
+      cache.status = status;
+      setStatus(status);
+      setChecking(false);
+      if (signIn) onAuthRequired?.();
+      if (message !== undefined && (retry || Date.now() - cache.lastToast > MINUTE)) {
+        toast.error(message);
+        cache.lastToast = Date.now();
       }
+      return status;
+    });
+    cache.pending = pending;
+    return pending;
+  }, [userId, onAuthRequired]);
 
-      const now = Date.now();
-
-      // If we failed recently and this isn't a forced refresh, bail early
-      if (!options?.force && lastFailureTimeRef.current > 0) {
-        const timeSinceFailure = now - lastFailureTimeRef.current;
-        if (timeSinceFailure < FAILURE_COOLDOWN) {
-          return subscriptionStatusRef.current;
-        }
-      }
-
-      // Use ref for cache check to avoid dependency on subscriptionStatus
-      const currentStatus = subscriptionStatusRef.current;
-      const lastFetchedAt = subscriptionStatusFetchedAtRef.current;
-      if (
-        !options?.force &&
-        currentStatus &&
-        lastFetchedAt &&
-        now - lastFetchedAt < 60_000
-      ) {
-        return currentStatus;
-      }
-
-      setIsCheckingSubscription(true);
-      try {
-        const response = await fetch('/api/subscription/status', {
-          method: 'GET',
-          headers: { 'Content-Type': 'application/json' },
-          cache: 'no-store',
-        });
-
-        if (response.status === 401) {
-          // Try to refresh the session before giving up
-          if (retryCountRef.current < 1) {
-            retryCountRef.current += 1;
-            try {
-              const supabase = createClient();
-              const { data: { session } } = await supabase.auth.getSession();
-              if (session) {
-                // Session refreshed - retry the request
-                retryCountRef.current = 0;
-                return fetchSubscriptionStatus({ force: true });
-              }
-            } catch (refreshErr) {
-              console.warn('Session refresh failed:', refreshErr);
-            }
-          }
-          retryCountRef.current = 0;
-          lastFailureTimeRef.current = Date.now();
-          onAuthRequired?.();
-          return null;
-        }
-
-        retryCountRef.current = 0;
-
-        if (!response.ok) {
-          lastFailureTimeRef.current = Date.now();
-          const errorPayload = await response.json().catch(() => ({}));
-          const message =
-            typeof (errorPayload as { error?: string }).error === 'string'
-              ? (errorPayload as { error?: string }).error!
-              : 'Failed to check subscription status. Please try again.';
-          // Debounce error toasts
-          if (Date.now() - lastErrorToastRef.current > ERROR_TOAST_COOLDOWN) {
-            toast.error(message);
-            lastErrorToastRef.current = Date.now();
-          }
-          return null;
-        }
-
-        // Success - clear failure tracking
-        lastFailureTimeRef.current = 0;
-        const data: SubscriptionStatusResponse = await response.json();
-        setSubscriptionStatus(data);
-        subscriptionStatusFetchedAtRef.current = Date.now();
-        return data;
-      } catch (error) {
-        console.error('Failed to fetch subscription status:', error);
-        lastFailureTimeRef.current = Date.now();
-        // Debounce error toasts
-        if (Date.now() - lastErrorToastRef.current > ERROR_TOAST_COOLDOWN) {
-          toast.error('Unable to check your subscription right now.');
-          lastErrorToastRef.current = Date.now();
-        }
-        return null;
-      } finally {
-        setIsCheckingSubscription(false);
-      }
-    },
-    [user, onAuthRequired]
-  );
-
-  useEffect(() => {
-    subscriptionStatusFetchedAtRef.current = null;
-    subscriptionStatusRef.current = null;
-    lastFailureTimeRef.current = 0;
-    lastErrorToastRef.current = 0;
-    setSubscriptionStatus(null);
-  }, [user]);
-
-  return {
-    subscriptionStatus,
-    isCheckingSubscription,
-    fetchSubscriptionStatus,
-  };
+  return { subscriptionStatus, isCheckingSubscription, fetchSubscriptionStatus };
 }

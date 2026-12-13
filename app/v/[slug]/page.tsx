@@ -1,310 +1,140 @@
-import { Metadata } from 'next';
+import { listOrEmpty, stringValue } from '@/lib/fields';
+import { cache } from 'react';
+import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import { VideoPageClient } from './video-page-client';
-import { Topic, TranscriptSegment, VideoInfo } from '@/lib/types';
+import { findAnalysis } from '@/lib/video-cache';
 import { buildVideoSlug } from '@/lib/utils';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
 import { ServiceUnavailable } from '@/components/service-unavailable';
+import { VideoPageClient } from './video-page-client';
 
-// Extract video ID from slug (format: "title-words-videoId")
-function extractVideoIdFromSlug(slug: string): string | null {
-  // Robustly grab the last 11 characters; YouTube IDs can contain hyphens/underscores
-  const cleaned = slug.trim().replace(/\/$/, '');
-  const potentialId = cleaned.slice(-11);
-
-  return /^[A-Za-z0-9_-]{11}$/.test(potentialId) ? potentialId : null;
+function videoIdFromSlug(slug: string) {
+  return slug.trim().replace(/\/$/, '').match(/[A-Za-z0-9_-]{11}$/)?.[0];
 }
 
-type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
-
-interface VideoAnalysisRow {
-  youtube_id: string;
-  title: string;
-  author: string | null;
-  duration: number | null;
-  thumbnail_url: string | null;
-  transcript: TranscriptSegment[] | null;
-  topics: Topic[] | null;
-  summary: string | Record<string, unknown> | null;
-  suggested_questions?: string[] | null;
-  slug?: string | null;
-  created_at?: string;
-  updated_at?: string;
-}
-
-async function lookupVideoFromSlug(
-  supabase: SupabaseServerClient,
-  slug: string
-): Promise<{ video: VideoAnalysisRow; videoId: string; canonicalSlug: string } | null> {
-  const videoIdFromSlug = extractVideoIdFromSlug(slug);
-
-  // 1) Try by youtube_id if we could extract one
-  if (videoIdFromSlug) {
-    const { data, error } = await supabase
-      .from('video_analyses')
-      .select('*')
-      .eq('youtube_id', videoIdFromSlug)
-      .maybeSingle();
-
-    if (error) throw dependencyUnavailable('public-video', error);
-
-    if (data) {
-      const canonicalSlug = buildVideoSlug(data.title, data.youtube_id);
-      return { video: data, videoId: data.youtube_id, canonicalSlug };
-    }
-  }
-
-  // 2) Try by stored slug (legacy rows may not include the videoId suffix)
-  const { data, error } = await supabase
-    .from('video_analyses')
-    .select('*')
-    .eq('slug', slug)
-    .maybeSingle();
-
-  if (error) throw dependencyUnavailable('public-video', error);
-
-  if (data) {
-    const canonicalSlug = buildVideoSlug(data.title, data.youtube_id);
-    return { video: data, videoId: data.youtube_id, canonicalSlug };
-  }
-
-  return null;
-}
-
-async function resolveVideoFromSlug(slug: string) {
+// Metadata and server-rendered content use the same lookup within one request.
+const resolveVideoFromSlug = cache(async (slug: string) => {
   try {
-    return await lookupVideoFromSlug(await createClient(), slug);
+    const client = await createClient();
+    const id = videoIdFromSlug(slug);
+    const byId = id && await findAnalysis(client, id);
+    const video = byId || await findAnalysis(client, slug, 'slug');
+    if (!video) return {
+      missing: true,
+      metadata: { title: 'Video Not Found - LongCut', description: 'This video analysis could not be found.' },
+    } as const;
+    const videoId = video.youtube_id;
+    const canonicalSlug = buildVideoSlug(video.title, videoId) || slug;
+    return {
+      video, videoId, canonicalSlug, url: `https://longcut.ai/v/${canonicalSlug}`,
+      summary: typeof video.summary === 'string' ? video.summary : stringValue(video.summary?.content) ?? '',
+      thumbnail: video.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`,
+    };
   } catch (error) {
     dependencyUnavailable('public-video', error);
-    return { unavailable: true } as const;
+    return {
+      unavailable: true,
+      metadata: { title: 'Service temporarily unavailable - LongCut', robots: { index: false } },
+    } as const;
   }
-}
+});
 
-interface PageProps {
-  params: Promise<{ slug: string }>;
-}
+type PageProps = { params: Promise<{ slug: string }> };
 
-// Generate metadata for SEO
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { slug } = await params;
   const resolved = await resolveVideoFromSlug(slug);
-  if (resolved && 'unavailable' in resolved) {
-    return { title: 'Service temporarily unavailable - LongCut', robots: { index: false } };
-  }
+  if (resolved.metadata) return resolved.metadata;
 
-  if (!resolved) {
-    return {
-      title: 'Video Not Found - LongCut',
-      description: 'This video analysis could not be found.'
-    };
-  }
-
-  const { video, videoId, canonicalSlug } = resolved;
-  const slugForMeta = canonicalSlug || slug;
-
-  // Extract summary content
-  const summary = typeof video.summary === 'string'
-    ? video.summary
-    : (video.summary as any)?.content || '';
-
+  const { video, videoId, url, thumbnail, summary } = resolved;
   const description = summary
     ? summary.slice(0, 160).trim() + (summary.length > 160 ? '...' : '')
     : `Watch highlights, browse the full transcript, and get AI-generated insights for ${video.title}`;
-
-  const thumbnailUrl = video.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`;
 
   return {
     title: `${video.title} - Transcript & Analysis | LongCut`,
     description,
     keywords: [
-      video.title,
-      `${video.title} transcript`,
-      video.author,
-      `${video.author} videos`,
-      'video transcript',
-      'video summary',
-      'AI analysis',
-      'highlights'
+      video.title, `${video.title} transcript`, video.author, video.author && `${video.author} videos`,
+      'video transcript', 'video summary', 'AI analysis', 'highlights',
     ].filter(Boolean).join(', '),
     openGraph: {
-      title: video.title,
-      description: description,
-      type: 'video.other',
-      url: `https://longcut.ai/v/${slugForMeta}`,
-      siteName: 'LongCut',
-      images: [
-        {
-          url: thumbnailUrl,
-          width: 1280,
-          height: 720,
-          alt: video.title
-        }
-      ],
-      videos: [
-        {
-          url: `https://www.youtube.com/watch?v=${videoId}`,
-        }
-      ]
+      title: video.title, description, type: 'video.other', url, siteName: 'LongCut',
+      images: [{ url: thumbnail, width: 1280, height: 720, alt: video.title }],
+      videos: [{ url: `https://www.youtube.com/watch?v=${videoId}` }],
     },
-    twitter: {
-      card: 'summary_large_image',
-      title: video.title,
-      description: description,
-      images: [thumbnailUrl]
-    },
-    alternates: {
-      canonical: `https://longcut.ai/v/${slugForMeta}`
-    },
+    twitter: { card: 'summary_large_image', title: video.title, description, images: [thumbnail] },
+    alternates: { canonical: url },
     robots: {
-      index: true,
-      follow: true,
-      googleBot: {
-        index: true,
-        follow: true,
-        'max-video-preview': -1,
-        'max-image-preview': 'large',
-        'max-snippet': -1,
-      },
+      index: true, follow: true,
+      googleBot: { index: true, follow: true, 'max-video-preview': -1, 'max-image-preview': 'large', 'max-snippet': -1 },
     },
   };
 }
 
-// Main page component (Server Component)
+function formatDuration(seconds: number) {
+  const units = { H: Math.floor(seconds / 3600), M: Math.floor(seconds % 3600 / 60), S: Math.floor(seconds % 60) };
+  const duration = Object.entries(units).filter(([, value]) => value > 0)
+    .map(([unit, value]) => `${value}${unit}`).join('');
+  return 'PT' + (duration || `${units.S}S`);
+}
+
 export default async function VideoPage({ params }: PageProps) {
   const { slug } = await params;
   const resolved = await resolveVideoFromSlug(slug);
-  if (resolved && 'unavailable' in resolved) return <ServiceUnavailable />;
-
-  if (!resolved) {
-    const fallbackVideoId = extractVideoIdFromSlug(slug);
-    const hasCanonicalSuffix = Boolean(
-      fallbackVideoId &&
-      slug.endsWith(fallbackVideoId) &&
-      (slug.length === 11 || slug.slice(-12, -11) === '-')
-    );
-
-    if (fallbackVideoId && hasCanonicalSuffix) {
-      redirect(`/analyze/${fallbackVideoId}`);
-    }
-
+  if (resolved.unavailable) return <ServiceUnavailable />;
+  if (resolved.missing) {
+    const id = videoIdFromSlug(slug);
+    if (id && (slug === id || slug.endsWith(`-${id}`))) redirect(`/analyze/${id}`);
     notFound();
   }
 
-  const { video, videoId, canonicalSlug } = resolved;
+  const { video, videoId, canonicalSlug, url, thumbnail, summary } = resolved;
+  if (canonicalSlug !== slug) redirect(`/v/${canonicalSlug}`);
 
-  // Redirect old/non-canonical slugs (e.g., ones created before video IDs were appended)
-  if (canonicalSlug && canonicalSlug !== slug) {
-    redirect(`/v/${canonicalSlug}`);
-  }
+  const transcript = listOrEmpty(video.transcript);
+  const topics = listOrEmpty(video.topics);
+  const author = { '@type': 'Person', name: video.author };
+  const publisher = { '@type': 'Organization', name: 'LongCut', url: 'https://longcut.ai' };
 
-  // Parse JSON fields
-  const transcript: TranscriptSegment[] = Array.isArray(video.transcript)
-    ? video.transcript
-    : [];
-
-  const topics: Topic[] = Array.isArray(video.topics)
-    ? video.topics
-    : [];
-
-  const videoInfo: VideoInfo = {
-    videoId,
-    title: video.title,
-    author: video.author || '',
-    duration: video.duration || 0,
-    thumbnail: video.thumbnail_url || '',
-    description: '',
-    tags: []
-  };
-
-  // Extract summary
-  const summary = typeof video.summary === 'string'
-    ? video.summary
-    : (video.summary as any)?.content || '';
-
-  // Format duration for Schema.org (ISO 8601 duration format)
-  const formatDuration = (seconds: number): string => {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = Math.floor(seconds % 60);
-
-    let duration = 'PT';
-    if (hours > 0) duration += `${hours}H`;
-    if (minutes > 0) duration += `${minutes}M`;
-    if (secs > 0 || duration === 'PT') duration += `${secs}S`;
-
-    return duration;
-  };
-
-  // Create full transcript text for search engines
-  const fullTranscriptText = transcript
-    .map(segment => segment.text)
-    .join(' ')
-    .slice(0, 5000); // Limit to first 5000 chars for structured data
-
-  // JSON-LD structured data for rich results
   const structuredData = {
-    "@context": "https://schema.org",
-    "@type": "VideoObject",
-    "name": video.title,
-    "description": summary || `Analysis and transcript of ${video.title}`,
-    "thumbnailUrl": video.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`,
-    "uploadDate": video.created_at,
-    "duration": formatDuration(video.duration || 0),
-    "contentUrl": `https://www.youtube.com/watch?v=${videoId}`,
-    "embedUrl": `https://www.youtube.com/embed/${videoId}`,
-    "interactionStatistic": {
-      "@type": "InteractionCounter",
-      "interactionType": "https://schema.org/WatchAction",
-      "userInteractionCount": 0
+    '@context': 'https://schema.org',
+    '@type': 'VideoObject',
+    name: video.title,
+    description: summary || `Analysis and transcript of ${video.title}`,
+    thumbnailUrl: thumbnail,
+    uploadDate: video.created_at,
+    duration: formatDuration(video.duration || 0),
+    contentUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    embedUrl: `https://www.youtube.com/embed/${videoId}`,
+    interactionStatistic: {
+      '@type': 'InteractionCounter', interactionType: 'https://schema.org/WatchAction', userInteractionCount: 0,
     },
-    "publisher": {
-      "@type": "Organization",
-      "name": "LongCut",
-      "url": "https://longcut.ai"
-    },
-    "author": {
-      "@type": "Person",
-      "name": video.author
-    }
+    publisher, author,
   };
-
-  // Article structured data for the transcript/analysis
   const articleStructuredData = {
-    "@context": "https://schema.org",
-    "@type": "Article",
-    "headline": `${video.title} - Transcript & Analysis`,
-    "description": summary || `Full transcript and AI-generated highlights for ${video.title}`,
-    "image": video.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`,
-    "datePublished": video.created_at,
-    "dateModified": video.updated_at,
-    "author": {
-      "@type": "Person",
-      "name": video.author
-    },
-    "publisher": {
-      "@type": "Organization",
-      "name": "LongCut",
-      "url": "https://longcut.ai"
-    },
-    "mainEntityOfPage": {
-      "@type": "WebPage",
-      "@id": `https://longcut.ai/v/${canonicalSlug || slug}`
-    },
-    "articleBody": fullTranscriptText
+    '@context': 'https://schema.org',
+    '@type': 'Article',
+    headline: `${video.title} - Transcript & Analysis`,
+    description: summary || `Full transcript and AI-generated highlights for ${video.title}`,
+    image: thumbnail,
+    datePublished: video.created_at,
+    dateModified: video.updated_at,
+    author, publisher,
+    mainEntityOfPage: { '@type': 'WebPage', '@id': url },
+    articleBody: transcript.map(segment => segment.text).join(' ').slice(0, 5000),
   };
 
   return (
     <>
-      {/* Structured Data */}
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}
-      />
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(articleStructuredData) }}
-      />
+      {[structuredData, articleStructuredData].map(record => (
+        <script
+          key={record['@type']}
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(record).replace(/</g, '\\u003c') }}
+        />
+      ))}
 
       {/* Server-rendered content for SEO */}
       <div className="sr-only">
@@ -326,24 +156,9 @@ export default async function VideoPage({ params }: PageProps) {
         </div>
       </div>
 
-      {/* Client-side interactive component */}
-      <VideoPageClient
-        videoId={videoId}
-        slug={slug}
-        initialVideo={{
-          ...video,
-          author: video.author || '',
-          created_at: video.created_at || '',
-          updated_at: video.updated_at || '',
-          transcript,
-          topics,
-          videoInfo,
-          summary
-        }}
-      />
+      <VideoPageClient videoId={videoId} slug={slug} />
     </>
   );
 }
 
-// Enable ISR (Incremental Static Regeneration) - revalidate every 24 hours
 export const revalidate = 86400;

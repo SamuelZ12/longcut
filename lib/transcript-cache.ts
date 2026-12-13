@@ -2,11 +2,12 @@ import 'server-only';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NextRequest, NextResponse } from 'next/server';
-import { createServiceRoleClient } from '@/lib/supabase/admin';
-import { dependencyUnavailable } from '@/lib/dependency-unavailable';
+import { analysisRpc } from '@/lib/supabase/analysis-rpc';
+import { dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
 import { supadataNativeCacheIdentity } from '@/lib/supadata-transcript-provider';
+import { retryDetails } from '@/lib/api-error';
 import { extractVideoId } from '@/lib/utils';
-import { AbortManager, awaitWithSignal } from '@/lib/promise-utils';
+import { awaitWithSignal, requestDeadline } from '@/lib/promise-utils';
 
 const ownerContext = new AsyncLocalStorage<{ key: string; owner: string; signal: AbortSignal; possiblyDispatched: boolean }>();
 const FOLLOWER_WAIT_MS = 25_000;
@@ -21,18 +22,7 @@ type CachedTranscript = {
 type State = { state: 'hit'; payload: CachedTranscript } |
   { state: 'leader'; owner: string } | { state: 'waiting'; retry_at: string } | { state: 'miss' };
 
-async function rpc(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-  const manager = new AbortManager();
-  const timeout = manager.createController('rpc', 5000);
-  const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
-  try {
-    combined.throwIfAborted();
-    const { data, error } = await awaitWithSignal(createServiceRoleClient().rpc(name, args).abortSignal(combined), combined);
-    if (error) throw error;
-    return data;
-  } catch (error) { throw dependencyUnavailable('transcript-cache', error); }
-  finally { manager.cleanup(); }
-}
+const rpc = analysisRpc('transcript-cache');
 
 function state(value: unknown): State {
   const result = value as State | null;
@@ -54,9 +44,9 @@ function state(value: unknown): State {
 /** Fence a slow leader immediately before it can authorize paid dispatch. */
 export async function assertTranscriptCacheOwner(possibleDispatch = false): Promise<void> {
   const owner = ownerContext.getStore();
-  if (!owner || await rpc('transcript_cache_assert_owner', { p_key: owner.key, p_owner: owner.owner }, owner.signal) !== true) {
-    throw dependencyUnavailable('transcript-cache-lease');
-  }
+  if (!owner) throw dependencyUnavailable('transcript-cache-lease');
+  const valid = await rpc('transcript_cache_assert_owner', { p_key: owner.key, p_owner: owner.owner }, owner.signal);
+  requireAcknowledgement('transcript-cache-lease', valid);
   owner.signal.throwIfAborted();
   if (possibleDispatch) owner.possiblyDispatched = true;
 }
@@ -76,7 +66,7 @@ function hit(payload: CachedTranscript, expectedDuration?: number): NextResponse
 /** Called after server eligibility, before claiming a fresh initial operation. */
 export async function reuseTranscript(request: NextRequest, fresh: (signal?: AbortSignal) => Promise<NextResponse>): Promise<NextResponse> {
   const { url, lang, refresh, expectedDuration } = await request.clone().json();
-  const video = typeof url === 'string' ? extractVideoId(url) : null;
+  const video = extractVideoId(url);
   if (!video || (lang !== undefined && (typeof lang !== 'string' ||
     !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(lang))) ||
     (refresh !== undefined && typeof refresh !== 'boolean') || (expectedDuration !== undefined &&
@@ -89,9 +79,7 @@ export async function reuseTranscript(request: NextRequest, fresh: (signal?: Abo
   if (result.state === 'hit') return hit(result.payload, expectedDuration);
   if (result.state === 'leader') {
     const owner = result.owner;
-    const manager = new AbortManager();
-    const timeout = manager.createController('leader', LEADER_WORK_MS);
-    const signal = AbortSignal.any([request.signal, timeout.signal]);
+    const { signal, close } = requestDeadline(LEADER_WORK_MS, request.signal);
     const context = { key, owner, signal, possiblyDispatched: false };
     let response: NextResponse;
     try {
@@ -101,7 +89,7 @@ export async function reuseTranscript(request: NextRequest, fresh: (signal?: Abo
       // A lost response/transition may follow vendor acceptance. Never release into an immediate retry.
       await rpc('transcript_cache_finish', { p_key: key, p_owner: owner, p_payload: null, p_uncertain: context.possiblyDispatched });
       throw dependencyUnavailable('transcript-acquisition', error);
-    } finally { manager.cleanup(); }
+    } finally { close(); }
     const payload = await awaitWithSignal(response.clone().json(), AbortSignal.timeout(5000));
     const reusable = response.ok && payload.outcome === 'success' && payload.isPartial === false;
     const uncertain = payload.outcome === 'unknown_upstream_acceptance' || (response.status >= 500 && context.possiblyDispatched);
@@ -111,16 +99,14 @@ export async function reuseTranscript(request: NextRequest, fresh: (signal?: Abo
     delete stored.coverageRatio;
     if (reusable) state({ state: 'hit', payload: stored });
     // Persist before responding, independently of subsequent highlights or customer-credit writes.
-    if (await rpc('transcript_cache_finish', { p_key: key, p_owner: owner,
-      p_payload: reusable ? stored : null, p_uncertain: uncertain }) !== true) {
-      throw dependencyUnavailable('transcript-cache-publication');
-    }
+    const published = await rpc('transcript_cache_finish', {
+      p_key: key, p_owner: owner, p_payload: reusable ? stored : null, p_uncertain: uncertain,
+    });
+    requireAcknowledgement('transcript-cache-publication', published);
     return response;
   }
   const deadline = Date.now() + FOLLOWER_WAIT_MS;
-  const manager = new AbortManager();
-  const timeout = manager.createController('follower', FOLLOWER_WAIT_MS);
-  const signal = AbortSignal.any([request.signal, timeout.signal]);
+  const { signal, close } = requestDeadline(FOLLOWER_WAIT_MS, request.signal);
   // Followers never elect or dispatch, even if the leader disappears while they wait.
   try {
     while (result.state === 'waiting' && Date.now() < deadline) {
@@ -129,11 +115,11 @@ export async function reuseTranscript(request: NextRequest, fresh: (signal?: Abo
       if (result.state === 'hit') return hit(result.payload, expectedDuration);
     }
   } catch (error) {
-    if (!timeout.signal.aborted || request.signal.aborted) throw dependencyUnavailable('transcript-cache-wait', error);
-  } finally { manager.cleanup(); }
+    if (!signal.aborted || request.signal.aborted) throw dependencyUnavailable('transcript-cache-wait', error);
+  } finally { close(); }
   const resetAt = result.state === 'waiting' ? result.retry_at : new Date(Date.now() + 1000).toISOString();
-  const retryAfter = Math.max(1, Math.ceil((Date.parse(resetAt) - Date.now()) / 1000));
+  const { headers, retryAfter } = retryDetails(resetAt);
   return NextResponse.json({ code: 'TRANSCRIPT_SPEND_THROTTLED', reason: 'cooldown',
     error: 'A shared transcript request is pending. Please wait before explicitly retrying.', resetAt, retryAfter,
-  }, { status: 429, headers: { 'Cache-Control': 'no-store', 'Retry-After': String(retryAfter) } });
+  }, { status: 429, headers });
 }

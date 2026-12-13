@@ -1,13 +1,15 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { errorMessage } from '@/lib/error-message';
+import { Suspense, useEffect, useRef, useState } from "react";
+import { authErrorText, pendingVideo, takeSessionValue } from '@/lib/video-session';
 import { requestAnalysisIntent, storeAnalysisIntent } from '@/lib/initial-analysis-client';
-import { AbortManager } from '@/lib/promise-utils';
+import { hasSavedAnalysis } from '@/lib/analysis-dependency-client';
+import { awaitWithSignal, requestDeadline } from '@/lib/promise-utils';
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { UrlInput } from "@/components/url-input";
 import { Card } from "@/components/ui/card";
-import { extractVideoId } from "@/lib/utils";
 import { toast } from "sonner";
 import { AuthModal } from "@/components/auth-modal";
 import { useModePreference } from "@/lib/hooks/use-mode-preference";
@@ -20,216 +22,105 @@ export default function Home() {
   );
 }
 
+function withQuery(path: string, params: URLSearchParams) {
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+function analysisUrl(id: string, url?: string | null, params?: Record<string, string>) {
+  const query = new URLSearchParams(params);
+  if (url) query.set("url", url);
+  return withQuery(`/analyze/${id}`, query);
+}
+
 function HomeContent() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [pendingVideoId, setPendingVideoId] = useState<string | null>(null);
+  const search = useSearchParams();
+  const [login, setLogin] = useState<{ videoId: string | null; trigger?: 'signup' } | null>(null);
   const [isFeelingLucky, setIsFeelingLucky] = useState(false);
   const authPromptHandled = useRef(false);
   const { mode, setMode } = useModePreference();
-  const submissionRequests = useRef(new AbortManager());
-  const activeSubmission = useRef<AbortController | null>(null);
-  useEffect(() => {
-    const manager = submissionRequests.current;
-    return () => {
-      activeSubmission.current = null;
-      manager.cleanup();
-    };
+  const active = useRef<ReturnType<typeof requestDeadline> | null>(null);
+
+  useEffect(() => () => {
+    active.current?.close();
+    active.current = null;
   }, []);
 
   useEffect(() => {
-    if (!searchParams) return;
+    const params = new URLSearchParams(search);
+    const id = search.get("v");
+    if (search.get("auth") === "limit" && !authPromptHandled.current) {
+      authPromptHandled.current = true;
+      toast.error(takeSessionValue("limitRedirectMessage") || "You've used your free preview. Sign in to keep going.");
+      setLogin({ videoId: pendingVideo() });
+    }
+    params.delete("auth", "limit");
 
-    const videoIdParam = searchParams.get("v");
-    if (!videoIdParam) return;
-
-    const params = new URLSearchParams();
-    const cachedParam = searchParams.get("cached");
-    const urlParam = searchParams.get("url");
-
-    if (cachedParam === "true") {
-      params.set("cached", "true");
+    if (search.get("auth") === "signup") {
+      setLogin({ videoId: null, trigger: 'signup' });
+      params.delete("auth");
     }
 
-    if (urlParam) {
-      params.set("url", urlParam);
+    const error = search.get("auth_error");
+    if (search.get("auth_status") === "link_expired") {
+      toast.info("Your verification link has expired or was already used. Please try signing in.", { duration: 5000 });
+      setLogin({ videoId: pendingVideo() });
+      params.delete("auth_status");
+    } else if (error) {
+      toast.error(authErrorText(error));
+      params.delete("auth_error");
     }
 
-    router.replace(
-      `/analyze/${videoIdParam}${params.toString() ? `?${params.toString()}` : ""}`,
-      { scroll: false }
-    );
-  }, [router, searchParams]);
-
-  useEffect(() => {
-    if (!searchParams) return;
-
-    const authParam = searchParams.get("auth");
-    if (authParam !== "limit" || authPromptHandled.current) {
-      return;
+    if (id && /^[\w-]{11}$/.test(id)) {
+      const cached = search.get("cached") === "true" ? { cached: "true" } : undefined;
+      router.replace(analysisUrl(id, search.get("url"), cached), { scroll: false });
+    } else if (params.toString() !== search.toString()) {
+      router.replace(withQuery("/", params), { scroll: false });
     }
+  }, [router, search]);
 
-    authPromptHandled.current = true;
-
-    let message = "You've used your free preview. Sign in to keep going.";
+  async function navigate(resolve: (signal: AbortSignal) => Promise<string>, lucky = false) {
+    active.current?.close();
+    const job = requestDeadline(10_000, undefined,
+      new DOMException('Starting analysis timed out. Please submit the video again.', 'TimeoutError'));
+    active.current = job;
+    setIsFeelingLucky(lucky);
     try {
-      const storedMessage = sessionStorage.getItem("limitRedirectMessage");
-      if (storedMessage) {
-        message = storedMessage;
-        sessionStorage.removeItem("limitRedirectMessage");
-      }
-
-      const storedVideo = sessionStorage.getItem("pendingVideoId");
-      if (storedVideo) {
-        setPendingVideoId(storedVideo);
-      }
+      const url = await awaitWithSignal(resolve(job.signal), job.signal);
+      job.signal.throwIfAborted();
+      router.push(url);
     } catch (error) {
-      console.error("Failed to read sessionStorage for auth redirect:", error);
-    }
-
-    toast.error(message);
-    setAuthModalOpen(true);
-
-    const params = new URLSearchParams(searchParams.toString());
-    params.delete("auth");
-    const queryString = params.toString();
-    router.replace(queryString ? `/?${queryString}` : "/", { scroll: false });
-  }, [searchParams, router]);
-
-  useEffect(() => {
-    if (!searchParams) return;
-
-    const authError = searchParams.get('auth_error');
-    const authStatus = searchParams.get('auth_status');
-
-    if (authStatus === 'link_expired') {
-      toast.info('Your verification link has expired or was already used. Please try signing in.', {
-        duration: 5000,
-      });
-      setAuthModalOpen(true);
-
-      const params = new URLSearchParams(searchParams.toString());
-      params.delete('auth_status');
-      const queryString = params.toString();
-      router.replace(queryString ? `/?${queryString}` : '/', { scroll: false });
-      return;
-    }
-
-    if (!authError) return;
-
-    toast.error(`Authentication failed: ${decodeURIComponent(authError)}`);
-
-    // Clean up the URL
-    const params = new URLSearchParams(searchParams.toString());
-    params.delete('auth_error');
-    const queryString = params.toString();
-    router.replace(queryString ? `/?${queryString}` : '/', { scroll: false });
-  }, [searchParams, router]);
-
-  useEffect(() => {
-    if (!authModalOpen) {
-      return;
-    }
-
-    try {
-      const storedVideo = sessionStorage.getItem("pendingVideoId");
-      if (storedVideo) {
-        setPendingVideoId(storedVideo);
-      }
-    } catch (error) {
-      console.error("Failed to sync pending video for auth modal:", error);
-    }
-  }, [authModalOpen]);
-
-  const handleSubmit = useCallback(
-    async (url: string) => {
-      const videoId = extractVideoId(url);
-      if (!videoId) {
-        toast.error("Please enter a valid YouTube URL");
-        return;
-      }
-
-      const params = new URLSearchParams();
-      params.set("url", url);
-
-      const manager = submissionRequests.current;
-      const controller = manager.createController('submission', 10000,
-        new DOMException('Starting analysis timed out. Please submit the video again.', 'TimeoutError'));
-      activeSubmission.current = controller;
-      try {
-        const cache = await fetch('/api/check-video-cache', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }), signal: controller.signal });
-        if (!cache.ok) throw new Error('Unable to check this video. Please try again.');
-        const data = await cache.json();
-        controller.signal.throwIfAborted();
-        if (data.status === 'absent' && data.cached === false) {
-          storeAnalysisIntent(videoId, await requestAnalysisIntent(videoId, controller.signal));
-        } else if (data.status !== 'found' || data.cached !== true) {
-          throw new Error('Unable to check this video. Please try again.');
-        }
-        router.push(`/analyze/${videoId}?${params.toString()}`);
-      } catch (error) {
-        if (activeSubmission.current === controller) {
-          if (controller.signal.reason?.name === 'TimeoutError') toast.error(controller.signal.reason.message);
-          else if (!controller.signal.aborted) toast.error(error instanceof Error ? error.message : 'Unable to start analysis.');
-        }
-      } finally {
-        if (manager.getSignal('submission') === controller.signal) manager.cleanup('submission');
-        if (activeSubmission.current === controller) activeSubmission.current = null;
-      }
-    },
-    [router]
-  );
-
-  const handleFeelingLucky = useCallback(async () => {
-    if (isFeelingLucky) {
-      return;
-    }
-
-    setIsFeelingLucky(true);
-    try {
-      const response = await fetch("/api/random-video");
-      let data: { youtubeId?: string; url?: string | null; error?: string } | null = null;
-
-      try {
-        data = await response.json();
-      } catch {
-        data = null;
-      }
-
-      if (!response.ok || !data) {
-        const message =
-          typeof data?.error === "string" && data.error.trim().length > 0
-            ? data.error
-            : "Failed to load a sample video. Please try again.";
-        throw new Error(message);
-      }
-
-      if (!data.youtubeId) {
-        throw new Error("No sample video is available right now. Please try again.");
-      }
-
-      const params = new URLSearchParams();
-      params.set("cached", "true");
-      params.set("source", "lucky");
-
-      if (data.url) {
-        params.set("url", data.url);
-      }
-
-      router.push(`/analyze/${data.youtubeId}?${params.toString()}`);
-    } catch (error) {
-      console.error("Failed to load random analyzed video:", error);
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Failed to load a sample video. Please try again."
-      );
+      if (active.current === job) toast.error(job.signal.reason?.message ?? errorMessage(error, 'Unable to start analysis.'));
     } finally {
-      setIsFeelingLucky(false);
+      job.close();
+      if (active.current === job) setIsFeelingLucky(false);
     }
-  }, [isFeelingLucky, router]);
+  }
+
+  function handleSubmit(url: string, videoId: string) {
+    return navigate(async signal => {
+      if (!await hasSavedAnalysis(url, signal)) {
+        const intent = await requestAnalysisIntent(videoId, signal);
+        signal.throwIfAborted();
+        storeAnalysisIntent(videoId, intent);
+      }
+      return analysisUrl(videoId, url);
+    });
+  }
+
+  function handleFeelingLucky() {
+    return navigate(async signal => {
+      const response = await fetch("/api/random-video", { signal });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data) {
+        const message = typeof data?.error === "string" && data.error.trim() && data.error;
+        throw new Error(message || "Failed to load a sample video. Please try again.");
+      }
+      if (!data.youtubeId) throw new Error("No sample video is available right now. Please try again.");
+      return analysisUrl(data.youtubeId, data.url, { cached: "true", source: "lucky" });
+    }, true);
+  }
 
   return (
     <>
@@ -278,15 +169,10 @@ function HomeContent() {
         </div>
       </div>
       <AuthModal
-        open={authModalOpen}
-        onOpenChange={(open) => {
-          setAuthModalOpen(open);
-          if (!open) {
-            setPendingVideoId(null);
-          }
-        }}
-        trigger="generation-limit"
-        currentVideoId={pendingVideoId}
+        open={!!login}
+        onOpenChange={open => { if (!open) setLogin(null); }}
+        trigger={login?.trigger ?? "generation-limit"}
+        currentVideoId={login?.videoId}
       />
     </>
   );

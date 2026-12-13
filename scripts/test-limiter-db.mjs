@@ -1,9 +1,9 @@
+import { localPostgres } from './lib/local-postgres.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 
-// Deliberately no URL/env input or published ports. A fresh cluster also isolates roles.
-const container = `longcut-limiter-test-${process.pid}-${Date.now()}`;
+const { container, ready, close } = localPostgres('limiter');
 const database = `limiter_test_${Date.now()}`;
 const args = ['exec', '-i', container, 'psql', '-U', 'postgres', '-d', database, '-v', 'ON_ERROR_STOP=1', '-At'];
 function sql(text) { return execFileSync('docker', args, { input: text, encoding: 'utf8' }).trim(); }
@@ -12,17 +12,8 @@ function denied(text) {
   assert.notEqual(result.status, 0, `Expected permission rejection: ${text}`);
   assert.match(result.stderr, /permission denied/);
 }
-execFileSync('docker', ['run', '--rm', '-d', '--name', container, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', 'postgres:17']);
 async function run() {
-let ready = false;
-for (let attempt = 0; attempt < 60; attempt++) {
-  if (spawnSync('docker', ['exec', container, 'pg_isready', '-U', 'postgres']).status === 0) {
-    ready = true;
-    break;
-  }
-  await new Promise(resolve => setTimeout(resolve, 500));
-}
-assert.ok(ready, 'Disposable PostgreSQL did not become ready');
+await ready();
 execFileSync('docker', ['exec', container, 'createdb', '-U', 'postgres', database]);
 const initial = readFileSync(new URL('../supabase/migrations/20241107000000_initial_schema.sql', import.meta.url), 'utf8');
 const audit = readFileSync(new URL('../supabase/migrations/20251101120001_add_audit_and_rate_limit_tables.sql', import.meta.url), 'utf8');
@@ -152,5 +143,5 @@ console.log('PASS: non-superuser ownership transfer, transactional rollback, nar
 try {
   await run();
 } finally {
-  execFileSync('docker', ['rm', '-f', container], { stdio: 'ignore' });
+  close();
 }

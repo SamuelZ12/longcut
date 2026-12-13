@@ -27,6 +27,15 @@ describe('sendEmail', () => {
     expect(JSON.parse(init.body as string)).toEqual({ from: 'zara@longcut.ai', ...email });
   });
 
+  it('passes the queue key as an HTTP header only', async () => {
+    vi.stubEnv('RESEND_API_KEY', 're_test');
+    const fetchMock = stubResend(200, { id: 'email-1' });
+    await sendEmail({ ...email, idempotencyKey: 'welcome/one' });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new Headers(init.headers).get('Idempotency-Key')).toBe('welcome/one');
+    expect(JSON.parse(init.body as string)).toEqual({ from: 'zara@longcut.ai', ...email });
+  });
+
   it('throws with Resend\'s message when the send is rejected', async () => {
     vi.stubEnv('RESEND_API_KEY', 're_test');
     stubResend(403, { message: 'The longcut.ai domain is not verified.' });

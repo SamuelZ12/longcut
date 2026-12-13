@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { openBillingPortal as openPortalAction, startCheckout } from '@/lib/stripe-actions'
 import { UsageIndicator } from '@/components/usage-indicator'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -25,15 +25,6 @@ import { toast } from 'sonner'
 import type { User } from '@supabase/supabase-js'
 import { csrfFetch, getCSRFToken } from '@/lib/csrf-client'
 import { cn } from '@/lib/utils'
-
-interface Profile {
-  id: string
-  email: string
-  full_name: string | null
-  avatar_url: string | null
-  created_at: string
-  updated_at: string
-}
 
 type SubscriptionTier = 'free' | 'pro'
 type SubscriptionStatus = 'active' | 'past_due' | 'canceled' | 'incomplete' | 'trialing' | null
@@ -112,8 +103,8 @@ function mapToSubscriptionSummary(payload: SubscriptionStatusResponse): Subscrip
 }
 
 interface SettingsFormProps {
-  user: User
-  profile: Profile | null
+  user: Pick<User, 'id' | 'email' | 'created_at'>
+  initialName: string
   videoCount: number
   subscription: SubscriptionSummary | null
 }
@@ -168,12 +159,12 @@ function formatStatus(subscription: SubscriptionSummary | null): string {
   }
 }
 
-export default function SettingsForm({ user, profile, videoCount, subscription }: SettingsFormProps) {
+export default function SettingsForm({ user, initialName, videoCount, subscription }: SettingsFormProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const supabase = createClient()
 
-  const [fullName, setFullName] = useState(profile?.full_name || '')
+  const [fullName, setFullName] = useState(initialName)
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
 
@@ -364,8 +355,8 @@ export default function SettingsForm({ user, profile, videoCount, subscription }
   }, [searchParams, subscription?.tier, router])
 
   const hasProfileChanges = useMemo(() => {
-    return fullName !== (profile?.full_name || '')
-  }, [fullName, profile?.full_name])
+    return fullName !== initialName
+  }, [fullName, initialName])
 
   const planLabel = currentSubscription?.tier === 'pro' ? 'Pro Plan' : 'Free Plan'
   const planStatus = formatStatus(currentSubscription)
@@ -473,7 +464,7 @@ export default function SettingsForm({ user, profile, videoCount, subscription }
   }, [currentSubscription])
 
   const statsRows = useMemo(() => {
-    const createdAt = new Date(profile?.created_at || user.created_at)
+    const createdAt = new Date(user.created_at)
     const stats = [
       {
         label: 'Account created',
@@ -486,7 +477,7 @@ export default function SettingsForm({ user, profile, videoCount, subscription }
     ]
 
     return stats
-  }, [profile?.created_at, user.created_at, videoCount])
+  }, [user.created_at, videoCount])
 
   return (
     <div className="space-y-6">
@@ -515,14 +506,7 @@ export default function SettingsForm({ user, profile, videoCount, subscription }
           </div>
 
           {currentSubscription ? (
-            <UsageIndicator
-              counted={currentSubscription.usage.counted}
-              baseLimit={currentSubscription.usage.baseLimit}
-              baseRemaining={currentSubscription.usage.baseRemaining}
-              topupRemaining={currentSubscription.usage.topupRemaining}
-              resetAt={currentSubscription.usage.resetAt}
-              warning={currentSubscription.isPastDue ? 'PAST_DUE' : null}
-            />
+            <UsageIndicator usage={currentSubscription.usage} pastDue={currentSubscription.isPastDue} />
           ) : (
             <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
               Usage tracking will appear here once your account is fully set up.
@@ -590,9 +574,9 @@ export default function SettingsForm({ user, profile, videoCount, subscription }
                   'Upgrade to Pro'
                 )}
               </Button>
-              <Button asChild variant="outline">
-                <Link href="/pricing">View pricing</Link>
-              </Button>
+              <Link data-slot="button" className={buttonClass({ variant: 'outline' })} href="/pricing">
+                View pricing
+              </Link>
             </>
           )}
         </CardFooter>

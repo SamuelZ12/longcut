@@ -29,13 +29,15 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   auth: { getUser: async () => ({ data: { user: state.user }, error: null }) },
   rpc: state.customerWrites,
 }) }));
-vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: state.adminRpc }) }));
+vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: (...args: unknown[]) => {
+  const result = state.adminRpc(...args);
+  return Object.assign(result, { abortSignal: () => result });
+} }) }));
 vi.mock('@/lib/paid-work', () => ({ assertPaidDependencies: async () => {} }));
 vi.mock('@/lib/subscription-manager', () => ({ canGenerateVideo: async () => ({ allowed: state.eligible,
   reason: 'LIMIT_REACHED', subscription: { tier: state.tier, topupCredits: state.topup } }) }));
 vi.mock('@/lib/access-control', () => ({ hasUnlimitedVideoAllowance: () => state.unlimited }));
 vi.mock('@/lib/youtube-transcript-provider', () => ({ fetchYouTubeTranscript: state.direct }));
-vi.mock('@/lib/mock-data', () => ({ shouldUseMockData: () => false }));
 vi.mock('@/lib/audit-logger', () => ({ AuditLogger: { logRateLimitExceeded: vi.fn() } }));
 import { POST } from '@/app/api/transcript/route';
 
@@ -47,6 +49,7 @@ describe.skipIf(!localCluster)('actual transcript route + PostgreSQL spend RPCs 
     await sql('TRUNCATE public.transcript_spend_attempts, public.rate_limits;');
     vi.clearAllMocks();
     Object.assign(state, { user: { id: 'one' }, tier: 'free', topup: 0, eligible: true, unlimited: false });
+    vi.stubEnv('NEXT_PUBLIC_USE_MOCK_DATA', 'false');
     vi.stubEnv('SUPADATA_SPEND_POLICY', 'native-v1'); vi.stubEnv('SUPADATA_API_KEY', 'mock');
     state.direct.mockResolvedValue(null);
     state.upstream.mockImplementation(async () => Response.json({ content: [{ text: 'Caption.', offset: 0, duration: 1000 }] }));

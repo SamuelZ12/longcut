@@ -1,240 +1,137 @@
+import type { User } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  RateLimiter,
-  RATE_LIMITS,
-  rateLimitResponse
-} from '@/lib/rate-limiter';
-import { AuditLogger, AuditAction } from '@/lib/audit-logger';
+import { apiError, unavailableResponse } from '@/lib/api-error';
+import { checkRateLimit, RATE_LIMITS, rateLimitResponse } from '@/lib/rate-limiter';
+import { AuditLogger } from '@/lib/audit-logger';
 import { createClient } from '@/lib/supabase/server';
-import { DependencyUnavailableError, dependencyUnavailable, unavailableResponse } from '@/lib/dependency-unavailable';
+import { requestUser } from '@/lib/request-identity';
+import { DependencyUnavailableError } from '@/lib/dependency-unavailable';
 import { assertPaidDependencies } from '@/lib/paid-work';
-import {
-  validateCSRF,
-  injectCSRFToken,
-  getCSRFTokenFromCookie,
-  validateCSRFToken
-} from '@/lib/csrf-protection';
+import { validateCSRF, injectCSRFToken, getCSRFTokenFromCookie, validateCSRFToken } from '@/lib/csrf-protection';
 
-export interface SecurityMiddlewareConfig {
-  rateLimit?: {
-    windowMs: number;
-    maxRequests: number;
-  };
-  requireAuth?: boolean;
-  maxBodySize?: number; // In bytes
+interface SecurityConfig {
+  rateLimit?: { windowMs: number; maxRequests: number };
+  maxBodySize?: number;
   allowedMethods?: string[];
   csrfProtection?: boolean;
   paidWork?: boolean;
 }
 
-/**
- * Security middleware for API routes
- */
-export function withSecurity(
-  handler: (req: NextRequest) => Promise<NextResponse>,
-  config: SecurityMiddlewareConfig = {}
-) {
-  return async function securedHandler(
-    req: NextRequest
-  ): Promise<NextResponse> {
+const localOrigins = new Set(['http://localhost:3000', 'http://localhost:3001', 'http://localhost:3002']);
+const MB = 1024 * 1024;
+const transcriptPost = { paidWork: true, maxBodySize: 10 * MB, allowedMethods: ['POST'] };
+export const SECURITY_PRESETS = {
+  TRANSCRIPT: transcriptPost,
+  GENERATION: { ...transcriptPost, rateLimit: RATE_LIMITS.AUTH_GENERATION },
+  PAID: { paidWork: true, rateLimit: RATE_LIMITS.API_GENERAL, maxBodySize: MB, allowedMethods: ['POST'] },
+  PUBLIC: { rateLimit: RATE_LIMITS.API_GENERAL, maxBodySize: MB, allowedMethods: ['GET', 'POST'] },
+  READ_ONLY: { csrfProtection: false, rateLimit: RATE_LIMITS.READ_ONLY, maxBodySize: MB, allowedMethods: ['GET'] },
+  BILLING: { maxBodySize: 1024, allowedMethods: ['POST'] },
+  VIDEO: { maxBodySize: MB, allowedMethods: ['POST'] },
+};
+const signedIn = {
+  rateLimit: RATE_LIMITS.AUTH_GENERATION, maxBodySize: 5 * MB,
+  allowedMethods: ['GET', 'POST', 'PUT', 'DELETE'], csrfProtection: true,
+};
+
+export type Viewer = { user: User; supabase: Awaited<ReturnType<typeof createClient>> };
+type Handler = (req: NextRequest) => Promise<NextResponse>;
+type AuthenticatedHandler = (req: NextRequest, viewer: Viewer) => Promise<NextResponse>;
+
+export function withSecurity(handle: Handler, config: SecurityConfig = {}) {
+  return secure({ handle }, config);
+}
+
+export function withUser(authenticated: AuthenticatedHandler, config: SecurityConfig = {}) {
+  return secure({ authenticated }, { ...signedIn, ...config });
+}
+
+// A streaming request need not declare its length. Measure a clone so the
+// handler can still read the original after the bounded check.
+async function tooLarge(req: NextRequest, limit: number) {
+  if (Number(req.headers.get('content-length')) > limit) return true;
+  const reader = req.clone().body?.getReader();
+  if (!reader) return false;
+  let bytes = 0;
+  while (bytes <= limit) {
+    const { value, done } = await reader.read();
+    if (done) return false;
+    bytes += value.byteLength;
+  }
+  void reader.cancel().catch(() => {});
+  return true;
+}
+
+function secure(route: { handle: Handler } | { authenticated: AuthenticatedHandler }, config: SecurityConfig): Handler {
+  return async req => {
     try {
-      // 1. Check allowed methods
-      if (
-        config.allowedMethods &&
-        !config.allowedMethods.includes(req.method)
-      ) {
-        return NextResponse.json(
-          { error: 'Method not allowed' },
-          { status: 405 }
-        );
+      if (config.allowedMethods && !config.allowedMethods.includes(req.method)) {
+        return apiError(405, 'Method not allowed');
       }
 
-      // 2. Check authentication if required
-      if (config.requireAuth) {
+      const path = new URL(req.url).pathname;
+      let identifier: string | undefined;
+      let run: () => Promise<NextResponse>;
+      if ('authenticated' in route) {
         const supabase = await createClient();
-        const {
-          data: { user },
-          error
-        } = await supabase.auth.getUser();
-
-        if (config.paidWork && error && error.name !== 'AuthSessionMissingError') {
-          throw dependencyUnavailable('auth', error);
+        const user = await requestUser(supabase);
+        if (!user) {
+          await AuditLogger.logSecurityEvent({ endpoint: path });
+          return apiError(401, 'Authentication required');
         }
+        identifier = `user:${user.id}`;
+        run = () => route.authenticated(req, { supabase, user });
+      } else {
+        run = () => route.handle(req);
+      }
 
-        if (error || !user) {
-          await AuditLogger.logSecurityEvent(AuditAction.UNAUTHORIZED_ACCESS, {
-            endpoint: req.url
+      const rateLimit = config.rateLimit ?? (config.paidWork && RATE_LIMITS.API_GENERAL);
+      if (rateLimit) {
+        const limit = await checkRateLimit(path, { ...rateLimit, identifier, failClosed: config.paidWork });
+        const denied = rateLimitResponse(limit);
+        if (denied) {
+          await AuditLogger.logRateLimitExceeded(path);
+          return denied;
+        }
+      }
+
+      const write = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+      if (write && config.maxBodySize && await tooLarge(req, config.maxBodySize)) {
+        return apiError(413, 'Request body too large');
+      }
+      if (config.csrfProtection && write) {
+        const csrf = await validateCSRF(req);
+        if (!csrf.valid) {
+          await AuditLogger.logSecurityEvent({
+            endpoint: path, reason: 'CSRF validation failed', error: csrf.error,
           });
-
-          return NextResponse.json(
-            { error: 'Authentication required' },
-            { status: 401 }
-          );
+          return apiError(403, csrf.error || 'CSRF validation failed');
         }
       }
 
-      // 3. Apply rate limiting
-      if (config.rateLimit) {
-        const rateLimitResult = await RateLimiter.check(
-          new URL(req.url).pathname,
-          { ...config.rateLimit, failClosed: config.paidWork }
-        );
+      if (config.paidWork) await assertPaidDependencies();
 
-        if (!rateLimitResult.allowed) {
-          await AuditLogger.logRateLimitExceeded(req.url, 'api-endpoint');
-
-          return (
-            rateLimitResponse(rateLimitResult) ||
-            NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 })
-          );
-        }
-      }
-
-      // 4. Check content size (for POST/PUT/PATCH)
-      if (['POST', 'PUT', 'PATCH'].includes(req.method) && config.maxBodySize) {
-        const contentLength = req.headers.get('content-length');
-        if (contentLength && parseInt(contentLength) > config.maxBodySize) {
-          return NextResponse.json(
-            { error: 'Request body too large' },
-            { status: 413 }
-          );
-        }
-      }
-
-      // 5. CSRF Protection for state-changing operations
-      if (
-        config.csrfProtection &&
-        ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
-      ) {
-        const csrfValidation = await validateCSRF(req);
-        if (!csrfValidation.valid) {
-          await AuditLogger.logSecurityEvent(AuditAction.UNAUTHORIZED_ACCESS, {
-            endpoint: req.url,
-            reason: 'CSRF validation failed',
-            error: csrfValidation.error
-          });
-
-          return NextResponse.json(
-            { error: csrfValidation.error || 'CSRF validation failed' },
-            { status: 403 }
-          );
-        }
-      }
-
-      if (config.paidWork) {
-        await assertPaidDependencies();
-        // Routes without a general limiter still require a durable admission record.
-        if (!config.rateLimit) {
-          const result = await RateLimiter.check(new URL(req.url).pathname, {
-            ...RATE_LIMITS.API_GENERAL, failClosed: true,
-          });
-          const denied = rateLimitResponse(result);
-          if (denied) return denied;
-        }
-      }
-
-      // 6. Add security headers to response
-      const response = await handler(req);
-
-      // Add security headers
+      const response = await run();
       response.headers.set('X-Content-Type-Options', 'nosniff');
       response.headers.set('X-Frame-Options', 'DENY');
       response.headers.set('X-XSS-Protection', '1; mode=block');
-      response.headers.set(
-        'Referrer-Policy',
-        'strict-origin-when-cross-origin'
-      );
-      response.headers.set(
-        'Permissions-Policy',
-        'camera=(), microphone=(), geolocation=()'
-      );
-
-      // Add CORS headers if needed (configure as per your requirements)
+      response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+      response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
       const origin = req.headers.get('origin');
-      if (origin && isAllowedOrigin(origin)) {
+      if (origin && (origin === process.env.NEXT_PUBLIC_BASE_URL ||
+          (process.env.NODE_ENV !== 'production' && localOrigins.has(origin)))) {
         response.headers.set('Access-Control-Allow-Origin', origin);
         response.headers.set('Access-Control-Allow-Credentials', 'true');
       }
-
-      // Inject CSRF token only if missing or invalid to avoid unnecessary rotation
       if (config.csrfProtection) {
-        const existingToken = getCSRFTokenFromCookie(req);
-        const hasValidToken = validateCSRFToken(existingToken, existingToken);
-        if (!hasValidToken) {
-          const { response: csrfResponse } = injectCSRFToken(response);
-          return csrfResponse;
-        }
+        const token = getCSRFTokenFromCookie(req);
+        if (!validateCSRFToken(token, token)) return injectCSRFToken(response).response;
       }
-
       return response;
     } catch (error) {
-      if (error instanceof DependencyUnavailableError) {
-        const response = unavailableResponse();
-        return new NextResponse(response.body, { status: response.status, headers: response.headers });
-      }
-      // Log unexpected errors
+      if (error instanceof DependencyUnavailableError) return unavailableResponse();
       console.error('Security middleware error:', error);
-
-      // Don't leak error details
-      return NextResponse.json(
-        { error: 'Internal server error' },
-        { status: 500 }
-      );
+      return apiError(500, 'Internal server error');
     }
   };
 }
-
-/**
- * Check if origin is allowed for CORS
- */
-function isAllowedOrigin(origin: string): boolean {
-  const allowedOrigins = [
-    process.env.NEXT_PUBLIC_BASE_URL,
-    'http://localhost:3000',
-    'http://localhost:3001',
-    'http://localhost:3002'
-  ].filter(Boolean);
-
-  return allowedOrigins.includes(origin);
-}
-
-/**
- * Preset security configurations
- */
-export const SECURITY_PRESETS = {
-  PAID: {
-    paidWork: true,
-    rateLimit: RATE_LIMITS.API_GENERAL,
-    maxBodySize: 1024 * 1024,
-    allowedMethods: ['POST']
-  },
-  PUBLIC: {
-    rateLimit: RATE_LIMITS.API_GENERAL,
-    maxBodySize: 1024 * 1024, // 1MB
-    allowedMethods: ['GET', 'POST']
-  },
-  AUTHENTICATED: {
-    requireAuth: true,
-    rateLimit: RATE_LIMITS.AUTH_GENERATION,
-    maxBodySize: 5 * 1024 * 1024, // 5MB
-    allowedMethods: ['GET', 'POST', 'PUT', 'DELETE'],
-    csrfProtection: true
-  },
-  AUTHENTICATED_READ_ONLY: {
-    requireAuth: true,
-    rateLimit: RATE_LIMITS.READ_ONLY,
-    maxBodySize: 1024 * 1024, // 1MB
-    allowedMethods: ['GET'],
-    csrfProtection: false
-  },
-  STRICT: {
-    requireAuth: true,
-    rateLimit: {
-      windowMs: 60 * 1000,
-      maxRequests: 10
-    },
-    maxBodySize: 512 * 1024, // 512KB
-    allowedMethods: ['POST'],
-    csrfProtection: true
-  }
-};

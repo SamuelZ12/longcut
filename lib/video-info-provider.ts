@@ -8,7 +8,7 @@ export interface VideoInfoResponse {
   tags?: string[];
 }
 
-function getFallbackVideoInfo(videoId: string): VideoInfoResponse {
+export function getFallbackVideoInfo(videoId: string): VideoInfoResponse {
   return {
     videoId,
     title: 'YouTube Video',

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 
-import { createOpenAIAdapter } from '../ai-providers/openai-adapter';
+import { createChatAdapter } from '../ai-providers/chat-completions';
 
 type Handler = (body: any, url: string) => Response;
 
@@ -44,7 +44,7 @@ test('native OpenAI defaults to Terra and unwraps an array schema', async () => 
       return reply('{"items":["a","b"]}');
     },
     async () => {
-      const result = await createOpenAIAdapter().generate({
+      const result = await createChatAdapter('openai').generate({
         prompt: 'list', zodSchema: z.array(z.string()), maxOutputTokens: 50, temperature: 0.2,
       });
       assert.deepEqual(JSON.parse(result.content), ['a', 'b']);
@@ -58,7 +58,7 @@ test('OpenAI adapter returns an object schema reply unchanged', async () => {
   await withOpenAI(
     () => reply('{"items":1,"answer":"x"}'),
     async () => {
-      const result = await createOpenAIAdapter().generate({
+      const result = await createChatAdapter('openai').generate({
         prompt: 'q', zodSchema: z.object({ items: z.number(), answer: z.string() }),
       });
       assert.deepEqual(JSON.parse(result.content), { items: 1, answer: 'x' });
@@ -76,7 +76,7 @@ test('OpenAI adapter resends without sampling parameters when the model rejects 
         : reply('ok');
     },
     async () => {
-      const result = await createOpenAIAdapter().generate({
+      const result = await createChatAdapter('openai').generate({
         prompt: 'q', model: 'gpt-6-luna', temperature: 0.2, topP: 0.9,
       });
       assert.equal(result.content, 'ok');
@@ -93,7 +93,7 @@ test('OpenAI adapter surfaces other API errors with their status', async () => {
     () => Response.json({ error: { message: 'Rate limit reached' } }, { status: 429 }),
     async () => {
       await assert.rejects(
-        createOpenAIAdapter().generate({ prompt: 'q' }),
+        createChatAdapter('openai').generate({ prompt: 'q' }),
         /OpenAI API error \(429\): Rate limit reached/
       );
     }
@@ -108,7 +108,7 @@ test('OpenAI adapter does not hide an invalid sampling value', async () => {
       return Response.json({ error: { message: 'Invalid top_p', param: 'top_p', code: 'invalid_value' } }, { status: 400 });
     },
     async () => {
-      await assert.rejects(createOpenAIAdapter().generate({ prompt: 'q', topP: 5 }), /Invalid top_p/);
+      await assert.rejects(createChatAdapter('openai').generate({ prompt: 'q', topP: 5 }), /Invalid top_p/);
       assert.equal(calls, 1);
     }
   );
@@ -124,9 +124,9 @@ test('OpenAI adapter uses AI_DEFAULT_MODEL only when OpenAI is the configured pr
       (body) => { models.push(body.model); return reply('ok'); },
       async () => {
         process.env.AI_PROVIDER = 'openai';
-        await createOpenAIAdapter().generate({ prompt: 'q' });
+        await createChatAdapter('openai').generate({ prompt: 'q' });
         process.env.AI_PROVIDER = 'minimax';
-        await createOpenAIAdapter().generate({ prompt: 'q' });
+        await createChatAdapter('openai').generate({ prompt: 'q' });
       }
     );
   } finally {
@@ -147,7 +147,7 @@ test('OpenAI-compatible endpoints keep their existing default and request parame
       return reply('ok');
     },
     async () => {
-      const adapter = createOpenAIAdapter();
+      const adapter = createChatAdapter('openai');
       assert.equal(adapter.defaultModel, 'gpt-5-mini');
       await adapter.generate({ prompt: 'q' });
       await adapter.generate({ prompt: 'q', model: 'gpt-6.1-terra' });

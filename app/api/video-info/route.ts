@@ -1,56 +1,33 @@
+import { errorMessage } from '@/lib/error-message';
 import { NextRequest, NextResponse } from 'next/server';
+import { apiError, requestFields } from '@/lib/api-error';
 import { extractVideoId } from '@/lib/utils';
 import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
-import { getMockVideoInfo, shouldUseMockVideoInfo } from '@/lib/mock-data';
+import sample from '@/resources/videoInfo/example1.json';
 import { fetchYouTubeVideoInfo } from '@/lib/video-info-provider';
 
 async function handler(request: NextRequest) {
   try {
-    const { url } = await request.json();
+    const { url } = await requestFields(request);
 
-    if (!url) {
-      return NextResponse.json(
-        { error: 'YouTube URL is required' },
-        { status: 400 }
-      );
-    }
+    if (!url || typeof url !== 'string') return apiError(400, 'YouTube URL is required');
 
     const videoId = extractVideoId(url);
 
-    if (!videoId) {
-      return NextResponse.json(
-        { error: 'Invalid YouTube URL' },
-        { status: 400 }
-      );
-    }
+    if (!videoId) return apiError(400, 'Invalid YouTube URL');
 
-    // Use mock data if enabled for local development.
-    if (shouldUseMockVideoInfo()) {
-      console.log(
-        '[VIDEO-INFO] Using mock data (NEXT_PUBLIC_USE_MOCK_VIDEO_INFO=true)'
-      );
-      const mockData = getMockVideoInfo(videoId);
-      return NextResponse.json({
-        videoId,
-        title: mockData.title,
-        author: mockData.channel.name,
-        thumbnail: mockData.thumbnail,
-        duration: mockData.duration,
-        description: mockData.description,
-        tags: mockData.tags
-      });
+    if (process.env.NEXT_PUBLIC_USE_MOCK_VIDEO_INFO === 'true') {
+      const { title, channel, thumbnail, duration, description, tags } = sample;
+      return NextResponse.json({ videoId, title, author: channel.name, thumbnail, duration, description, tags });
     }
 
     return NextResponse.json(await fetchYouTubeVideoInfo(videoId));
   } catch (error) {
     console.error('[VIDEO-INFO] Top-level error:', {
-      error: error instanceof Error ? error.message : String(error),
+      error: errorMessage(error),
       stack: error instanceof Error ? error.stack : undefined
     });
-    return NextResponse.json(
-      { error: 'Failed to fetch video information' },
-      { status: 500 }
-    );
+    return apiError(500, 'Failed to fetch video information');
   }
 }
 

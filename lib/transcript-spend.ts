@@ -1,10 +1,11 @@
 import 'server-only';
+import { analysisRpc } from './supabase/analysis-rpc';
+import { requestUser } from '@/lib/request-identity';
 import { createClient } from '@/lib/supabase/server';
-import { createServiceRoleClient } from '@/lib/supabase/admin';
 import { canGenerateVideo } from '@/lib/subscription-manager';
 import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
 import { getGuestAccessState, type GuestAccessState } from '@/lib/guest-usage';
-import { dependencyUnavailable } from '@/lib/dependency-unavailable';
+import { dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
 import { supadataNativeCacheIdentity } from '@/lib/supadata-transcript-provider';
 
 // Explicit opt-in to the approved matrix, also enforced by the database RPC.
@@ -18,8 +19,7 @@ export type TranscriptEligibility =
 /** Eligibility is read-only: never consume customer credits or mark a guest analysis used. */
 export async function transcriptEligibility(): Promise<TranscriptEligibility> {
   const client = await createClient();
-  const { data: { user }, error } = await client.auth.getUser();
-  if (error && error.name !== 'AuthSessionMissingError') throw dependencyUnavailable('auth', error);
+  const user = await requestUser(client);
   if (!user) {
     const guest = await getGuestAccessState();
     return guest.used
@@ -28,20 +28,14 @@ export async function transcriptEligibility(): Promise<TranscriptEligibility> {
   }
   const identifiers = [`user:${user.id}`];
   if (hasUnlimitedVideoAllowance(user)) return { allowed: true, tier: 'unlimited', identifiers };
-  const decision = await canGenerateVideo(user.id, undefined, { client, skipCacheCheck: true });
+  const decision = await canGenerateVideo(user.id, { client });
   if (!decision.allowed) return { allowed: false, reason: decision.reason, requiresAuth: false };
   const tier = decision.subscription?.tier === 'pro' ? 'pro'
     : (decision.subscription?.topupCredits ?? 0) > 0 ? 'topup' : 'free';
   return { allowed: true, tier, identifiers };
 }
 
-async function rpc(name: string, args: Record<string, unknown>): Promise<unknown> {
-  try {
-    const { data, error } = await createServiceRoleClient().rpc(name, args);
-    if (error) throw error;
-    return data;
-  } catch (error) { throw dependencyUnavailable('transcript-spend', error); }
-}
+const rpc = analysisRpc('transcript-spend');
 
 export type SpendAdmission = { allowed: true; reservationId: string } |
   { allowed: false; reason: 'budget' | 'concurrency' | 'cooldown' | 'guest_used'; resetAt: string };
@@ -68,7 +62,6 @@ export async function reserveTranscriptSpend(
 
 /** Only reserved, demonstrably undispatched attempts can be released. Lost acknowledgements fail closed. */
 export async function transitionTranscriptSpend(id: string, action: 'dispatch' | 'release' | 'complete' | 'uncertain'): Promise<void> {
-  if (await rpc('transition_transcript_spend', { p_id: id, p_action: action }) !== true) {
-    throw dependencyUnavailable('transcript-spend-transition');
-  }
+  const done = await rpc('transition_transcript_spend', { p_id: id, p_action: action });
+  requireAcknowledgement('transcript-spend-transition', done);
 }

@@ -1,125 +1,65 @@
-import type { ProviderBehavior, ProviderKey } from './types';
-
 export const OPENAI_API_BASE_URL = 'https://api.openai.com/v1';
 export const OPENAI_NATIVE_DEFAULT_MODEL = 'gpt-6.1-terra';
+export const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-4-hydrogen'] as const;
 
-const PROVIDER_ORDER: ProviderKey[] = ['grok', 'gemini', 'minimax', 'openai'];
-
-const PROVIDER_DEFAULT_MODELS: Record<ProviderKey, string> = {
-  grok: 'grok-4-1-fast-non-reasoning',
-  gemini: 'gemini-2.5-flash-lite',
-  minimax: 'MiniMax-M3',
-  openai: 'gpt-5-mini',
+// In priority order, also used when a provider has to fall back.
+export const providers = {
+  grok: { name: 'Grok', env: 'XAI_API_KEY', model: 'grok-4-1-fast-non-reasoning' },
+  gemini: { name: 'Gemini', env: 'GEMINI_API_KEY', model: GEMINI_MODELS[0] },
+  minimax: { name: 'MiniMax', env: 'MINIMAX_API_KEY', model: 'MiniMax-M3' },
+  openai: { name: 'OpenAI', env: 'OPENAI_API_KEY', model: 'gpt-5-mini' },
 };
+export type ProviderKey = keyof typeof providers;
+const priority = Object.keys(providers) as ProviderKey[];
 
-const PROVIDER_PRO_MODELS: Partial<Record<ProviderKey, string>> = {
-  gemini: 'gemini-4-hydrogen',
-};
-
-const PROVIDER_BEHAVIORS: Record<ProviderKey, ProviderBehavior> = {
-  grok: {
-    forceFullTranscriptTopicGeneration: true,
-    forceSmartModeOnClient: true,
-  },
-  gemini: {
-    forceFullTranscriptTopicGeneration: false,
-    forceSmartModeOnClient: false,
-  },
-  minimax: {
-    forceFullTranscriptTopicGeneration: false,
-    forceSmartModeOnClient: true,
-  },
-  openai: {
-    forceFullTranscriptTopicGeneration: false,
-    forceSmartModeOnClient: true,
-  },
-};
-
-const PROVIDER_ENV_KEYS: Record<ProviderKey, string> = {
-  grok: 'XAI_API_KEY',
-  gemini: 'GEMINI_API_KEY',
-  minimax: 'MINIMAX_API_KEY',
-  openai: 'OPENAI_API_KEY',
-};
-
-export function normalizeProviderKey(value?: string | null): ProviderKey | undefined {
-  const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
-
-  return PROVIDER_ORDER.find((key) => key === normalized);
+export function normalizeProviderKey(value?: string | null) {
+  const name = value?.trim().toLowerCase();
+  return priority.find(key => key === name);
 }
 
-export function getConfiguredProviderKey(preferred?: string): ProviderKey | undefined {
-  return normalizeProviderKey(
-    preferred ?? process.env.AI_PROVIDER ?? process.env.NEXT_PUBLIC_AI_PROVIDER
-  );
+export function providerApiKey(key: ProviderKey) {
+  const { name, env } = providers[key];
+  const token = process.env[env];
+  if (!token) throw new Error(`${env} is required to use the ${name} provider. Set the environment variable and try again.`);
+  return token;
+}
+
+export function availableProviders() {
+  return priority.filter(key => process.env[providers[key].env]);
 }
 
 export function getEffectiveProviderKey(preferred?: string): ProviderKey {
-  const configuredProvider = getConfiguredProviderKey(preferred);
-
-  if (configuredProvider) {
-    return configuredProvider;
-  }
-
-  for (const key of PROVIDER_ORDER) {
-    if (process.env[PROVIDER_ENV_KEYS[key]]) {
-      return key;
-    }
-  }
-
-  return 'grok';
+  const name = preferred ?? process.env.AI_PROVIDER ?? process.env.NEXT_PUBLIC_AI_PROVIDER;
+  return normalizeProviderKey(name) ?? availableProviders()[0] ?? 'grok';
 }
 
-export function getOpenAIBaseUrl(): string {
+export function getOpenAIBaseUrl() {
   return process.env.OPENAI_BASE_URL?.replace(/\/$/, '') ?? OPENAI_API_BASE_URL;
 }
 
-export function getProviderDefaultModel(key: ProviderKey): string {
-  if (key === 'openai' && getOpenAIBaseUrl() === OPENAI_API_BASE_URL) {
-    return OPENAI_NATIVE_DEFAULT_MODEL;
-  }
-
-  return PROVIDER_DEFAULT_MODELS[key];
+export function getProviderDefaultModel(key: ProviderKey) {
+  if (key === 'openai' && getOpenAIBaseUrl() === OPENAI_API_BASE_URL) return OPENAI_NATIVE_DEFAULT_MODEL;
+  return providers[key].model;
 }
 
-export function getProviderModelDefaults(preferred?: string): {
-  defaultModel: string;
-  fastModel: string;
-  proModel: string;
-} {
-  const providerKey = getEffectiveProviderKey(preferred);
-  const defaultModel =
-    process.env.AI_DEFAULT_MODEL ?? getProviderDefaultModel(providerKey);
-  const fastModel = process.env.AI_FAST_MODEL ?? defaultModel;
-  const proModel =
-    process.env.AI_PRO_MODEL ?? PROVIDER_PRO_MODELS[providerKey] ?? fastModel;
-
-  return {
-    defaultModel,
-    fastModel,
-    proModel,
-  };
+export function getProviderModelDefaults(preferred?: string) {
+  const key = getEffectiveProviderKey(preferred);
+  const overrides = key === getEffectiveProviderKey() ? process.env : undefined;
+  const defaultModel = overrides?.AI_DEFAULT_MODEL?.trim() || getProviderDefaultModel(key);
+  const fastModel = overrides?.AI_FAST_MODEL ?? defaultModel;
+  const proModel = overrides?.AI_PRO_MODEL ?? (key === 'gemini' ? GEMINI_MODELS[1] : fastModel);
+  return { defaultModel, fastModel, proModel };
 }
 
-export function getProviderBehavior(key: ProviderKey): ProviderBehavior {
-  return PROVIDER_BEHAVIORS[key];
+export function getProviderBehavior(key: ProviderKey) {
+  return { forceFullTranscriptTopicGeneration: key === 'grok', forceSmartModeOnClient: key !== 'gemini' };
 }
 
-export function getProviderPriorityOrder(): ProviderKey[] {
-  return [...PROVIDER_ORDER];
+export function getProviderFallbackOrder(current?: ProviderKey, available: ProviderKey[] = priority) {
+  return priority.filter(key => key !== current && available.includes(key));
 }
 
-export function getProviderFallbackOrder(
-  currentKey?: ProviderKey,
-  availableKeys?: ProviderKey[]
-): ProviderKey[] {
-  const available = availableKeys ? new Set(availableKeys) : undefined;
-
-  return PROVIDER_ORDER.filter((key) => {
-    if (key === currentKey) {
-      return false;
-    }
-
-    return available ? available.has(key) : true;
-  });
+export function shouldForceSmartModeOnClient() {
+  const key = normalizeProviderKey(process.env.NEXT_PUBLIC_AI_PROVIDER);
+  return !!key && getProviderBehavior(key).forceSmartModeOnClient;
 }

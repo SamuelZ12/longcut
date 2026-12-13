@@ -1,6 +1,6 @@
-export const getSubject = () => "TLDW is now LongCut + My favorite videos from 2025";
+const subject = "TLDW is now LongCut + My favorite videos from 2025";
 
-export const getHtmlBody = (unsubscribeUrl: string) => `
+const getHtmlBody = (unsubscribeUrl: string) => `
 <!DOCTYPE html>
 <html>
 <head>
@@ -109,3 +109,8 @@ export const getHtmlBody = (unsubscribeUrl: string) => `
 </body>
 </html>
 `;
+
+export function monthlyUpdate({ id, email }: { id: string; email: string }) {
+  const origin = process.env.NEXT_PUBLIC_APP_URL || 'https://longcut.ai';
+  return { to: email, subject, html: getHtmlBody(`${origin}/unsubscribe?uid=${id}`) };
+}

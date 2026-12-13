@@ -1,12 +1,14 @@
+import { formatClock } from './timestamp-utils';
 import type { TranscriptSegment, Topic } from '@/lib/types';
+import { normalizeWhitespace } from './quote-matcher';
 
 export type TranscriptExportFormat = 'txt' | 'srt' | 'csv';
 export type TranscriptExportMode = 'original' | 'translated' | 'bilingual';
 
-export interface TranscriptExportOptions {
+interface TranscriptExportOptions {
   format: TranscriptExportFormat;
   exportMode?: TranscriptExportMode;
-  translatedTranscript?: string[]; // Array of translated texts parallel to the transcript
+  translatedTranscript?: string[];
   includeSpeakers?: boolean;
   includeTimestamps?: boolean;
   videoTitle?: string;
@@ -14,315 +16,112 @@ export interface TranscriptExportOptions {
   topics?: Topic[];
 }
 
-export interface TranscriptExportResult {
-  blob: Blob;
-  filename: string;
+type Caption = TranscriptSegment & { speaker?: unknown; speaker_label?: unknown };
+
+function speakerName(segment: Caption): string {
+  const name = [segment?.speaker, segment?.speaker_label]
+    .find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
+  return name?.trim() ?? '';
 }
 
-const DEFAULT_FILENAME = 'longcut-transcript';
-
-function formatClockTime(seconds: number): string {
-  const totalSeconds = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const secs = totalSeconds % 60;
-  return `${hours.toString().padStart(2, '0')}:${minutes
-    .toString()
-    .padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+export function hasSpeakerMetadata(transcript: Caption[]) {
+  return transcript.some(segment => speakerName(segment) !== '');
 }
 
-function formatSrtTimestamp(seconds: number): string {
-  const totalMilliseconds = Math.max(0, Math.round(seconds * 1000));
-  const hours = Math.floor(totalMilliseconds / 3_600_000);
-  const minutes = Math.floor((totalMilliseconds % 3_600_000) / 60_000);
-  const secs = Math.floor((totalMilliseconds % 60_000) / 1000);
-  const millis = totalMilliseconds % 1000;
-
-  return `${hours.toString().padStart(2, '0')}:${minutes
-    .toString()
-    .padStart(2, '0')}:${secs.toString().padStart(2, '0')},${millis
-    .toString()
-    .padStart(3, '0')}`;
+function clock(seconds: number) {
+  return formatClock(Math.max(0, seconds), true);
 }
 
-function getSegmentSpeaker(segment: TranscriptSegment): string | undefined {
-  if (!segment) return undefined;
-  if (typeof (segment as any).speaker === 'string' && (segment as any).speaker.trim().length > 0) {
-    return (segment as any).speaker.trim();
+function subtitleClock(seconds: number) {
+  const ms = Math.max(0, Math.round(seconds * 1000));
+  return clock(ms / 1000) + ',' + String(ms % 1000).padStart(3, '0');
+}
+
+function topicTitle({ start, duration }: Caption, topics: Topic[]) {
+  return topics.find(topic => topic.segments.some(range => {
+    const overlap = Math.min(start + duration, range.end) - Math.max(start, range.start);
+    return overlap > Math.min(duration, range.end - range.start) * 0.3;
+  }))?.title;
+}
+
+function csv(value: string) {
+  const text = value.replace(/\r\n?|\n/g, ' ').trim();
+  return /[",]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
+type Row = { number: number; caption: Caption; speaker: string; text: string; translation: string };
+type Column = { name: string; enabled?: boolean; read: (row: Row) => string };
+type Writer = { lines: string[]; separator: string; type: string; write: (row: Row) => string };
+const plain = 'text/plain;charset=utf-8';
+
+function writer(options: TranscriptExportOptions, speakers: boolean): Writer {
+  const { format, includeTimestamps, videoTitle, videoAuthor } = options;
+  const bilingual = options.exportMode === 'bilingual';
+  if (format === 'csv') {
+    const topics = options.topics ?? [];
+    // The same columns determine both the header and each caption's values.
+    const columns: Column[] = [
+      { name: 'start_time', enabled: includeTimestamps, read: row => clock(row.caption.start) },
+      { name: 'end_time', enabled: includeTimestamps, read: row => clock(row.caption.start + row.caption.duration) },
+      { name: 'speaker', enabled: speakers, read: row => row.speaker },
+      { name: 'text', enabled: true, read: row => row.text },
+      { name: 'translated_text', enabled: bilingual, read: row => row.translation },
+      { name: 'topic', enabled: topics.length > 0, read: row => topicTitle(row.caption, topics) ?? '' },
+    ];
+    const fields = columns.filter(column => column.enabled);
+    return {
+      type: 'text/csv;charset=utf-8', separator: '\n', lines: [fields.map(field => field.name).join(',')],
+      write: row => fields.map(field => csv(field.read(row))).join(','),
+    };
   }
 
-  if (
-    typeof (segment as any).speaker_label === 'string' &&
-    (segment as any).speaker_label.trim().length > 0
-  ) {
-    return (segment as any).speaker_label.trim();
+  const content = ({ speaker, text }: Row) => (speaker && speaker.replace(/[\r\n]\s*/g, ' ') + ': ') + text;
+  if (format === 'srt') {
+    return {
+      type: plain, separator: '\n\n', lines: [],
+      write(row) {
+        const { start, duration } = row.caption;
+        const timing = subtitleClock(start) + ' --> ' + subtitleClock(start + duration);
+        const block = [String(row.number), timing, content(row)];
+        if (bilingual) block.push(row.translation);
+        return block.join('\n');
+      },
+    };
   }
 
-  return undefined;
-}
-
-function findTopicForSegment(
-  segment: TranscriptSegment,
-  topics: Topic[] | undefined
-): string | undefined {
-  if (!topics?.length) {
-    return undefined;
-  }
-
-  const start = segment.start;
-  const end = segment.start + segment.duration;
-
-  for (const topic of topics) {
-    const overlaps = topic.segments.some((segmentRange) => {
-      const overlapStart = Math.max(start, segmentRange.start);
-      const overlapEnd = Math.min(end, segmentRange.end);
-      return overlapEnd - overlapStart > Math.min(segment.duration, segmentRange.end - segmentRange.start) * 0.3;
-    });
-
-    if (overlaps) {
-      return topic.title ?? undefined;
-    }
-  }
-
-  return undefined;
-}
-
-function sanitizeText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-function generateTxtContent(
-  transcript: TranscriptSegment[],
-  options: TranscriptExportOptions,
-  hasSpeakerLabels: boolean
-): string {
   const lines: string[] = [];
-  const exportMode = options.exportMode || 'original';
-  const translations = options.translatedTranscript || [];
-
-  if (options.videoTitle) {
-    lines.push(options.videoTitle.trim());
-  }
-  if (options.videoAuthor) {
-    lines.push(`by ${options.videoAuthor.trim()}`);
-  }
-  if (lines.length > 0) {
-    lines.push('');
-  }
-
-  for (let i = 0; i < transcript.length; i++) {
-    const segment = transcript[i];
-    const originalText = sanitizeText(segment.text ?? '');
-
-    // Skip empty segments
-    if (!originalText) continue;
-
-    const timeLabel = options.includeTimestamps
-      ? `[${formatClockTime(segment.start)}] `
-      : '';
-    const speakerLabel =
-      options.includeSpeakers && hasSpeakerLabels
-        ? (() => {
-            const speaker = getSegmentSpeaker(segment);
-            return speaker ? `${speaker}: ` : '';
-          })()
-        : '';
-
-    const translatedText = translations[i] ? sanitizeText(translations[i]) : originalText;
-
-    if (exportMode === 'original') {
-      lines.push(`${timeLabel}${speakerLabel}${originalText}`);
-    } else if (exportMode === 'translated') {
-      // Use translated text, fallback to original if missing
-      lines.push(`${timeLabel}${speakerLabel}${translatedText}`);
-    } else if (exportMode === 'bilingual') {
-      // Interleaved: Original first, then translation on next line (indented or just below)
-      lines.push(`${timeLabel}${speakerLabel}${originalText}`);
-      lines.push(`${options.includeTimestamps ? '           ' : ''}${translatedText}`);
-      lines.push(''); // Add extra spacing for bilingual to separate blocks
-    }
-  }
-
-  return lines.join('\n');
-}
-
-function generateSrtContent(
-  transcript: TranscriptSegment[],
-  options: TranscriptExportOptions,
-  hasSpeakerLabels: boolean
-): string {
-  const exportMode = options.exportMode || 'original';
-  const translations = options.translatedTranscript || [];
-
-  return transcript
-    .map((segment, index) => {
-      const start = formatSrtTimestamp(segment.start);
-      const end = formatSrtTimestamp(segment.start + segment.duration);
-      const speaker =
-        options.includeSpeakers && hasSpeakerLabels ? getSegmentSpeaker(segment) : undefined;
-
-      const originalText = sanitizeText(segment.text ?? '');
-      if (!originalText) return null;
-
-      const translatedText = translations[index] ? sanitizeText(translations[index]) : originalText;
-
-      let displayText = originalText;
-      if (exportMode === 'translated') {
-        displayText = translatedText;
-      } else if (exportMode === 'bilingual') {
-        displayText = `${originalText}\n${translatedText}`;
-      }
-
-      const lines = [
-        `${index + 1}`,
-        `${start} --> ${end}`,
-        speaker ? `${speaker}: ${displayText}` : displayText,
-      ];
-
-      return lines.join('\n');
-    })
-    .filter(Boolean)
-    .join('\n\n');
-}
-
-function escapeCsvValue(value: string): string {
-  const normalized = value.replace(/\r?\n/g, ' ').trim();
-  if (normalized === '') {
-    return '';
-  }
-
-  if (/[",]/.test(normalized)) {
-    return `"${normalized.replace(/"/g, '""')}"`;
-  }
-
-  return normalized;
-}
-
-function generateCsvContent(
-  transcript: TranscriptSegment[],
-  options: TranscriptExportOptions,
-  hasSpeakerLabels: boolean
-): string {
-  const rows: string[] = [];
-  const exportMode = options.exportMode || 'original';
-  const translations = options.translatedTranscript || [];
-
-  const includeTimestamps = Boolean(options.includeTimestamps);
-  const includeSpeakers = Boolean(options.includeSpeakers && hasSpeakerLabels);
-  const includeTopics = Boolean(options.topics && options.topics.length > 0);
-
-  const header: string[] = [];
-  if (includeTimestamps) {
-    header.push('start_time', 'end_time');
-  }
-  if (includeSpeakers) {
-    header.push('speaker');
-  }
-
-  header.push('text');
-
-  if (exportMode === 'bilingual') {
-    header.push('translated_text');
-  }
-
-  if (includeTopics) {
-    header.push('topic');
-  }
-  rows.push(header.join(','));
-
-  for (let i = 0; i < transcript.length; i++) {
-    const segment = transcript[i];
-    const originalText = sanitizeText(segment.text ?? '');
-
-    if (!originalText) continue;
-
-    const translatedText = translations[i] ? sanitizeText(translations[i]) : originalText;
-
-    const values: string[] = [];
-    if (includeTimestamps) {
-      values.push(formatClockTime(segment.start), formatClockTime(segment.start + segment.duration));
-    }
-    if (includeSpeakers) {
-      values.push(getSegmentSpeaker(segment) ?? '');
-    }
-
-    if (exportMode === 'translated') {
-      values.push(escapeCsvValue(translatedText));
-    } else {
-      values.push(escapeCsvValue(originalText));
-    }
-
-    if (exportMode === 'bilingual') {
-      values.push(escapeCsvValue(translatedText));
-    }
-
-    if (includeTopics) {
-      const topicTitle = findTopicForSegment(segment, options.topics);
-      values.push(topicTitle ? escapeCsvValue(topicTitle) : '');
-    }
-
-    rows.push(values.join(','));
-  }
-
-  return rows.join('\n');
-}
-
-export function createTranscriptExport(
-  transcript: TranscriptSegment[],
-  options: TranscriptExportOptions
-): TranscriptExportResult {
-  if (!Array.isArray(transcript) || transcript.length === 0) {
-    throw new Error('Transcript is empty.');
-  }
-
-  const hasSpeakerLabels = transcript.some((segment) => Boolean(getSegmentSpeaker(segment)));
-  const normalizedOptions: TranscriptExportOptions = {
-    ...options,
-    includeSpeakers: options.includeSpeakers && hasSpeakerLabels,
+  if (videoTitle) lines.push(videoTitle.trim());
+  if (videoAuthor) lines.push('by ' + videoAuthor.trim());
+  if (lines.length) lines.push('');
+  const prefix = includeTimestamps ? (time: number) => '[' + clock(time) + '] ' : () => '';
+  const indent = ' '.repeat(prefix(0).length);
+  return {
+    type: plain, separator: '\n', lines,
+    write(row) {
+      const line = prefix(row.caption.start) + content(row);
+      return bilingual ? [line, indent + row.translation, ''].join('\n') : line;
+    },
   };
-
-  let content: string;
-  let extension: string;
-  let mimeType: string;
-
-  switch (options.format) {
-    case 'srt':
-      content = generateSrtContent(transcript, normalizedOptions, hasSpeakerLabels);
-      extension = 'srt';
-      mimeType = 'text/plain;charset=utf-8';
-      break;
-    case 'csv':
-      content = generateCsvContent(transcript, normalizedOptions, hasSpeakerLabels);
-      extension = 'csv';
-      mimeType = 'text/csv;charset=utf-8';
-      break;
-    case 'txt':
-    default:
-      content = generateTxtContent(transcript, normalizedOptions, hasSpeakerLabels);
-      extension = 'txt';
-      mimeType = 'text/plain;charset=utf-8';
-  }
-
-  const filenameParts = [DEFAULT_FILENAME];
-  if (options.videoTitle) {
-    filenameParts.push(
-      options.videoTitle
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/gi, '-')
-        .replace(/^-+|-+$/g, '')
-    );
-  }
-
-  if (options.exportMode && options.exportMode !== 'original') {
-     filenameParts.push(options.exportMode);
-  }
-
-  const filename = `${filenameParts.join('-') || DEFAULT_FILENAME}.${extension}`;
-  const blob = new Blob([content], { type: mimeType });
-
-  return { blob, filename };
 }
 
-export function hasSpeakerMetadata(transcript: TranscriptSegment[]): boolean {
-  return transcript.some((segment) => Boolean(getSegmentSpeaker(segment)));
+export function createTranscriptExport(transcript: Caption[], options: TranscriptExportOptions) {
+  if (!Array.isArray(transcript) || !transcript.length) throw new Error('Transcript is empty.');
+  const { format, videoTitle, translatedTranscript } = options;
+  const mode = options.exportMode || 'original';
+  const speakers = !!options.includeSpeakers && hasSpeakerMetadata(transcript);
+  const { lines, separator, type, write } = writer(options, speakers);
+  transcript.forEach((caption, i) => {
+    const original = normalizeWhitespace(caption.text ?? '');
+    if (!original) return;
+    const translation = normalizeWhitespace(translatedTranscript?.[i] || original);
+    const text = mode === 'translated' ? translation : original;
+    const speaker = speakers ? speakerName(caption) : '';
+    lines.push(write({ number: i + 1, caption, speaker, text, translation }));
+  });
+
+  const parts = ['longcut-transcript'];
+  if (videoTitle) parts.push(videoTitle.toLowerCase().replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, ''));
+  if (mode !== 'original') parts.push(mode);
+  const body = lines.join(separator);
+  return { blob: new Blob([body], { type }), filename: parts.join('-') + '.' + format };
 }
