@@ -73,6 +73,14 @@ test.each(['throttle', 'timeout'])('an implicit Grok %s permits one alternate at
   expect(send).toHaveBeenCalledTimes(2);
 });
 
+test('a Gemini location rejection does not add a dispatch to other tasks', async () => {
+  vi.stubEnv('AI_PROVIDER', 'gemini');
+  vi.stubEnv('GEMINI_API_KEY', 'mock');
+  send.mockResolvedValueOnce(Response.json({ error: { message: 'User location is not supported for the API use.' } }, { status: 400 }));
+  await expect(generateStructuredContent({ prompt: 'Question' })).rejects.toThrow();
+  expect(send).toHaveBeenCalledOnce();
+});
+
 test('an explicit provider still controls its own retries', async () => {
   send.mockResolvedValueOnce(new Response(null, { status: 429, statusText: 'Too Many Requests' }));
   await expect(generateStructuredContent({ prompt: 'Question', provider: 'grok' })).rejects.toThrow('Too Many Requests');

@@ -1,6 +1,7 @@
 import { errorMessage } from '../error-message';
 import { createChatAdapter } from './chat-completions';
-import { createGeminiAdapter } from './gemini-adapter';
+import { createGeminiAdapter, GeminiLocationError } from './gemini-adapter';
+import { summaryTakeawaysSchema } from '../schemas';
 import {
   availableProviders, getEffectiveProviderKey, getProviderFallbackOrder, type ProviderKey,
 } from './provider-config';
@@ -34,7 +35,8 @@ export async function generateStructuredContent({
     const retryable = status && status >= 400
       ? [408, 429, 500, 502, 503, 504].includes(status)
       : /rate limit|\b(?:408|429|50[0234])\b|service unavailable|time(?:d )?out|overload/i.test(errorMessage(error));
-    if (provider || !retryable) throw error;
+    const blockedSummary = error instanceof GeminiLocationError && params.zodSchema === summaryTakeawaysSchema;
+    if (provider || !(retryable || blockedSummary)) throw error;
     const [next] = getProviderFallbackOrder(key, availableProviders());
     if (!next) throw error;
     try {
