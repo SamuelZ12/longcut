@@ -55,10 +55,15 @@ function parse(reply: string, expected: number) {
   if (count || /\[\/?OUTPUT_/.test(reply)) return { values, count };
 
   // Legacy TEXT labels are indices, not decoration: providers can reorder rows.
-  const labeled = [...reply.matchAll(/^TEXT (\d+):\r?\n([^\n]*)$/gm)];
-  if (labeled.length === expected && labeled.every(([, i]) => Number(i) < expected)) {
-    for (const [, index, text] of labeled) values[Number(index)] = text.trim();
-    return { values, count: labeled.length };
+  const labeled = [...reply.matchAll(/^TEXT (\d+):\r?\n/gm)];
+  if (labeled.length) {
+    labeled.forEach((label, i) => {
+      const index = Number(label[1]);
+      if (index >= expected || values[index] !== null) return;
+      values[index] = reply.slice(label.index + label[0].length, labeled[i + 1]?.index).trim();
+      count++;
+    });
+    return { values, count };
   }
 
   // Older replies were separated by delimiters, paragraphs or individual lines.

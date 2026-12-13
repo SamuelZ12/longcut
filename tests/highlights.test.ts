@@ -199,3 +199,12 @@ test('long cached themes limit simultaneous requests without dropping windows', 
   expect(peak).toBeLessThanOrEqual(4);
   expect(ask.mock.calls.filter(([prompt]) => prompt.includes('<transcriptChunk>'))).toHaveLength(30);
 });
+
+test('overlap cannot skip a new caption after a long one', async () => {
+  ask.mockReset().mockResolvedValue('[]');
+  const source = [[0, 10], [100, 500], [400, 10], [700, 10]]
+    .map(([start, duration]) => ({ start, duration, text: `Line ${start}` }));
+  await generateTopicsFromTranscript(source, { provider: 'gemini' });
+  const prompts = ask.mock.calls.filter(([, options]) => options?.temperature === 0.6);
+  for (const { text } of source) expect(prompts.some(([prompt]) => prompt.includes(text))).toBe(true);
+});

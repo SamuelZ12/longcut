@@ -21,6 +21,7 @@ it('finishes an authenticated signup without logging signup details or session c
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test-only' } });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create Account' })); });
   expect(signedIn).toHaveBeenCalledOnce();
+  expect(navigation.router.refresh).toHaveBeenCalledOnce();
   expect(screen.queryByText('Check your email')).toBeNull();
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/viewer@example.invalid|session-marker/);
 });
@@ -78,7 +79,7 @@ it('opens a clean sign-in form after closing the confirmation message', async ()
 });
 
 const navigation = vi.hoisted(() => ({
-  router: { replace: vi.fn(), push: vi.fn() }, search: new URLSearchParams('auth=signup'),
+  router: { replace: vi.fn(), push: vi.fn(), refresh: vi.fn() }, search: new URLSearchParams('auth=signup'),
 }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => navigation.search, useRouter: () => navigation.router }));
 vi.mock('@/lib/hooks/use-mode-preference', () => ({ useModePreference: () => ({ mode: 'fast', setMode: vi.fn() }) }));

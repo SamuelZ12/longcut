@@ -1,7 +1,7 @@
 // Repair incomplete model replies without changing anything inside a string.
 // A complete key is not a value until its colon and value have arrived.
 const token = /"(?:\\.|[^"\\])*"|[{}[\],:]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
-const placeholder = /[a-zA-Z_]+\s*,\s*(?=\{)/y;
+const placeholder = /[a-zA-Z_]+\s*,\s*(?=[{"])/y;
 const padding = /[\s\u200B-\u200D\uFEFF\x00-\x1F\x7F]*/y;
 const closing: Record<string, string> = { '{': '}', '[': ']' };
 

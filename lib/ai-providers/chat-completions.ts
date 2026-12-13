@@ -152,10 +152,18 @@ const formats: Record<ChatProvider, Format> = {
       if (!schema || schema === topicGenerationSchema || schema === summaryTakeawaysSchema) return text;
       try {
         // Chat can recover the completed answer before validating optional suggestions.
-        const value = schema === chatResponseSchema ? safeJsonParse(text) : JSON.parse(text);
+        if (schema === chatResponseSchema) {
+          const reply = safeJsonParse<{ answer?: unknown }>(text);
+          const parsed = chatResponseSchema.safeParse(reply);
+          if (parsed.success) return JSON.stringify(parsed.data);
+          // Preserve completed fields from repaired JSON for route-level clock normalization.
+          if (typeof reply?.answer === 'string') return JSON.stringify(reply);
+          throw parsed.error;
+        }
+        const value = JSON.parse(text);
         return JSON.stringify(schema.parse(value));
       } catch (error) {
-        if (schema === chatResponseSchema) return text; // The route can salvage a complete answer.
+        if (schema === chatResponseSchema && error instanceof SyntaxError) return text;
         throw new Error(`MiniMax structured output validation failed: ${errorMessage(error)}`);
       }
     },

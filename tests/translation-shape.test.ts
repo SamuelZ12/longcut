@@ -89,3 +89,8 @@ it('does not swap captions in an out-of-order labeled reply', async () => {
   model.mockResolvedValueOnce('TEXT 1:\ndos\nTEXT 0:\nuno');
   expect(await translateBatch(['one', 'two'], 'es')).toEqual(['uno', 'dos']);
 });
+
+it('preserves multiline bodies and ignores out-of-bounds legacy labels', async () => {
+  model.mockResolvedValueOnce('TEXT 1:\ndos\nTEXT 3:\ncuatro\nTEXT 0:\nuno\notra línea');
+  expect(await translateBatch(['one', 'two'], 'es')).toEqual(['uno\notra línea', 'dos']);
+});

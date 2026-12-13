@@ -20,7 +20,7 @@ export async function getCSRFToken() {
   if (pending) return pending;
   const lookup = loadToken().then(value => {
     if (pending === lookup) {
-      token ??= value;
+      token = value || token;
       pending = null;
     }
     return token;
@@ -50,7 +50,8 @@ async function request(url: string, method: string, options: RequestInit = {}) {
     // Inspect a clone so the caller can still read the original error.
     const data = await response.clone().json().catch(() => null);
     if (typeof data?.error !== 'string' || !data.error.includes('CSRF')) return response;
-    clearCSRFToken();
+    // Concurrent failures for the same token share one refresh.
+    if (token === current) token = null;
     current = await read();
     if (!current) return response;
   }

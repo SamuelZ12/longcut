@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { errorMessage } from '@/lib/error-message'
 import { rememberRedirect } from '@/lib/video-session'
@@ -69,6 +70,7 @@ const forms = [
 ] as const
 
 export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', currentVideoId }: AuthModalProps) {
+  const router = useRouter()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
@@ -131,6 +133,7 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
       onSuccess?.()
       onOpenChange(false)
       if (method === 'signin') setTimeout(() => window.location.reload(), 100)
+      else router.refresh()
     }
   }
 

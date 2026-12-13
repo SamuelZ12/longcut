@@ -34,7 +34,7 @@ export async function findAnalysis(client: SupabaseClient, value: string, column
 
 export function cachedAnalysis(row: AnalysisRow) {
   // Existing highlight coordinates refer to the stored rows and their character offsets.
-  const topics = row.topics && listOrEmpty(row.topics).filter(Boolean);
+  const topics = row.topics && listOrEmpty(row.topics).filter(topic => topic && typeof topic === 'object' && !Array.isArray(topic));
   const indexed = topics?.some(topic => listOrEmpty(topic.segments).some(segment =>
     segment?.startSegmentIdx !== undefined && segment.startSegmentIdx !== null &&
     segment.endSegmentIdx !== undefined && segment.endSegmentIdx !== null));

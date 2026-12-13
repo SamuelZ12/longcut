@@ -120,3 +120,20 @@ it('does not replace a newer response token with a late lookup', async () => {
   expect(await waiting).toBe('new');
   expect(await getCSRFToken()).toBe('new');
 });
+
+it('shares one refresh across simultaneous rejections of a stale token', async () => {
+  let lookups = 0;
+  const fresh = Promise.withResolvers<Response>();
+  const fetcher = vi.fn(async (url, init) => {
+    if (url === '/api/csrf-token') return ++lookups === 1
+      ? Response.json({}, { headers: { 'X-CSRF-Token': 'old' } }) : fresh.promise;
+    return new Headers(init.headers).get('X-CSRF-Token') === 'old'
+      ? Response.json({ error: 'CSRF error' }, { status: 403 }) : Response.json({});
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const requests = Promise.all([csrfFetch.post('/a', {}), csrfFetch.post('/b', {})]);
+  await vi.waitFor(() => expect(lookups).toBeGreaterThan(1));
+  fresh.resolve(Response.json({}, { headers: { 'X-CSRF-Token': 'new' } }));
+  expect((await requests).map(r => r.status)).toEqual([200, 200]);
+  expect(lookups).toBe(2);
+});

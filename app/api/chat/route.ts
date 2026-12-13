@@ -39,7 +39,7 @@ function parseReply(raw: string) {
   const text = unfencedJson(raw);
   try {
     const reply = JSON.parse(text);
-    if (Array.isArray(reply?.timestamps)) {
+    if (Array.isArray(reply?.timestamps) && reply.timestamps.every((item: unknown) => typeof item === 'string')) {
       reply.timestamps = normalizeTimestampSources(reply.timestamps, { limit: CHAT_CITATION_LIMIT });
     }
     return chatResponseSchema.parse(reply);

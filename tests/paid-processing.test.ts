@@ -412,14 +412,14 @@ describe('paid admission', () => {
     expect(state.upstream).toHaveBeenCalledTimes(1);
   });
   it('serves cached analysis without generating missing themes', async () => {
-    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [], title: 'Test' };
+    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [{ title: 'Saved' }], title: 'Test' };
     expect((await analysis(request('video-analysis'))).status).toBe(200);
     noPaidCalls();
   });
   it.each([false, true])('charges for a saved video only on first access this period (counted=%s)', async counted => {
     state.user = { id: 'user-1' };
     state.counted = counted;
-    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [], title: 'Test' };
+    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [{ title: 'Saved' }], title: 'Test' };
     const response = await analysis(request('video-analysis'));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ cached: true, videoDbId: 'cached-id' });
@@ -436,7 +436,7 @@ describe('paid admission', () => {
   it.each(['reject', 'resolve'])('does not charge after a failed generation-history lookup: %s', async failure => {
     state.historyFailure = failure;
     state.user = { id: 'user-1' };
-    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [], title: 'Test' };
+    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [{ title: 'Saved' }], title: 'Test' };
     expect((await analysis(request('video-analysis'))).status).toBe(503);
     expect(state.link).not.toHaveBeenCalled();
     expect(state.rpc).not.toHaveBeenCalledWith('consume_video_credit_atomically', expect.anything());
@@ -444,7 +444,7 @@ describe('paid admission', () => {
   });
   it('does not charge for a cached video when its library link could not be saved', async () => {
     state.user = { id: 'user-1' };
-    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [], title: 'Test' };
+    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [{ title: 'Saved' }], title: 'Test' };
     state.saveError = failure;
     expect((await analysis(request('video-analysis'))).status).toBe(503);
     expect(state.rpc).not.toHaveBeenCalledWith('consume_video_credit_atomically', expect.anything());
@@ -824,6 +824,7 @@ it('normalizes indexed times without moving stored caption coordinates', async (
 it.each([
   { topics: { title: 'invalid' }, transcript: payload.transcript },
   { topics: [null], transcript: payload.transcript },
+  { topics: [], transcript: payload.transcript },
   { topics: [{ title: 'Saved' }], transcript: [{ text: 'Another track.', start: 0, duration: 10 }] },
 ])('does not link or charge for an unusable saved analysis', async saved => {
   state.user = { id: 'user-1' };

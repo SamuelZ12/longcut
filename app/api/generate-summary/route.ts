@@ -33,22 +33,16 @@ function takeawaysFrom(entries: Iterable<unknown>) {
     const timestamps = normalizeTimestampSources([
       ...firstArray(item.timestamps), ...[item.timestamp, item.time].filter(isText),
     ], { limit: 2 });
-    if (label && insight && timestamps.length) rows.push({ label, insight, timestamps });
+    const result = summaryTakeawaysSchema.element.safeParse({ label, insight, timestamps });
+    if (result.success) rows.push(result.data);
     if (rows.length === 6) break;
   }
   return summaryTakeawaysSchema.parse(rows);
 }
 
 function takeaways(raw: string) {
-  try {
-    const payload = safeJsonParse<Item>(raw);
-    return takeawaysFrom(firstArray(payload, payload?.takeaways, payload?.items));
-  } catch {
-    // A broken middle entry can stop JSON repair before later complete objects.
-    // Only recover flat objects and run the same field and count validation.
-    const objects = raw.slice(0, 131072).match(/\{(?:[^{}"\\]|"(?:\\.|[^"\\])*")*\}/g);
-    return takeawaysFrom(objects ?? []);
-  }
+  const payload = safeJsonParse<Item>(raw);
+  return takeawaysFrom(firstArray(payload, payload?.takeaways, payload?.items));
 }
 
 async function handler(request: NextRequest) {

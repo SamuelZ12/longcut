@@ -296,7 +296,6 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
   }, [userId, videoId, shareReady]);
 
   useEffect(() => {
-    void fetch('/api/check-limit').catch(() => {});
     const currentAbortManager = abortManager.current;
     return () => {
       // Abort all pending requests when component unmounts
@@ -557,9 +556,12 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       // A flow may authorize this first click. No later click can claim it again.
       const handoff = highlightHandoff.current;
       highlightHandoff.current = null;
-      const flow = { videoId, flowId: handoff || await requestAnalysisIntent(videoId, signal) };
+      let flow = { videoId, flowId: handoff || await requestAnalysisIntent(videoId, signal) };
       signal.throwIfAborted();
-      startQuestions(flow);
+      // Free viewers have two concurrent slots. Do not crowd out the deliberate
+      // click while a summary is still pending.
+      const deferQuestions = summary === null;
+      if (!deferQuestions) startQuestions(flow);
       const generate = (flow: AnalysisFlow) => paidFetch('/api/video-analysis', postJson({
         videoId, videoInfo, transcript, mode, forceRegenerate,
       }, signal, flow));
@@ -569,7 +571,8 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         if (denial?.code === 'ANALYSIS_INTENT_REQUIRED') {
           const flowId = await requestAnalysisIntent(videoId, signal);
           signal.throwIfAborted();
-          response = await generate({ videoId, flowId });
+          flow = { videoId, flowId };
+          response = await generate(flow);
         }
       }
       if (!response.ok) {
@@ -587,6 +590,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       if (result.cached && !sameCaptions(transcript, result.transcript)) {
         throw new Error(failure);
       }
+      if (deferQuestions) startQuestions(flow);
       showHighlights(result);
       setVideo(previous => ({ ...previous, highlightsSaved: true }));
       abortManager.current.background('confirm-share-ready', 60_000, async signal => {

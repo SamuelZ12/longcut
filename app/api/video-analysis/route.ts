@@ -58,7 +58,7 @@ async function countedThisPeriod(
   return !!data;
 }
 
-async function generate(input: Input, cached?: Cached) {
+async function generate(input: Input, signal: AbortSignal, cached?: Cached) {
   const { theme, mode, excludeTopicKeys, includeCandidatePool } = input;
   let transcript = input.transcript;
   let videoInfo: Partial<Input['videoInfo']> = input.videoInfo;
@@ -72,7 +72,7 @@ async function generate(input: Input, cached?: Cached) {
   }
   requireInitialAnalysisContext(cached?.topics);
   const result = await generateTopicsFromTranscript(transcript, {
-    videoInfo, theme, mode, language: videoInfo.language,
+    signal, videoInfo, theme, mode, language: videoInfo.language,
     includeCandidatePool: theme ? false : includeCandidatePool,
     excludeTopicKeys: new Set(excludeTopicKeys),
   });
@@ -80,9 +80,9 @@ async function generate(input: Input, cached?: Cached) {
   return result;
 }
 
-async function themedHighlights(input: Input, cached: Cached, guest: GuestAccessState | null) {
+async function themedHighlights(input: Input, cached: Cached, guest: GuestAccessState | null, signal: AbortSignal) {
   try {
-    const { topics } = await generate(input, cached);
+    const { topics } = await generate(input, signal, cached);
     const result = { topics, theme: input.theme, cached: false };
     if (!topics.length) {
       return NextResponse.json({ ...result, error: `No content found for theme: "${input.theme}"` });
@@ -92,6 +92,7 @@ async function themedHighlights(input: Input, cached: Cached, guest: GuestAccess
     setGuestCookies(response, guest, { markUsed: !cached });
     return response;
   } catch (error) {
+    if (signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
     return initialAnalysisErrorResponse(error)
       ?? noCredits({ error: 'Failed to generate themed topics. Please try again.' }, 500);
   }
@@ -122,7 +123,7 @@ async function handler(req: NextRequest) {
       setGuestCookies(response, guest);
       return response;
     }
-    if (theme) return await themedHighlights(input, cached, guest);
+    if (theme) return await themedHighlights(input, cached, guest, req.signal);
 
     let charge: GenerationDecision | undefined;
     if (user && !hasUnlimitedVideoAllowance(user)) {
@@ -147,9 +148,9 @@ async function handler(req: NextRequest) {
 
     if (cached) {
       // A shared video can hold another language or an older flattened transcript.
+      requireInitialAnalysisContext(cached.topics);
       const saved = cachedAnalysis(cached);
-      if (!Array.isArray(cached.topics) || (cached.topics.length && !hasSavedHighlights(cached.topics)) ||
-          !sameCaptions(transcript, saved.transcript)) {
+      if (!hasSavedHighlights(cached.topics) || !sameCaptions(transcript, saved.transcript)) {
         return noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
       }
       if (user) await required('analysis-save', () => linkVideo(client, user.id, cached.id));
@@ -158,7 +159,7 @@ async function handler(req: NextRequest) {
       return response;
     }
 
-    const { topics, candidates, modelUsed } = await generate(input);
+    const { topics, candidates, modelUsed } = await generate(input, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
     const saved = await saveVideoAnalysisWithRetry(client, {
       youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
@@ -185,6 +186,7 @@ async function handler(req: NextRequest) {
     setGuestCookies(response, guest, { markUsed: true });
     return response;
   } catch (error) {
+    if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
     const response = initialAnalysisErrorResponse(error);
     if (response) return response;
     console.error('Error in video analysis:', error);
