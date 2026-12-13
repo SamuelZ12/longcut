@@ -52,3 +52,12 @@ it('reserves missing and setup responses for successful empty reads', async () =
   fixture('missing profiles');
   expect(await (await save(request())).json()).toMatchObject({ error: 'User profile not ready' });
 });
+
+it('does not apply a queued favorite to a different account', async () => {
+  const writes = fixture('');
+  const response = await favorite(new NextRequest('http://localhost/api/toggle-favorite', {
+    method: 'POST', body: JSON.stringify({ videoId: 'abcdefghijk', isFavorite: true, expectedUserId: 'first' }),
+  }));
+  expect(response.status).toBe(409);
+  expect(writes).toEqual([]);
+});

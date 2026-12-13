@@ -93,8 +93,8 @@ export default async function VideoPage({ params }: PageProps) {
   const { video, videoId, canonicalSlug, url, thumbnail, summary } = resolved;
   if (canonicalSlug !== slug) redirect(`/v/${canonicalSlug}`);
 
-  const transcript = listOrEmpty(video.transcript);
-  const topics = listOrEmpty(video.topics);
+  const transcript = listOrEmpty(video.transcript).filter(row => typeof row?.text === 'string');
+  const topics = listOrEmpty(video.topics).filter(row => typeof row?.title === 'string');
   const author = { '@type': 'Person', name: video.author };
   const publisher = { '@type': 'Organization', name: 'LongCut', url: 'https://longcut.ai' };
 

@@ -32,6 +32,8 @@ export const GET = noteRoute('fetch notes', async (req, { supabase, user }) => {
 
 export const POST = noteRoute('save note', async (req, { supabase, user }) => {
   const note = noteInsertSchema.parse(await requestFields(req));
+  // A CSRF refresh can delay submission until after the browser changes accounts.
+  if (note.expectedUserId !== undefined && note.expectedUserId !== user.id) return apiError(409, 'Account changed');
   const videoId = await resolveVideoId(supabase, note);
   if (!videoId) return apiError(404, 'Video not found');
   const { data } = checked(await supabase.from('user_notes').insert({

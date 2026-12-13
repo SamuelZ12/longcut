@@ -80,6 +80,7 @@ it('uses fresh server favorites after a change in another tab', async () => {
   session('first');
   await act(async () => { screen.getByLabelText('Add to favorites').click(); });
   expect(screen.getByLabelText('Remove from favorites')).toBeTruthy();
+  expect(JSON.parse(String(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.body))).toMatchObject({ expectedUserId: 'first' });
   expect(new Headers(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.headers).get('X-CSRF-Token')).toBe('local');
   view.rerender(await grid());
   expect(screen.getByLabelText('Add to favorites')).toBeTruthy();

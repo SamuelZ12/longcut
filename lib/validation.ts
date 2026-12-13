@@ -102,6 +102,7 @@ export const chatRequestSchema = z.object({
 });
 
 export const toggleFavoriteRequestSchema = z.object({
+  expectedUserId: z.string().optional(),
   videoId: youtubeIdSchema,
   isFavorite: z.boolean()
 });
@@ -130,6 +131,7 @@ export type NoteSource = z.infer<typeof noteSourceSchema>;
 export type NoteMetadata = NonNullable<z.infer<typeof noteMetadataSchema>>;
 
 export const noteInsertSchema = z.object({
+  expectedUserId: z.string().optional(),
   youtubeId: youtubeIdSchema,
   videoId: z.string().regex(UUID_REGEX, 'Invalid video record ID').optional(),
   source: noteSourceSchema,

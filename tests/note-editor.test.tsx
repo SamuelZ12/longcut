@@ -29,6 +29,7 @@ it.each(['', '    '])('does not save a snippet the reader cleared to %j', cleare
   const text = 'A quotation to remove';
   render(<NoteEditor text={text} source="transcript" metadata={{ selectedText: text, timestampLabel: '1:03' }} onSave={save} />);
   fireEvent.change(screen.getByLabelText('Selected snippet editor'), { target: { value: cleared } });
+  expect(screen.getByLabelText('Selected snippet editor')).toBeTruthy();
   const field = screen.getAllByRole('textbox').at(-1)!;
   fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true });
   expect(save).not.toHaveBeenCalled();

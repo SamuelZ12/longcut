@@ -43,7 +43,7 @@ async function handler(request: NextRequest) {
 
     const language = responseLanguage(targetLanguage, 'title', 'quote');
     const prompt = buildTopQuotesPrompt(transcript, videoInfo).replace('</task>', `${language}</task>`);
-    const response = await generateAIResponse(prompt, { zodSchema: topQuotesSchema, temperature: 0.4 });
+    const response = await generateAIResponse(prompt, { signal: request.signal, zodSchema: topQuotesSchema, temperature: 0.4 });
     const quotes = topQuotesSchema.parse(JSON.parse(response));
     const quotesMarkdown = quotes.map(({ title, quote, timestamp }, index) =>
       `${index + 1}. **${title}** [${timestamp}]\n   > "${quote}"`

@@ -136,8 +136,8 @@ export function initialThemeDiscovery<T>(work: () => Promise<T>): Promise<T> {
   return flow ? operation(flow, 'themes', work) : work();
 }
 
-function hasSavedHighlights(topics: unknown) {
-  return Array.isArray(topics) && topics.length > 0;
+export function hasSavedHighlights(topics: unknown) {
+  return Array.isArray(topics) && topics.some(topic => topic && typeof topic === 'object' && !Array.isArray(topic));
 }
 
 // The saved row can change between admission and generation.

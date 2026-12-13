@@ -79,3 +79,13 @@ it('stops the remaining model groups after the caller leaves', async () => {
   await expect(translateBatch(Array(100).fill('one'), 'es', undefined, controller.signal)).rejects.toThrow('viewer left');
   expect(model).toHaveBeenCalledOnce();
 });
+
+it('keeps source words when a numbered translation comes back empty', async () => {
+  model.mockResolvedValueOnce('[OUTPUT_0] [/OUTPUT_0][OUTPUT_1]dos[/OUTPUT_1]');
+  expect(await translateBatch(['one', 'two'], 'es')).toEqual(['one', 'dos']);
+});
+
+it('does not swap captions in an out-of-order labeled reply', async () => {
+  model.mockResolvedValueOnce('TEXT 1:\ndos\nTEXT 0:\nuno');
+  expect(await translateBatch(['one', 'two'], 'es')).toEqual(['uno', 'dos']);
+});

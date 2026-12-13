@@ -2,8 +2,8 @@ import { sameCaptions } from '@/lib/topic-utils';
 import { requestUser } from '@/lib/request-identity';
 import { NextRequest, NextResponse } from 'next/server';
 import type { z } from 'zod';
-import { checked, required } from '@/lib/supabase/result';
-import { initialAnalysisErrorResponse, initialThemeDiscovery, requireInitialAnalysisContext, withInitialAnalysis } from '@/lib/initial-analysis-spend';
+import { required } from '@/lib/supabase/result';
+import { hasSavedHighlights, initialAnalysisErrorResponse, initialThemeDiscovery, requireInitialAnalysisContext, withInitialAnalysis } from '@/lib/initial-analysis-spend';
 import { assertInitialAIAdmission } from '@/lib/initial-ai-context';
 import { createClient } from '@/lib/supabase/server';
 import { videoAnalysisRequestSchema, formatValidationError } from '@/lib/validation';
@@ -51,10 +51,10 @@ async function countedThisPeriod(
   id: string, { periodStart, periodEnd }: GenerationDecision['stats'],
 ) {
   const ids = [`youtube_id.eq.${videoId}`, id && `video_id.eq.${id}`];
-  const { data } = checked(await client.from('video_generations')
+  const { data } = await required('generation-history', () => client.from('video_generations')
     .select('id').eq('user_id', userId).eq('counted_toward_limit', true)
     .gte('created_at', periodStart.toISOString()).lte('created_at', periodEnd.toISOString())
-    .or(ids.filter(Boolean).join(',')).limit(1).maybeSingle(), 'generation-history');
+    .or(ids.filter(Boolean).join(',')).limit(1).maybeSingle());
   return !!data;
 }
 
@@ -148,7 +148,8 @@ async function handler(req: NextRequest) {
     if (cached) {
       // A shared video can hold another language or an older flattened transcript.
       const saved = cachedAnalysis(cached);
-      if (!Array.isArray(cached.topics) || !sameCaptions(transcript, saved.transcript)) {
+      if (!Array.isArray(cached.topics) || (cached.topics.length && !hasSavedHighlights(cached.topics)) ||
+          !sameCaptions(transcript, saved.transcript)) {
         return noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
       }
       if (user) await required('analysis-save', () => linkVideo(client, user.id, cached.id));
@@ -158,6 +159,7 @@ async function handler(req: NextRequest) {
     }
 
     const { topics, candidates, modelUsed } = await generate(input);
+    if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
     const saved = await saveVideoAnalysisWithRetry(client, {
       youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
       author: videoInfo.author || null, duration: videoInfo.duration, thumbnailUrl: videoInfo.thumbnail || null,

@@ -34,6 +34,7 @@ interface GenerateTopicsOptions {
 }
 
 const CHUNK_MAX_CANDIDATES = 2;
+const CHUNK_CONCURRENCY = 4;
 
 function endOf(segment: TranscriptSegment) {
   return segment.start + segment.duration;
@@ -61,7 +62,9 @@ function chunkTranscript(transcript: TranscriptSegment[], options: GenerateTopic
     const segments = transcript.slice(first, last + 1);
     const chunkStart = segments[0].start;
     chunks.push({ start: chunkStart, end: endOf(transcript[last]), segments });
-    start = chunkStart + (duration - overlap);
+    // Overlapping captions can share a start. Don't copy the same suffix repeatedly.
+    if (last === transcript.length - 1 && transcript[first + 1]?.start === chunkStart) break;
+    start = Math.max(start, chunkStart) + (duration - overlap);
     first++; // A caption longer than the step must not anchor the next window again.
   }
 
@@ -280,13 +283,17 @@ async function highlightsFromChunks(
   chunks: Chunk[], duration: number, options: GenerateTopicsOptions,
   provider: ProviderKey, model: string, limit: number,
 ) {
-  const results = await Promise.all(chunks.map(async chunk => {
+  async function collect(chunk: Chunk) {
     const prompt = buildChunkPrompt(chunk, options);
     const topics = await askForList(prompt, provider, model, 0.6, topicGenerationSchema);
     return topics.slice(0, CHUNK_MAX_CANDIDATES).filter(allowed(options)).map(({ title, quote }) => ({
       title, quote, chunkStart: chunk.start, chunkEnd: chunk.end,
     }));
-  }));
+  }
+  const results: Candidate[][] = [];
+  for (let i = 0; i < chunks.length; i += CHUNK_CONCURRENCY) {
+    results.push(...await Promise.all(chunks.slice(i, i + CHUNK_CONCURRENCY).map(collect)));
+  }
   const candidates = uniqueBy(results.flat(), byQuote);
 
   async function select(group: Candidate[], label: string, min: number, max: number): Promise<Highlight[]> {

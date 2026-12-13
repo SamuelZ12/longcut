@@ -145,3 +145,8 @@ it('uses the trimmed offset for a short tail after a sentence', () => {
     [first, 'will', 'return.'].map((text, start) => ({ text, start, duration: 1 })));
   expect(group(' Done. I')).toEqual(group('Done. I'));
 });
+
+it('ignores malformed unindexed rows before sampling legacy captions', () => {
+  const broken = [null, { text: 7 }, ...captions] as typeof captions;
+  expect(ensureMergedFormat(broken)).toEqual(ensureMergedFormat(captions));
+});

@@ -12,12 +12,15 @@ export function isUuidV4(value: unknown): value is string {
 }
 
 // Only a missing session may be treated as an anonymous viewer for metered work.
-export async function requestUser(client: SupabaseClient) {
+export async function requestUser(client: SupabaseClient, access: 'guest-allowed' | 'signed-in' = 'guest-allowed') {
   const { data: { user }, error } = await client.auth.getUser().catch(cause => {
     throw dependencyUnavailable('auth', cause);
   });
-  if (error && error.name !== 'AuthSessionMissingError') throw dependencyUnavailable('auth', error);
-  return user;
+  if (!error) return user;
+  if (error.name === 'AuthSessionMissingError') return null;
+  // Only routes that require sign-in can safely prompt for a new session here.
+  if (access === 'signed-in' && ['bad_jwt', 'session_expired', 'refresh_token_not_found'].includes(error.code ?? '')) return null;
+  throw dependencyUnavailable('auth', error);
 }
 
 export async function ipHash(length: 16 | 32) {

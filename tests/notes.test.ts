@@ -83,6 +83,22 @@ it('keeps the per-video and library note shapes consistent and scoped to the sig
   expect(db.eq.mock.calls.filter(([name]) => name === 'user_id')).toEqual([['user_id', 'viewer'], ['user_id', 'viewer']]);
 });
 
+it('rejects a draft submitted after an account switch, before any database access', async () => {
+  const payload = { youtubeId, source: 'transcript', text: 'Private draft', expectedUserId: 'first' };
+  expect((await POST(request('', 'POST', payload))).status).toBe(409);
+  expect(db.from).not.toHaveBeenCalled();
+  expect((await POST(request('', 'POST', { ...payload, expectedUserId: 'viewer' }))).status).toBe(201);
+});
+
+it.each(['bad_jwt', 'session_expired', 'refresh_token_not_found'])('rejects %s as signed out without allowing guest work', async code => {
+  db.auth.mockResolvedValue({ data: { user: null }, error: { code } });
+  const { requestUser } = await import('@/lib/request-identity');
+  const { createClient } = await import('@/lib/supabase/server');
+  expect((await GET(request('?youtubeId=' + youtubeId))).status).toBe(401);
+  await expect(requestUser(await createClient())).rejects.toMatchObject({ dependency: 'auth' });
+  expect(db.from).not.toHaveBeenCalled();
+});
+
 it('creates and removes notes using the authenticated user', async () => {
   const response = await POST(request('', 'POST', { youtubeId, source: 'transcript', text: 'Saved quote', userId: 'other' }));
   expect(response.status).toBe(201);

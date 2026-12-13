@@ -17,15 +17,21 @@ async function loadToken() {
 
 export async function getCSRFToken() {
   if (token) return token;
-  pending ??= loadToken().then(value => {
-    token = value;
-    return value;
-  }).finally(() => { pending = null; });
-  return pending;
+  if (pending) return pending;
+  const lookup = loadToken().then(value => {
+    if (pending === lookup) {
+      token ??= value;
+      pending = null;
+    }
+    return token;
+  });
+  pending = lookup;
+  return lookup;
 }
 
 export function clearCSRFToken() {
   token = null;
+  pending = null;
 }
 
 async function request(url: string, method: string, options: RequestInit = {}) {

@@ -1,6 +1,6 @@
 import { stringValue } from '../fields';
 import { safeJsonParse } from '../json-utils';
-import { chatResponseSchema } from '../schemas';
+import { chatResponseSchema, summaryTakeawaysSchema, topicGenerationSchema } from '../schemas';
 import { awaitWithSignal, requestSignal } from '../promise-utils';
 import { errorMessage } from '../error-message';
 import { z } from 'zod';
@@ -141,19 +141,21 @@ const formats: Record<ChatProvider, Format> = {
     },
   },
   minimax: {
-    url: () => process.env.MINIMAX_API_BASE_URL?.replace(/\/$/, '') ?? 'https://api.minimax.io/v1',
+    url: () => process.env.MINIMAX_API_BASE_URL?.trim().replace(/\/$/, '') || 'https://api.minimax.io/v1',
     tokens: 'max_tokens', timeout: 'MiniMax API timeout: request timed out.',
     usage: tokenUsage,
     content(choice, schema) {
       const message = choice?.message ?? choice?.delta;
       const raw = multipart(message?.content ?? choice?.text ?? message?.text, true) ?? '';
       const text = raw.replace(/^(?:\s*<(think|thinking)\b[^>]*>[\s\S]*?(?:<\/\1>|$))+/i, '').trim();
-      if (!schema) return text;
+      // These callers validate each recovered row; rejecting the array here loses valid siblings.
+      if (!schema || schema === topicGenerationSchema || schema === summaryTakeawaysSchema) return text;
       try {
         // Chat can recover the completed answer before validating optional suggestions.
         const value = schema === chatResponseSchema ? safeJsonParse(text) : JSON.parse(text);
         return JSON.stringify(schema.parse(value));
       } catch (error) {
+        if (schema === chatResponseSchema) return text; // The route can salvage a complete answer.
         throw new Error(`MiniMax structured output validation failed: ${errorMessage(error)}`);
       }
     },

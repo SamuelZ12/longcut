@@ -176,3 +176,26 @@ test('keeps point captions at the start of a time-only highlight', async () => {
   const { topics } = await generateTopicsFromTranscript(source, { provider: 'grok' });
   expect(topics[0].segments[0]).toMatchObject({ start: 10, end: 20, text: 'Line 10 Line 15' });
 });
+
+test('a failed full pass does not repeat the same overlapping window', async () => {
+  for (const key of ['XAI_API_KEY', 'MINIMAX_API_KEY', 'OPENAI_API_KEY']) vi.stubEnv(key, '');
+  ask.mockReset().mockResolvedValue('[]');
+  const source = Array.from({ length: 128 }, () => ({ start: 0, duration: 260, text: 'Line' }));
+  await generateTopicsFromTranscript(source, { provider: 'gemini', theme: 'Weather' });
+  expect(ask.mock.calls.filter(([prompt]) => prompt.includes('<transcriptChunk>'))).toHaveLength(1);
+});
+
+test('long cached themes limit simultaneous requests without dropping windows', async () => {
+  for (const key of ['XAI_API_KEY', 'MINIMAX_API_KEY', 'OPENAI_API_KEY']) vi.stubEnv(key, '');
+  let active = 0, peak = 0;
+  ask.mockReset().mockImplementation(async () => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return '[]';
+  });
+  const source = Array.from({ length: 30 }, (_, i) => ({ start: i * 320, duration: 10, text: `Line ${i}` }));
+  await generateTopicsFromTranscript(source, { provider: 'gemini', mode: 'fast', theme: 'Weather' });
+  expect(peak).toBeLessThanOrEqual(4);
+  expect(ask.mock.calls.filter(([prompt]) => prompt.includes('<transcriptChunk>'))).toHaveLength(30);
+});

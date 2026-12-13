@@ -44,7 +44,7 @@ export function useVideoNotes(
 
   const onSaveNote = useCallback(async (note: NoteInput, onSaved?: () => void) => {
     if (!videoId || !userId) return requestSignIn();
-    const request = saveNote({ ...note, youtubeId: videoId, videoId: videoDbId ?? undefined });
+    const request = saveNote({ ...note, expectedUserId: userId, youtubeId: videoId, videoId: videoDbId ?? undefined });
     return changeNote('save', request, (note, changes) => {
       changes.add(note.id);
       setNotes(previous => [note, ...previous.filter(row => row.id !== note.id)]);

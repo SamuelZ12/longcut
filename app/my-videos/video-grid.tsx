@@ -55,11 +55,14 @@ export function VideoGrid({ videos }: { videos: Video[] }) {
   async function toggleFavorite(event: React.MouseEvent, video: Video) {
     event.preventDefault();
     event.stopPropagation();
+    if (!user || updating[video.id]) return;
     const { id, youtubeId } = video;
     const { signal } = account.current ??= new AbortController();
     setUpdating(prev => ({ ...prev, [id]: true }));
     try {
-      const response = await csrfFetch.post('/api/toggle-favorite', { videoId: youtubeId, isFavorite: !isFavorite(video) }, { signal });
+      const response = await csrfFetch.post('/api/toggle-favorite', {
+        expectedUserId: user.id, videoId: youtubeId, isFavorite: !isFavorite(video),
+      }, { signal });
       if (!response.ok) throw new Error('Failed to update favorite status');
       const { isFavorite: favorite } = await response.json();
       signal.throwIfAborted();
@@ -115,7 +118,7 @@ export function VideoGrid({ videos }: { videos: Video[] }) {
                       variant="ghost"
                       size="icon"
                       onClick={(e) => toggleFavorite(e, video)}
-                      disabled={busy}
+                      aria-disabled={busy}
                       className="absolute top-1.5 right-1.5 h-7 w-7 bg-black/60 hover:bg-black/80 border-0 transition-all"
                       aria-label={favorite.label}
                     >

@@ -109,3 +109,14 @@ it('does not send a tokenless write after the token lookup times out', async () 
   expect(await outcome).toMatchObject({ message: 'Invalid or missing CSRF token' });
   expect(fetcher).toHaveBeenCalledOnce();
 });
+
+it('does not replace a newer response token with a late lookup', async () => {
+  const lookup = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(lookup.promise)
+    .mockResolvedValueOnce(Response.json({}, { headers: { 'X-CSRF-Token': 'new' } })));
+  const waiting = getCSRFToken();
+  await csrfFetch.get('/local');
+  lookup.resolve(new Response(null, { status: 500 }));
+  expect(await waiting).toBe('new');
+  expect(await getCSRFToken()).toBe('new');
+});

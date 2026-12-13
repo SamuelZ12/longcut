@@ -130,7 +130,7 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
       toast.success('Successfully signed in!')
       onSuccess?.()
       onOpenChange(false)
-      setTimeout(() => window.location.reload(), 100)
+      if (method === 'signin') setTimeout(() => window.location.reload(), 100)
     }
   }
 

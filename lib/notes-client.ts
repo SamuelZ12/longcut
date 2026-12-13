@@ -23,7 +23,7 @@ async function check(response: Response, fallback: string) {
   }
 }
 
-export async function saveNote(payload: NoteInput & { youtubeId: string; videoId?: string }): Promise<Note> {
+export async function saveNote(payload: NoteInput & { youtubeId: string; videoId?: string; expectedUserId?: string }): Promise<Note> {
   const response = await csrfFetch.post('/api/notes', {
     ...payload, sourceId: payload.sourceId ?? undefined, metadata: payload.metadata ?? undefined,
   });

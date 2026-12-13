@@ -9,7 +9,8 @@ async function handler(req: NextRequest, { user, supabase }: Viewer) {
   try {
     const parsed = toggleFavoriteRequestSchema.safeParse(await requestFields(req));
     if (!parsed.success) return apiError(400, 'Validation failed', formatValidationError(parsed.error));
-    const { videoId, isFavorite } = parsed.data;
+    const { videoId, isFavorite, expectedUserId } = parsed.data;
+    if (expectedUserId !== undefined && expectedUserId !== user.id) return apiError(409, 'Account changed');
     const id = await findVideoId(supabase, videoId);
     if (!id) return apiError(404, 'Video not found');
 

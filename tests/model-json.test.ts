@@ -42,3 +42,7 @@ it('keeps control characters and adjacent object boundaries inside model answers
 it('never combines two numbers separated by whitespace into one', () => {
   expect(() => safeJsonParse('[12 34]')).toThrow();
 });
+
+it('recovers complete array entries on both sides of a malformed model placeholder', () => {
+  expect(safeJsonParse('[{"id":1}, unexpected, {"id":2}]')).toEqual([{ id: 1 }, { id: 2 }]);
+});

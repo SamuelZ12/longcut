@@ -39,9 +39,9 @@ export async function generateStructuredContent({
     if (!next) throw error;
     try {
       return await adapter(next).generate({ ...params, model: undefined });
-    } catch (failure) {
+    } catch {
       params.signal?.throwIfAborted();
-      console.error(`Fallback provider ${next} failed`, failure);
+      console.error(`Fallback provider ${next} failed`);
       throw error;
     }
   }

@@ -1,6 +1,7 @@
 // Repair incomplete model replies without changing anything inside a string.
 // A complete key is not a value until its colon and value have arrived.
 const token = /"(?:\\.|[^"\\])*"|[{}[\],:]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+const placeholder = /[a-zA-Z_]+\s*,\s*(?=\{)/y;
 const padding = /[\s\u200B-\u200D\uFEFF\x00-\x1F\x7F]*/y;
 const closing: Record<string, string> = { '{': '}', '[': ']' };
 
@@ -19,7 +20,13 @@ export function repairJson(raw: string) {
   while (padding.exec(body)) {
     token.lastIndex = padding.lastIndex;
     const value = token.exec(body)?.[0];
-    if (!value) break;
+    if (!value) {
+      // Skip only a bare, delimited placeholder between complete array objects.
+      placeholder.lastIndex = padding.lastIndex;
+      if (stack.at(-1) !== ']' || !text.endsWith(',') || !placeholder.test(body)) break;
+      padding.lastIndex = placeholder.lastIndex;
+      continue;
+    }
     padding.lastIndex = token.lastIndex;
     const key = stack.at(-1) === '}' && (text.endsWith('{') || text.endsWith(','));
     if (closing[value]) stack.push(closing[value]);

@@ -23,10 +23,9 @@ function decode(value: unknown) {
 }
 
 // Providers return objects, individually encoded strings, or a mixture of the two.
-function takeaways(raw: string) {
-  const payload = safeJsonParse<Item>(raw);
+function takeawaysFrom(entries: Iterable<unknown>) {
   const rows: Takeaway[] = [];
-  for (const entry of firstArray(payload, payload?.takeaways, payload?.items)) {
+  for (const entry of entries) {
     const item = decode(entry) as Item | undefined;
     if (!item || typeof item !== 'object') continue;
     const label = firstText(item.label, item.title);
@@ -38,6 +37,18 @@ function takeaways(raw: string) {
     if (rows.length === 6) break;
   }
   return summaryTakeawaysSchema.parse(rows);
+}
+
+function takeaways(raw: string) {
+  try {
+    const payload = safeJsonParse<Item>(raw);
+    return takeawaysFrom(firstArray(payload, payload?.takeaways, payload?.items));
+  } catch {
+    // A broken middle entry can stop JSON repair before later complete objects.
+    // Only recover flat objects and run the same field and count validation.
+    const objects = raw.slice(0, 131072).match(/\{(?:[^{}"\\]|"(?:\\.|[^"\\])*")*\}/g);
+    return takeawaysFrom(objects ?? []);
+  }
 }
 
 async function handler(request: NextRequest) {

@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({
   limiterError: null as any, limiterAllowed: true, guestError: null as any,
   profileError: null as any, usageError: null as any, saveError: null as any,
   imageBalance: null as number | null, quotaLost: false, creditError: null as any, user: null as any, authError: null as any,
-  throwConnection: false, guestUsed: false,
+  historyFailure: '' as string, throwConnection: false, guestUsed: false,
   link: vi.fn(), upstream: vi.fn(), topics: vi.fn(), themes: vi.fn(), text: vi.fn(), rpc: vi.fn(),
 }));
 
@@ -28,6 +28,8 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
         return { data: single ? row : [], error: (single && state.targetedCacheError) || state.cacheError };
       }
       if (table === 'user_videos') return { data: null, error: state.saveError };
+      if (table === 'video_generations' && state.historyFailure === 'reject') throw new Error('offline');
+      if (table === 'video_generations' && state.historyFailure === 'resolve') return { error: failure, data: null };
       if (table === 'video_generations') return { data: state.counted ? { id: 'prior' } : null, error: null };
       if (table === 'profiles') return { data: { id: 'user-1', subscription_tier: state.imageBalance === null ? 'free' : 'pro', topup_credits: 0 }, error: state.profileError };
       return { data: null, error: null };
@@ -62,6 +64,8 @@ vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
     if (name === 'transition_transcript_spend') return { data: true, error: null };
     if (name === 'validate_initial_analysis_flow' || name === 'transcript_cache_assert_owner' || name === 'transcript_cache_finish') return { data: true, error: null };
     if (name === 'transcript_cache_acquire') return { data: { state: 'leader', owner: '00000000-0000-4000-8000-000000000002' }, error: null };
+    if (name === 'reserve_initial_ai_attempt') return { data: { allowed: true, reservation_id: '00000000-0000-4000-8000-000000000003' }, error: null };
+    if (name === 'finish_initial_ai_attempt') return { data: true, error: null };
     if (name === 'claim_initial_analysis_operation' || name === 'finish_initial_analysis_operation') return { data: true, error: null };
     throw new Error(`Unexpected service RPC ${name}`);
     })();
@@ -120,7 +124,7 @@ const noPaidCalls = () => {
 beforeEach(() => {
   Object.assign(state, { counted: false, cache: null, cacheError: null, targetedCacheError: null, limiterError: null,
     limiterAllowed: true, guestError: null, profileError: null, usageError: null, saveError: null,
-    imageBalance: null, quotaLost: false, creditError: null, user: null, authError: null, throwConnection: false, guestUsed: false });
+    imageBalance: null, quotaLost: false, creditError: null, user: null, authError: null, historyFailure: '', throwConnection: false, guestUsed: false });
   vi.clearAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   state.topics.mockResolvedValue({ topics: [], candidates: [], modelUsed: 'test' });
@@ -218,7 +222,7 @@ describe('paid admission', () => {
     ].join('\n'));
   });
 
-  it.each(['wrapped', 'encoded', 'truncated'])('recovers %s takeaways with one model call', async style => {
+  it.each(['wrapped', 'encoded', 'truncated', 'interrupted'])('recovers %s takeaways with one model call', async style => {
     const items = Array.from({ length: 4 }, (_, i) => ({
       label: `  Idea  ${i}  `, insight: 'A "quote".', timestamps: [`00:0${i}`],
     }));
@@ -226,6 +230,7 @@ describe('paid admission', () => {
       wrapped: JSON.stringify({ items: items.map(({ label, insight, timestamps }) =>
         ({ title: label, description: insight, timestamp: timestamps[0] })) }),
       encoded: JSON.stringify(items.map(item => JSON.stringify(item))),
+      interrupted: JSON.stringify(items).replace('},{', '},undefined,{'),
       truncated: JSON.stringify(items).slice(0, -1) + ',{"label":"unfinished',
     };
     state.text.mockResolvedValue(replies[style as keyof typeof replies]);
@@ -258,6 +263,34 @@ describe('paid admission', () => {
         expect(data.followUpQuestions).toEqual(Array.isArray(followUpQuestions) && followUpQuestions[0] === 'A?' ? ['A?', 'B?'] : undefined);
         expect(network).toHaveBeenCalledTimes(1);
       }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('lets MiniMax keep usable answers, takeaways and highlights despite malformed siblings', async () => {
+    const actual = await vi.importActual<typeof import('@/lib/ai-client')>('@/lib/ai-client');
+    const generation = await vi.importActual<typeof import('@/lib/ai-processing')>('@/lib/ai-processing');
+    vi.stubEnv('AI_PROVIDER', 'minimax');
+    vi.stubEnv('MINIMAX_API_KEY', 'local-mock-key');
+    vi.stubEnv('MINIMAX_API_BASE_URL', '');
+    const reply = (data: unknown) => Response.json({ choices: [{ message: { content: JSON.stringify(data) } }] });
+    const network = vi.fn().mockResolvedValueOnce(reply({ answer: 'An answer.', timestamps: ['02:76'] }))
+      .mockResolvedValueOnce(reply({ items: [0, 1, 2, 3].map(i => ({ label: `Item ${i}`, insight: 'OK', timestamp: '02:76' })) }))
+      .mockResolvedValueOnce(reply(['[00:00-00:10]', '[00:03-02:60]'].map(timestamp => ({
+        title: 'A useful insight', quote: { timestamp, text: 'A useful insight.' },
+      }))));
+    vi.stubGlobal('fetch', network);
+    state.text.mockImplementation(actual.generateAIResponse);
+    try {
+      const question = { ...payload, message: 'Explain this insight' };
+      const answer = await chat(request('chat', question));
+      expect(await answer.json()).toMatchObject({ content: 'An answer.', citations: [{ number: 1 }] });
+      expect((await (await summary(request('generate-summary'))).json()).summaryContent).toContain('[03:16]');
+      const { topics } = await generation.generateTopicsFromTranscript(payload.transcript, { provider: 'minimax' });
+      expect(topics.map(topic => topic.title)).toEqual(['A useful insight']);
+      expect(network).toHaveBeenCalledTimes(3);
+      expect(network.mock.calls[0][0]).toBe('https://api.minimax.io/v1/chat/completions');
     } finally {
       vi.unstubAllEnvs();
     }
@@ -400,6 +433,15 @@ describe('paid admission', () => {
     });
     noPaidCalls();
   });
+  it.each(['reject', 'resolve'])('does not charge after a failed generation-history lookup: %s', async failure => {
+    state.historyFailure = failure;
+    state.user = { id: 'user-1' };
+    state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [], title: 'Test' };
+    expect((await analysis(request('video-analysis'))).status).toBe(503);
+    expect(state.link).not.toHaveBeenCalled();
+    expect(state.rpc).not.toHaveBeenCalledWith('consume_video_credit_atomically', expect.anything());
+    noPaidCalls();
+  });
   it('does not charge for a cached video when its library link could not be saved', async () => {
     state.user = { id: 'user-1' };
     state.cache = { id: 'cached-id', transcript: payload.transcript, topics: [], title: 'Test' };
@@ -514,7 +556,30 @@ it('uses the language of cached captions for a themed request', async () => {
   expect(state.topics).toHaveBeenCalledWith(payload.transcript, expect.objectContaining({ language: 'es' }));
 });
 
-it.each([[], { title: 'invalid' }].map(topics => ({ topics })))('requires admission if saved topics change to $topics', async ({ topics }) => {
+it('discards a late model result before saving or charging after cancellation', async () => {
+  state.user = { id: 'user-1' };
+  const controller = new AbortController();
+  const req = request('video-analysis');
+  state.topics.mockImplementationOnce(async () => {
+    controller.abort();
+    return { topics: [{ title: 'Late' }], modelUsed: 'test' };
+  });
+  const response = await analysis(new NextRequest(req, { signal: controller.signal }));
+  expect(response.status).toBe(499);
+  expect(state.rpc.mock.calls.map(([name]) => name)).toContain('finish_initial_analysis_operation');
+  expect(state.rpc.mock.calls.map(([name]) => name)).not.toContain('insert_video_analysis_server');
+  expect(state.rpc.mock.calls.map(([name]) => name)).not.toContain('consume_video_credit_atomically');
+});
+
+it('fails closed on a rejected no-intent cache lookup', async () => {
+  state.throwConnection = true;
+  const req = request('video-analysis');
+  req.headers.delete('x-analysis-flow');
+  expect((await analysis(req)).status).toBe(503);
+  noPaidCalls();
+});
+
+it.each([[], [null], { title: 'invalid' }].map(topics => ({ topics })))('requires admission if saved topics change to $topics', async ({ topics }) => {
   const saved = { id: 'saved', transcript: payload.transcript, topics: [{ title: 'Cached' }], title: 'Test', duration: 10 };
   state.cache = vi.fn().mockReturnValueOnce(saved).mockReturnValue({ ...saved, topics });
   const input = { ...payload, theme: 'New topic' };
@@ -758,6 +823,7 @@ it('normalizes indexed times without moving stored caption coordinates', async (
 
 it.each([
   { topics: { title: 'invalid' }, transcript: payload.transcript },
+  { topics: [null], transcript: payload.transcript },
   { topics: [{ title: 'Saved' }], transcript: [{ text: 'Another track.', start: 0, duration: 10 }] },
 ])('does not link or charge for an unusable saved analysis', async saved => {
   state.user = { id: 'user-1' };

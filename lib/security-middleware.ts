@@ -74,7 +74,7 @@ function secure(route: { handle: Handler } | { authenticated: AuthenticatedHandl
       let run: () => Promise<NextResponse>;
       if ('authenticated' in route) {
         const supabase = await createClient();
-        const user = await requestUser(supabase);
+        const user = await requestUser(supabase, 'signed-in');
         if (!user) {
           await AuditLogger.logSecurityEvent({ endpoint: path });
           return apiError(401, 'Authentication required');

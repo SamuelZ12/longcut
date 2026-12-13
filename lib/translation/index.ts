@@ -32,7 +32,7 @@ async function translate(
         const recovered = await translate(missing.map(i => texts[i]), targetLanguage, context, signal, attempt + 1);
         recovered.forEach((value, i) => { values[missing[i]] = value; });
       }
-      return values.map((value, i) => value ?? texts[i]);
+      return values.map((value, i) => value || texts[i]);
     }
   } catch {
     signal?.throwIfAborted();
@@ -53,6 +53,13 @@ function parse(reply: string, expected: number) {
     count++;
   }
   if (count || /\[\/?OUTPUT_/.test(reply)) return { values, count };
+
+  // Legacy TEXT labels are indices, not decoration: providers can reorder rows.
+  const labeled = [...reply.matchAll(/^TEXT (\d+):\r?\n([^\n]*)$/gm)];
+  if (labeled.length === expected && labeled.every(([, i]) => Number(i) < expected)) {
+    for (const [, index, text] of labeled) values[Number(index)] = text.trim();
+    return { values, count: labeled.length };
+  }
 
   // Older replies were separated by delimiters, paragraphs or individual lines.
   const split = (separator: string) => reply.split(separator).map(value => value.trim()).filter(Boolean);

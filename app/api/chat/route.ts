@@ -38,7 +38,11 @@ function modelFailure(error?: unknown) {
 function parseReply(raw: string) {
   const text = unfencedJson(raw);
   try {
-    return chatResponseSchema.parse(JSON.parse(text));
+    const reply = JSON.parse(text);
+    if (Array.isArray(reply?.timestamps)) {
+      reply.timestamps = normalizeTimestampSources(reply.timestamps, { limit: CHAT_CITATION_LIMIT });
+    }
+    return chatResponseSchema.parse(reply);
   } catch {
     // Recover only a complete JSON string, including escaped quotes.
     const answer = text.match(/"answer"\s*:\s*("(?:[^"\\]|\\.)*")/)?.[1];
@@ -129,7 +133,7 @@ ${message}
     let response;
     try {
       response = await generateAIResponse(prompt, {
-        temperature: 0.6, maxOutputTokens: 1280, zodSchema: chatResponseSchema,
+        signal: request.signal, temperature: 0.6, maxOutputTokens: 1280, zodSchema: chatResponseSchema,
       });
     } catch (error) {
       return modelFailure(error);

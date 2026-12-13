@@ -86,7 +86,9 @@ export function mergeTranscriptSegmentsIntoSentences(captions: TranscriptSegment
 }
 
 export function ensureMergedFormat(transcript: TranscriptSegment[]) {
-  if (!transcript?.length) return transcript;
+  if (!Array.isArray(transcript)) return [];
+  transcript = transcript.filter(row => typeof row?.text === 'string');
+  if (!transcript.length) return transcript;
   const sample = transcript.slice(0, 100);
   const ratio = sample.filter(segment => /[.!?。！？‼⁇⁈]$/.test(segment.text?.trim() || '')).length / sample.length;
   const average = sample.reduce((sum, segment) => sum + (segment.text?.length || 0), 0) / sample.length;

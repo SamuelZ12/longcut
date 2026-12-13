@@ -86,7 +86,7 @@ export function NoteEditor({ text, source, sourceId, metadata, currentTime, onSa
     }
   };
 
-  const hasQuote = quoteText.length > 0;
+  const hasQuote = originalQuote.length > 0;
   const enhancementDisabled = saving || isEnhancing || !quoteText.trim();
 
   return (
