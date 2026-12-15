@@ -159,7 +159,7 @@ describe('cache and public-page classification', () => {
     expect(html).toContain('"duration":"PT1H1M1S"');
     expect(html).toContain('"articleBody":"A useful insight."');
     expect(await generateMetadata({ params })).toMatchObject({
-      description: 'Short overview', alternates: { canonical: 'https://longcut.ai/v/test-abcdefghijk' },
+      description: 'Short overview', alternates: { canonical: 'https://www.longcut.ai/v/test-abcdefghijk' },
     });
     noPaidCalls();
   });

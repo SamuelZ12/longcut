@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { GET } from '@/app/sitemap.xml/route';
+import { NextRequest } from 'next/server';
 import robots from '@/app/robots';
 
 const index = 'https://www.longcut.ai/sitemap.xml';
 const updated_at = '2026-01-01T12:00:00Z';
 
-beforeEach(() => {
+let GET: typeof import('@/app/sitemap.xml/route').GET;
+
+beforeEach(async () => {
+  vi.resetModules();
+  ({ GET } = await import('@/app/sitemap.xml/route'));
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://localhost:39487');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'fixture');
 });
@@ -34,7 +38,7 @@ it('covers skewed ID ranges exactly once, even when all timestamps tie', async (
     if (init.method === 'HEAD') {
       return new Response(null, { headers: { 'content-range': `*/${matches.length}` } });
     }
-    return Response.json(matches.slice(0, 1000));
+    return Response.json(matches.slice(0, 1000), { headers: { 'content-range': `0-999/${matches.length}` } });
   });
 
   expect(robots().sitemap).toBe(index);
@@ -59,7 +63,7 @@ it('retains matching legacy slugs, rebuilds stale ones and skips missing paths',
     { title: 'New', youtube_id: 'abcdefghijk', slug: 'old-abcdefghijk', updated_at },
     { title: 'A < B', youtube_id: '12345678901', slug: 'wrong', updated_at },
     { title: 'Missing', youtube_id: '', slug: null, updated_at },
-  ]));
+  ], { headers: { 'content-range': '0-2/3' } }));
   expect(await locations(chunk)).toEqual([
     'https://www.longcut.ai/v/old-abcdefghijk',
     'https://www.longcut.ai/v/a-b-12345678901',
@@ -70,6 +74,8 @@ it('rejects malformed ranges before querying the database', async () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
   expect((await GET(new Request(`${index}?chunk=bad`))).status).toBe(404);
+  const entireTable = `${index}?chunk=${'0'.repeat(32)}-${'f'.repeat(32)}`;
+  expect((await GET(new Request(entireTable))).status).toBe(404);
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -77,4 +83,23 @@ it('does not publish an empty sitemap on a database outage', async () => {
   vi.stubGlobal('fetch', async () => Response.json({ code: '57014' }, { status: 400 }));
   await expect(GET(new Request(index))).rejects.toBeDefined();
   await expect(GET(new Request(chunk))).rejects.toMatchObject({ code: '57014' });
+});
+
+it('does not publish partial or empty chunks after the index changes', async () => {
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json(Array(1000).fill({}), { headers: { 'content-range': '0-999/1001' } }))
+    .mockResolvedValueOnce(Response.json([], { headers: { 'content-range': '*/0' } })));
+  const overflow = await GET(new Request(chunk));
+  expect(overflow.status).toBe(503);
+  expect(overflow.headers.get('cache-control')).toBe('no-store');
+  expect((await GET(new Request(chunk))).status).toBe(404);
+});
+
+it('keeps cacheable sitemap responses independent of the visitor session', async () => {
+  const { middleware } = await import('@/middleware');
+  const session = await import('@/lib/supabase/middleware');
+  const update = vi.spyOn(session, 'updateSession');
+  const response = await middleware(new NextRequest(chunk));
+  expect(update).not.toHaveBeenCalled();
+  expect(response.headers.has('set-cookie')).toBe(false);
 });

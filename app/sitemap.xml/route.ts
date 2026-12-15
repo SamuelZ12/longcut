@@ -1,16 +1,19 @@
 import { createClient } from '@supabase/supabase-js';
-import { site, sitemapChunks, videoUrls } from '@/lib/sitemap';
+import { site } from '@/lib/site';
+import { parseChunk, sitemapChunks, videoUrls } from '@/lib/sitemap';
 
 export const revalidate = 3600;
 
-function xml(root: 'sitemapindex' | 'urlset', entries: string[]) {
+let cachedIndex: { entries: string[]; expires: number } | undefined;
+
+function xml(root: 'sitemapindex' | 'urlset', entries: string[], ttl = revalidate) {
   return new Response(`<?xml version="1.0" encoding="UTF-8"?>
 <${root} xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${entries.join('\n')}
 </${root}>`, {
     headers: {
       'Content-Type': 'application/xml; charset=utf-8',
-      'Cache-Control': `public, s-maxage=${revalidate}`,
+      'Cache-Control': `public, s-maxage=${ttl}`,
     },
   });
 }
@@ -24,14 +27,25 @@ export async function GET(request: Request) {
 
   const client = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
   if (chunk === null) {
-    const chunks = await sitemapChunks(client);
-    return xml('sitemapindex', chunks.map(id =>
-      `<sitemap><loc>${site}/sitemap.xml?chunk=${id}</loc></sitemap>`));
+    const now = Math.floor(Date.now() / 1000);
+    if (!cachedIndex || cachedIndex.expires <= now) {
+      const chunks = await sitemapChunks(client);
+      cachedIndex = {
+        entries: chunks.map(id => `<sitemap><loc>${site}/sitemap.xml?chunk=${id}</loc></sitemap>`),
+        expires: now + revalidate,
+      };
+    }
+    return xml('sitemapindex', cachedIndex.entries, cachedIndex.expires - now);
   }
 
-  const range = /^([0-9a-f]{32})-([0-9a-f]{32})$/.exec(chunk);
-  if (!range || range[1] > range[2]) return new Response(null, { status: 404 });
-  const pages = await videoUrls(client, range[1], range[2]);
+  const range = parseChunk(chunk);
+  if (!range) return new Response(null, { status: 404 });
+  const pages = await videoUrls(client, range.first, range.last);
+  if (!pages) {
+    if (cachedIndex?.entries.some(entry => entry.includes(chunk))) cachedIndex = undefined;
+    return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '60' } });
+  }
+  if (!pages.length) return new Response(null, { status: 404 });
   return xml('urlset', pages.map(({ url, lastModified }) =>
     `<url><loc>${url}</loc><lastmod>${lastModified.toISOString()}</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>`));
 }

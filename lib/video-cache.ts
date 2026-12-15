@@ -85,11 +85,13 @@ async function withOptionalSlug<T extends { error: { code: string } | null }>(
   return result.error?.code === '42703' ? read('') : result;
 }
 
+export const sitemapLimit = 1000;
+
 export function sitemapVideos(client: SupabaseClient, first: string, last: string) {
   type Row = Pick<AnalysisRow, 'title' | 'youtube_id' | 'slug' | 'updated_at'>;
   return withOptionalSlug(slug => client.from('video_analyses')
-    .select(`${slug}updated_at,youtube_id,title`)
-    .gte('id', first).lte('id', last).order('id').limit(1000)
+    .select(`${slug}updated_at,youtube_id,title`, { count: 'exact' })
+    .gte('id', first).lte('id', last).order('id').limit(sitemapLimit)
     .overrideTypes<Row[], { merge: false }>());
 }
 

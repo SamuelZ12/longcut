@@ -1,3 +1,4 @@
+import { site } from '@/lib/site';
 import { listOrEmpty, stringValue } from '@/lib/fields';
 import { cache } from 'react';
 import type { Metadata } from 'next';
@@ -27,7 +28,7 @@ const resolveVideoFromSlug = cache(async (slug: string) => {
     const videoId = video.youtube_id;
     const canonicalSlug = buildVideoSlug(video.title, videoId) || slug;
     return {
-      video, videoId, canonicalSlug, url: `https://longcut.ai/v/${canonicalSlug}`,
+      video, videoId, canonicalSlug, url: `${site}/v/${canonicalSlug}`,
       summary: typeof video.summary === 'string' ? video.summary : stringValue(video.summary?.content) ?? '',
       thumbnail: video.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`,
     };
@@ -96,7 +97,7 @@ export default async function VideoPage({ params }: PageProps) {
   const transcript = listOrEmpty(video.transcript).filter(row => typeof row?.text === 'string');
   const topics = listOrEmpty(video.topics).filter(row => typeof row?.title === 'string');
   const author = { '@type': 'Person', name: video.author };
-  const publisher = { '@type': 'Organization', name: 'LongCut', url: 'https://longcut.ai' };
+  const publisher = { '@type': 'Organization', name: 'LongCut', url: site };
 
   const structuredData = {
     '@context': 'https://schema.org',
