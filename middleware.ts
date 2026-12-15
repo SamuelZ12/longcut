@@ -1,4 +1,5 @@
-import { type NextRequest } from 'next/server';
+import { sitemapPath } from '@/lib/site';
+import { NextResponse, type NextRequest } from 'next/server';
 import { updateSession } from '@/lib/supabase/middleware';
 
 function parseHost(url: string | undefined) {
@@ -11,8 +12,9 @@ function parseHost(url: string | undefined) {
 }
 
 export async function middleware(request: NextRequest) {
-  // First, handle Supabase session update
-  const response = await updateSession(request);
+  const response = request.nextUrl.pathname === sitemapPath
+    ? NextResponse.next()
+    : await updateSession(request);
 
   // Add Content-Security-Policy and other security headers
   const supabaseHost = parseHost(process.env.NEXT_PUBLIC_SUPABASE_URL);

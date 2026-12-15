@@ -1,3 +1,4 @@
+import { site, sitemapPath } from '@/lib/site';
 import type { MetadataRoute } from 'next';
 
 export default function robots(): MetadataRoute.Robots {
@@ -6,7 +7,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: agents.map(userAgent => ({
       userAgent, allow: '/', disallow: ['/api/', '/settings/', '/_next/', '/admin/'],
     })),
-    sitemap: 'https://longcut.ai/sitemap.xml',
-    host: 'https://longcut.ai',
+    sitemap: `${site}${sitemapPath}`,
+    host: site,
   };
 }

@@ -97,14 +97,14 @@ it('treats a missing legacy slug column as a miss only for the slug lookup', asy
     if (params.get('select')?.includes('slug') || params.has('slug') || params.has('youtube_id')) {
       return Response.json({ code: '42703', message: 'Missing column' }, { status: 400 });
     }
-    return Response.json([{ title: 'Example', youtube_id: 'abcdefghijk', updated_at: '2026-01-01' }]);
+    return Response.json([{ title: 'Example', youtube_id: 'abcdefghijk', updated_at: '2026-01-01' }], { headers: { 'content-range': '0-0/1' } });
   });
   const supabase = createClient('http://127.0.0.1:39487', 'local-fixture', {
     global: { fetch: read }, auth: { persistSession: false, autoRefreshToken: false },
   });
   expect(await findAnalysis(supabase, 'example-abcdefghijk', 'slug')).toBeNull();
   await expect(findAnalysis(supabase, 'abcdefghijk')).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
-  vi.doMock('@/lib/supabase/server', () => ({ createClient: async () => supabase }));
-  const { default: sitemap } = await import('@/app/sitemap');
-  expect((await sitemap()).map(page => page.url)).toContain('https://longcut.ai/v/example-abcdefghijk');
+  const { videoUrls } = await import('@/lib/sitemap');
+  const pages = await videoUrls(supabase, '0'.repeat(32), 'f'.repeat(32));
+  expect(pages?.map(page => page.url)).toContain('https://www.longcut.ai/v/example-abcdefghijk');
 });
