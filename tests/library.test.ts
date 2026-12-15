@@ -104,7 +104,7 @@ it('treats a missing legacy slug column as a miss only for the slug lookup', asy
   });
   expect(await findAnalysis(supabase, 'example-abcdefghijk', 'slug')).toBeNull();
   await expect(findAnalysis(supabase, 'abcdefghijk')).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
-  vi.doMock('@/lib/supabase/server', () => ({ createClient: async () => supabase }));
-  const { default: sitemap } = await import('@/app/sitemap');
-  expect((await sitemap()).map(page => page.url)).toContain('https://longcut.ai/v/example-abcdefghijk');
+  const { videoUrls } = await import('@/lib/sitemap');
+  const pages = await videoUrls(supabase, '0'.repeat(32), 'f'.repeat(32));
+  expect(pages.map(page => page.url)).toContain('https://www.longcut.ai/v/example-abcdefghijk');
 });

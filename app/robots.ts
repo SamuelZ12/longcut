@@ -6,7 +6,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: agents.map(userAgent => ({
       userAgent, allow: '/', disallow: ['/api/', '/settings/', '/_next/', '/admin/'],
     })),
-    sitemap: 'https://longcut.ai/sitemap.xml',
-    host: 'https://longcut.ai',
+    sitemap: 'https://www.longcut.ai/sitemap.xml',
+    host: 'https://www.longcut.ai',
   };
 }
