@@ -1,3 +1,4 @@
+import { sitemapPath } from '@/lib/site';
 import { NextResponse, type NextRequest } from 'next/server';
 import { updateSession } from '@/lib/supabase/middleware';
 
@@ -11,7 +12,7 @@ function parseHost(url: string | undefined) {
 }
 
 export async function middleware(request: NextRequest) {
-  const response = request.nextUrl.pathname === '/sitemap.xml'
+  const response = request.nextUrl.pathname === sitemapPath
     ? NextResponse.next()
     : await updateSession(request);
 

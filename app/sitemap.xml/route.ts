@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { site } from '@/lib/site';
+import { site, sitemapPath } from '@/lib/site';
 import { parseChunk, sitemapChunks, videoUrls } from '@/lib/sitemap';
 
 export const revalidate = 3600;
@@ -31,21 +31,21 @@ export async function GET(request: Request) {
     if (!cachedIndex || cachedIndex.expires <= now) {
       const chunks = await sitemapChunks(client);
       cachedIndex = {
-        entries: chunks.map(id => `<sitemap><loc>${site}/sitemap.xml?chunk=${id}</loc></sitemap>`),
+        entries: chunks.map(id => `<sitemap><loc>${site}${sitemapPath}?chunk=${id}</loc></sitemap>`),
         expires: now + revalidate,
       };
     }
-    return xml('sitemapindex', cachedIndex.entries, cachedIndex.expires - now);
+    const remaining = cachedIndex.expires - Math.floor(Date.now() / 1000);
+    return xml('sitemapindex', cachedIndex.entries, Math.max(0, Math.min(60, remaining)));
   }
 
   const range = parseChunk(chunk);
   if (!range) return new Response(null, { status: 404 });
   const pages = await videoUrls(client, range.first, range.last);
-  if (!pages) {
+  if (!pages?.length) {
     if (cachedIndex?.entries.some(entry => entry.includes(chunk))) cachedIndex = undefined;
-    return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '60' } });
+    return new Response(null, { status: pages ? 404 : 503, headers: { 'Cache-Control': 'no-store' } });
   }
-  if (!pages.length) return new Response(null, { status: 404 });
   return xml('urlset', pages.map(({ url, lastModified }) =>
     `<url><loc>${url}</loc><lastmod>${lastModified.toISOString()}</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>`));
 }

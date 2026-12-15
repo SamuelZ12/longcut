@@ -31,12 +31,12 @@ it('covers skewed ID ranges exactly once, even when all timestamps tie', async (
     youtube_id: String(i).padStart(11, '0'), title: 'Video', updated_at,
   }));
   rows.push({ ...rows[0], id: 'f'.repeat(32), youtube_id: 'abcdefghijk' });
-  vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+  vi.stubGlobal('fetch', async (input: string) => {
     const params = new URL(input).searchParams;
     const [first, last] = params.getAll('id').map(filter => filter.slice(4));
     const matches = rows.filter(row => row.id >= first && row.id <= last);
-    if (init.method === 'HEAD') {
-      return new Response(null, { headers: { 'content-range': `*/${matches.length}` } });
+    if (params.get('select') === 'id') {
+      return Response.json(matches.slice(0, 1), { headers: { 'content-range': `*/${matches.length}` } });
     }
     return Response.json(matches.slice(0, 1000), { headers: { 'content-range': `0-999/${matches.length}` } });
   });
@@ -102,4 +102,20 @@ it('keeps cacheable sitemap responses independent of the visitor session', async
   const response = await middleware(new NextRequest(chunk));
   expect(update).not.toHaveBeenCalled();
   expect(response.headers.has('set-cookie')).toBe(false);
+});
+
+it('drops a deleted range and ignores rows without a video ID or slug', async () => {
+  let deleted = false;
+  vi.stubGlobal('fetch', async (input: string) => {
+    const params = new URL(input).searchParams;
+    const hasPath = params.get('or') === '(youtube_id.neq."",slug.neq."")';
+    const first = params.get('id') === `gte.${'0'.repeat(32)}`;
+    const count = first && !deleted ? 1 : hasPath ? 0 : 1;
+    return Response.json([], { headers: { 'content-range': `*/${count}` } });
+  });
+  const chunks = await locations(index);
+  expect(chunks).toHaveLength(2);
+  deleted = true;
+  expect((await GET(new Request(chunks[1]))).status).toBe(404);
+  expect(await locations(index)).toEqual([`${index}?chunk=pages`]);
 });

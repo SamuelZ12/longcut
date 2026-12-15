@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { checked } from './supabase/result';
 import { buildVideoSlug } from './utils';
 import { site } from './site';
-import { sitemapLimit, sitemapVideos } from './video-cache';
+import { sitemapCount, sitemapLimit, sitemapVideos } from './video-cache';
 
 const insertHeadroom = 100;
 const partitions = 32;
@@ -21,32 +21,31 @@ export function parseChunk(chunk: string) {
 }
 
 export async function sitemapChunks(client: SupabaseClient) {
-  async function split(start: bigint, end: bigint): Promise<string[]> {
-    const first = hex(start);
-    const last = hex(end - BigInt(1));
-    const { count } = checked(await client.from('video_analyses')
-      .select('id', { head: true, count: 'exact' }).gte('id', first).lte('id', last));
-    if (count === null) throw new Error('Missing sitemap row count');
-    if (!count) return [];
-    if (count <= sitemapLimit - insertHeadroom) return [`${first}-${last}`];
-    const middle = (start + end) / BigInt(2);
-    return [...await split(start, middle), ...await split(middle, end)];
+  const pending = Array.from({ length: partitions }, (_, i) => ({
+    start: BigInt(i) * partitionSize, end: BigInt(i + 1) * partitionSize,
+  }));
+  const chunks: string[] = [];
+  async function readRanges() {
+    while (pending.length) {
+      const { start, end } = pending.shift()!;
+      const first = hex(start);
+      const last = hex(end - BigInt(1));
+      const count = await sitemapCount(client, first, last);
+      if (count > sitemapLimit - insertHeadroom) {
+        const middle = (start + end) / BigInt(2);
+        pending.push({ start, end: middle }, { start: middle, end });
+      } else if (count) {
+        chunks.push(`${first}-${last}`);
+      }
+    }
   }
-
-  const chunks = ['pages'];
-  const batchSize = 6;
-  for (let i = 0; i < partitions; i += batchSize) {
-    const length = Math.min(batchSize, partitions - i);
-    const batch = await Promise.all(Array.from({ length }, (_, j) =>
-      split(BigInt(i + j) * partitionSize, BigInt(i + j + 1) * partitionSize)));
-    chunks.push(...batch.flat());
-  }
-  return chunks;
+  await Promise.all(Array.from({ length: 6 }, readRanges));
+  return ['pages', ...chunks.sort()];
 }
 
 export async function videoUrls(client: SupabaseClient, first: string, last: string) {
   const { data, count } = checked(await sitemapVideos(client, first, last));
-  if (!data || count === null || count > data.length) return null;
+  if (!data || count !== data.length) return null;
   return data.flatMap(({ title, youtube_id, slug, updated_at }) => {
     const path = youtube_id && slug?.endsWith(youtube_id) ? slug : buildVideoSlug(title, youtube_id) || slug;
     return path ? [{ url: `${site}/v/${encodeURIComponent(path)}`, lastModified: new Date(updated_at) }] : [];

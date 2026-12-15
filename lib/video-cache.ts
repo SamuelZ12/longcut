@@ -87,11 +87,23 @@ async function withOptionalSlug<T extends { error: { code: string } | null }>(
 
 export const sitemapLimit = 1000;
 
+function sitemapFilter(slug: string) {
+  return slug ? 'youtube_id.neq."",slug.neq.""' : 'youtube_id.neq.""';
+}
+
+export async function sitemapCount(client: SupabaseClient, first: string, last: string) {
+  const { count } = checked(await withOptionalSlug(slug => client.from('video_analyses')
+    .select('id', { count: 'exact' }).or(sitemapFilter(slug))
+    .gte('id', first).lte('id', last).limit(1)));
+  if (count === null || !Number.isInteger(count)) throw new Error('Missing sitemap row count');
+  return count;
+}
+
 export function sitemapVideos(client: SupabaseClient, first: string, last: string) {
   type Row = Pick<AnalysisRow, 'title' | 'youtube_id' | 'slug' | 'updated_at'>;
   return withOptionalSlug(slug => client.from('video_analyses')
     .select(`${slug}updated_at,youtube_id,title`, { count: 'exact' })
-    .gte('id', first).lte('id', last).order('id').limit(sitemapLimit)
+    .or(sitemapFilter(slug)).gte('id', first).lte('id', last).order('id').limit(sitemapLimit)
     .overrideTypes<Row[], { merge: false }>());
 }
 
