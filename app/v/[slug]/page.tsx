@@ -7,7 +7,6 @@ import { createClient } from '@/lib/supabase/server';
 import { findAnalysis } from '@/lib/video-cache';
 import { buildVideoSlug } from '@/lib/utils';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
-import { ServiceUnavailable } from '@/components/service-unavailable';
 import { VideoPageClient } from './video-page-client';
 
 function videoIdFromSlug(slug: string) {
@@ -15,30 +14,28 @@ function videoIdFromSlug(slug: string) {
 }
 
 // Metadata and server-rendered content use the same lookup within one request.
+// A dependency outage throws, so crawlers get a 5xx and retry instead of a 200 noindex page.
 const resolveVideoFromSlug = cache(async (slug: string) => {
+  let video;
   try {
     const client = await createClient();
     const id = videoIdFromSlug(slug);
-    const byId = id && await findAnalysis(client, id);
-    const video = byId || await findAnalysis(client, slug, 'slug');
-    if (!video) return {
-      missing: true,
-      metadata: { title: 'Video Not Found - LongCut', description: 'This video analysis could not be found.' },
-    } as const;
-    const videoId = video.youtube_id;
-    const canonicalSlug = buildVideoSlug(video.title, videoId) || slug;
-    return {
-      video, videoId, canonicalSlug, url: `${site}/v/${canonicalSlug}`,
-      summary: typeof video.summary === 'string' ? video.summary : stringValue(video.summary?.content) ?? '',
-      thumbnail: video.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`,
-    };
+    video = (id && await findAnalysis(client, id)) || await findAnalysis(client, slug, 'slug');
   } catch (error) {
-    dependencyUnavailable('public-video', error);
-    return {
-      unavailable: true,
-      metadata: { title: 'Service temporarily unavailable - LongCut', robots: { index: false } },
-    } as const;
+    throw dependencyUnavailable('public-video', error);
   }
+  if (!video) return {
+    missing: true,
+    metadata: { title: 'Video Not Found - LongCut', description: 'This video analysis could not be found.' },
+  } as const;
+  const videoId = video.youtube_id;
+  // The stored slug is the one the sitemap and in-app links use.
+  const canonicalSlug = buildVideoSlug(video.title, videoId, video.slug) || slug;
+  return {
+    video, videoId, canonicalSlug, url: `${site}/v/${canonicalSlug}`,
+    summary: typeof video.summary === 'string' ? video.summary : stringValue(video.summary?.content) ?? '',
+    thumbnail: video.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`,
+  };
 });
 
 type PageProps = { params: Promise<{ slug: string }> };
@@ -84,7 +81,6 @@ function formatDuration(seconds: number) {
 export default async function VideoPage({ params }: PageProps) {
   const { slug } = await params;
   const resolved = await resolveVideoFromSlug(slug);
-  if (resolved.unavailable) return <ServiceUnavailable />;
   if (resolved.missing) {
     const id = videoIdFromSlug(slug);
     if (id && (slug === id || slug.endsWith(`-${id}`))) redirect(`/analyze/${id}`);
