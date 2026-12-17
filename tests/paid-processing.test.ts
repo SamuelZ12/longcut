@@ -103,7 +103,6 @@ import { POST as enhance } from '@/app/api/notes/enhance/route';
 import { POST as translate } from '@/app/api/translate/route';
 import VideoPage, { generateMetadata } from '@/app/v/[slug]/page';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ServiceUnavailable } from '@/components/service-unavailable';
 
 const payload = {
   url: 'https://www.youtube.com/watch?v=abcdefghijk', videoId: 'abcdefghijk',
@@ -143,7 +142,7 @@ describe('cache and public-page classification', () => {
     const response = await cache(request('check-video-cache'));
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
-    expect((await VideoPage({ params: Promise.resolve({ slug: 'test-abcdefghijk' }) })).type).toBe(ServiceUnavailable);
+    await expect(VideoPage({ params: Promise.resolve({ slug: 'test-abcdefghijk' }) })).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
     noPaidCalls();
   });
   it.each(['Short overview', { content: 'Short overview' }])('keeps shared video markup and metadata for %j', async summary => {
