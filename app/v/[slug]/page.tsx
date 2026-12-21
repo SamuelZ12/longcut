@@ -2,7 +2,7 @@ import { site } from '@/lib/site';
 import { listOrEmpty, stringValue } from '@/lib/fields';
 import { cache } from 'react';
 import type { Metadata } from 'next';
-import { notFound, redirect } from 'next/navigation';
+import { notFound, permanentRedirect, redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { findAnalysis } from '@/lib/video-cache';
 import { buildVideoSlug } from '@/lib/utils';
@@ -88,7 +88,7 @@ export default async function VideoPage({ params }: PageProps) {
   }
 
   const { video, videoId, canonicalSlug, url, thumbnail, summary } = resolved;
-  if (canonicalSlug !== slug) redirect(`/v/${canonicalSlug}`);
+  if (canonicalSlug !== slug) permanentRedirect(`/v/${canonicalSlug}`);
 
   const transcript = listOrEmpty(video.transcript).filter(row => typeof row?.text === 'string');
   const topics = listOrEmpty(video.topics).filter(row => typeof row?.title === 'string');
