@@ -41,3 +41,8 @@ it('does not index a missing author or crash on an invalid summary field', async
     Object.assign(video, original);
   }
 });
+
+it('permanently redirects an outdated slug so Google keeps the stored one as canonical', async () => {
+  const error = await VideoPage({ params: Promise.resolve({ slug: 'old-title-abcdefghijk' }) }).catch(e => e);
+  expect(error.digest).toBe('NEXT_REDIRECT;replace;/v/a-b-abcdefghijk;308;');
+});
