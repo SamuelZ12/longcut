@@ -4,11 +4,14 @@ import { checked } from '@/lib/supabase/result';
 import { createClient } from "@/lib/supabase/server";
 import { withSecurity, SECURITY_PRESETS } from "@/lib/security-middleware";
 
+// Placeholder rows from a December 2025 batch.
+const SAMPLE_TITLE = "Sample Title";
+
 async function handler() {
   try {
     const client = await createClient();
     const { count } = checked(await client.from("video_analyses")
-      .select("id", { count: "exact", head: true }).not("topics", "is", null));
+      .select("id", { count: "exact", head: true }).not("topics", "is", null).neq("title", SAMPLE_TITLE));
     if (!count || count <= 0) return apiError(404, "No analyzed videos are available yet.");
 
     // Six random groups of five, then the 40 most recent. Older rows without a language qualify.
@@ -17,7 +20,7 @@ async function handler() {
       const size = attempt < 6 ? 5 : 40;
       const { data } = checked(await client.from("video_analyses")
         .select("youtube_id,title,author,duration,thumbnail_url,slug,language")
-        .not("topics", "is", null).order("created_at", { ascending: false })
+        .not("topics", "is", null).neq("title", SAMPLE_TITLE).order("created_at", { ascending: false })
         .range(start, Math.min(count, start + size) - 1));
       const video = data?.find(({ language }) => !language || /^en(?:-|$)/.test(language));
       if (!video) continue;
