@@ -40,8 +40,8 @@ function buildRequest(key: ChatProvider, params: ProviderGenerateParams, model: 
   const payload: Payload = {
     model, messages,
     ...(key === 'minimax' && { reasoning_split: true }),
-    // Native Terra only accepts sampling parameters when reasoning is off.
-    ...(native && model === OPENAI_NATIVE_DEFAULT_MODEL && { reasoning_effort: 'none' }),
+    // Native Terra and Luna only accept sampling parameters when reasoning is off.
+    ...(native && (model === OPENAI_NATIVE_DEFAULT_MODEL || model === 'gpt-6-luna') && { reasoning_effort: 'none' }),
     temperature: params.temperature,
     top_p: params.topP,
     [formats[key].tokens]: params.maxOutputTokens,

@@ -66,6 +66,23 @@ test('OpenAI adapter returns an object schema reply unchanged', async () => {
   );
 });
 
+test('native Luna works within a single preview or questions attempt', async () => {
+  await withOpenAI(
+    body => {
+      assert.equal(body.model, 'gpt-6-luna');
+      assert.equal(body.reasoning_effort, 'none');
+      assert.equal(body.temperature, 0.7);
+      return reply('ok');
+    },
+    async () => {
+      const result = await createChatAdapter('openai').generate({
+        prompt: 'q', model: 'gpt-6-luna', temperature: 0.7, topP: 0.9,
+      });
+      assert.equal(result.content, 'ok');
+    }
+  );
+});
+
 test('OpenAI adapter resends without sampling parameters when the model rejects them', async () => {
   const sent: any[] = [];
   await withOpenAI(
@@ -84,7 +101,8 @@ test('OpenAI adapter resends without sampling parameters when the model rejects 
       assert.equal(sent[0].model, 'gpt-6-luna');
       assert.equal('reasoning_effort' in sent[0], false);
       assert.equal('top_p' in sent[1], false);
-    }
+    },
+    'https://example.org/v1'
   );
 });
 
