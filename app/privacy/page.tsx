@@ -13,7 +13,7 @@ export default function PrivacyPage() {
     <div className="mx-auto flex max-w-3xl flex-col gap-10 px-4 pb-16 pt-24 text-base leading-relaxed text-[#3f3f3f] sm:px-6 lg:px-8">
       <header className="space-y-4">
         <h1 className="text-3xl font-bold tracking-tight text-[#3f3f3f]">Privacy Policy</h1>
-        <p className="text-sm text-muted-foreground">Last updated: November 15, 2025</p>
+        <p className="text-sm text-muted-foreground">Last updated: December 26, 2026</p>
         <p>
           This Privacy Policy describes how LongCut (&ldquo;we&rdquo;, &ldquo;us&rdquo;, or &ldquo;our&rdquo;) collects,
           uses, and protects your personal information when you use our service. We are committed to protecting your
@@ -98,19 +98,18 @@ export default function PrivacyPage() {
           .
         </p>
 
-        <h3 className="text-xl font-medium text-[#3f3f3f]">MiniMax</h3>
+        <h3 className="text-xl font-medium text-[#3f3f3f]">OpenAI</h3>
         <p>
-          We primarily use MiniMax AI models for text-generation features such as video highlights, summaries,
-          suggested questions, and chat responses. To improve reliability, text requests may also be routed to another
-          configured text provider, such as Grok or Gemini, when fallback behavior is enabled. MiniMax&apos;s API
-          services are subject to their{' '}
+          We primarily use OpenAI models for text-generation features such as video highlights, summaries, suggested
+          questions, and chat responses. To generate these, we send OpenAI the relevant video transcript and details,
+          along with any questions or messages you enter. OpenAI&apos;s handling of API data is described in its{' '}
           <a
             className="font-medium text-[#3f3f3f] underline underline-offset-4"
-            href="https://platform.minimax.io/protocol/privacy-policy"
+            href="https://developers.openai.com/api/docs/guides/your-data"
             target="_blank"
             rel="noopener noreferrer"
           >
-            API Privacy Policy
+            API data controls
           </a>
           .
         </p>
@@ -118,8 +117,9 @@ export default function PrivacyPage() {
         <h3 className="text-xl font-medium text-[#3f3f3f]">Google Gemini</h3>
         <p>
           We use Google&apos;s Gemini models for image-generation features. If you generate images through LongCut,
-          the relevant prompts and request metadata are sent to Gemini for processing. Google&apos;s AI services are
-          subject to their{' '}
+          the relevant prompts and request metadata are sent to Gemini for processing. Gemini is also our backup for
+          text generation: if an OpenAI request fails, the same content may be sent to Gemini instead. Google&apos;s AI
+          services are subject to their{' '}
           <a
             className="font-medium text-[#3f3f3f] underline underline-offset-4"
             href="https://policies.google.com/privacy"
