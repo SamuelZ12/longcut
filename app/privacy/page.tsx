@@ -38,7 +38,7 @@ export default function PrivacyPage() {
         <ul className="list-disc space-y-2 pl-6">
           <li>YouTube video IDs and URLs you submit</li>
           <li>Video metadata (title, author, duration, thumbnail)</li>
-          <li>Video transcripts built from public YouTube caption tracks fetched directly from YouTube</li>
+          <li>Video transcripts built from public YouTube caption tracks</li>
           <li>AI-generated content (highlights, summaries, topics, questions)</li>
           <li>Your notes and chat conversations related to videos</li>
           <li>Videos you mark as favorites</li>
@@ -134,8 +134,8 @@ export default function PrivacyPage() {
         <h3 className="text-xl font-medium text-[#3f3f3f]">YouTube</h3>
         <p>
           We fetch public YouTube video metadata and caption tracks directly from YouTube when you analyze a video.
-          This lets us build transcripts and show basic video details without routing that request through a separate
-          transcript provider.
+          This lets us build transcripts and show basic video details. If captions can&apos;t be fetched directly, we
+          send the video ID and language to Supadata, a transcript provider, to get them.
         </p>
 
         <h3 className="text-xl font-medium text-[#3f3f3f]">Stripe</h3>
