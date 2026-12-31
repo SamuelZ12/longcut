@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Loader2, ArrowUp, Link, Sparkles } from "lucide-react";
 import { cn, extractVideoId } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -27,7 +27,12 @@ export function UrlInput({
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   const [isFocused, setIsFocused] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const videoId = extractVideoId(url);
+
+  // A link can be pasted into the server-rendered field before this code loads.
+  useEffect(() => { setUrl(inputRef.current?.value ?? ""); }, []);
+
   const lucky = isFeelingLucky
     ? { label: "Feeling lucky...", Icon: Loader2, iconClass: "animate-spin", cursor: "cursor-wait" }
     : { label: "I'm feeling lucky", Icon: Sparkles, iconClass: "", cursor: "" };
@@ -54,6 +59,7 @@ export function UrlInput({
               <Link className="h-5 w-5 text-[#989999]" strokeWidth={1.8} />
             </div>
             <input
+              ref={inputRef}
               type="url"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
