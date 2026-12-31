@@ -847,15 +847,30 @@ it('normalizes indexed times without moving stored caption coordinates', async (
   });
 });
 
+it('generates and saves the first highlights of a saved transcript, then reuses them', async () => {
+  const topics = [{ title: 'First highlight' }];
+  state.user = { id: 'user-1' };
+  state.cache = { id: 'saved', title: 'Test', topics: [], language: 'fr', transcript: payload.transcript };
+  state.topics.mockResolvedValue({ topics, candidates: [], modelUsed: 'test' });
+  expect((await analysis(request('video-analysis'))).status).toBe(200);
+  expect(state.rpc).toHaveBeenCalledWith('insert_video_analysis_server', expect.objectContaining({ p_topics: topics, p_language: 'fr' }));
+  expect(state.rpc.mock.calls.filter(([name]) => name === 'consume_video_credit_atomically')).toHaveLength(1);
+  state.cache = { ...state.cache, topics };
+  expect((await analysis(request('video-analysis'))).status).toBe(200);
+  expect(state.topics).toHaveBeenCalledOnce();
+});
+
 it.each([
   { topics: { title: 'invalid' }, transcript: payload.transcript },
   { topics: [null], transcript: payload.transcript },
-  { topics: [], transcript: payload.transcript },
+  { topics: [], transcript: [{ text: 'Another track.', start: 0, duration: 10 }] },
+  { topics: null, transcript: [{ text: 'Another track.', start: 0, duration: 10 }] },
+  { topics: [], transcript: [{ text: 'Another track.', start: 0, duration: 10 }], forceRegenerate: true },
   { topics: [{ title: 'Saved' }], transcript: [{ text: 'Another track.', start: 0, duration: 10 }] },
-])('does not link or charge for an unusable saved analysis', async saved => {
+])('does not link or charge for an unusable saved analysis', async ({ forceRegenerate, ...saved }) => {
   state.user = { id: 'user-1' };
   state.cache = { id: 'saved', title: 'Test', ...saved };
-  const response = await analysis(request('video-analysis'));
+  const response = await analysis(request('video-analysis', Object.assign({}, payload, { forceRegenerate })));
   expect(response.status).toBe(409);
   expect(await response.json()).toMatchObject({ noCreditsUsed: true });
   expect(state.link).not.toHaveBeenCalled();
