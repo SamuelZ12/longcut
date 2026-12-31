@@ -16,7 +16,7 @@ import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
 import { canGenerateVideo, consumeVideoCreditAtomic, type GenerationDecision } from '@/lib/subscription-manager';
 import { limitMessage } from '@/lib/limit-message';
 import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAccessState } from '@/lib/guest-usage';
-import { lookUpVideoInfo, saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
+import { claimVideo, lookUpVideoInfo, nameVideo, saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
 import { serverCaptions } from '@/lib/server-captions';
 import { isPlaceholderTitle } from '@/lib/video-info-provider';
 import { cachedAnalysis, findAnalysis, linkVideo, usesCaptions } from '@/lib/video-cache';
@@ -190,6 +190,14 @@ async function handler(req: NextRequest) {
     const videoDbId = saved.videoId;
     const rejection = await recordUsage(videoDbId);
     if (rejection) return rejection;
+    // The highlights are saved and paid for, so neither of these may fail the request.
+    const finishing = [
+      user && unfinished && claimVideo(videoDbId, user.id, topics[0].title),
+      row && unnamed && named && nameVideo(videoDbId, row.title, { title, author, thumbnail }),
+    ];
+    for (const result of await Promise.allSettled(finishing)) {
+      if (result.status === 'rejected') console.error('Video details not saved');
+    }
     if (guest) await recordGuestUsage(guest);
 
     let themes: string[] = [];

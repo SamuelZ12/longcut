@@ -8,7 +8,7 @@ import { videoLength } from './topic-utils';
 import { recentCaptions } from './transcript-cache';
 import { mergeTranscriptSegmentsIntoSentences } from './transcript-sentence-merger';
 import { findVideoId } from './video-cache';
-import { fetchYouTubeVideoInfo } from './video-info-provider';
+import { fetchYouTubeVideoInfo, type VideoInfoResponse } from './video-info-provider';
 import { fetchYouTubeTranscript } from './youtube-transcript-provider';
 
 interface VideoAnalysisParams {
@@ -35,6 +35,19 @@ async function clearFiller(youtubeId: string, title: string) {
 
 export function lookUpVideoInfo(videoId: string) {
   return fetchYouTubeVideoInfo(videoId, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }));
+}
+
+/** The save function leaves a row's owner alone. Whoever paid for its first highlights owns a video that has none. */
+export async function claimVideo(id: string, userId: string, topicTitle: string) {
+  // The title check fails if someone else's highlights were saved first.
+  checked(await createServiceRoleClient().from('video_analyses').update({ created_by: userId })
+    .eq('id', id).is('created_by', null).eq('topics->0->>title', topicTitle));
+}
+
+/** Replaces a placeholder title once YouTube gives the real one. */
+export async function nameVideo(id: string, placeholder: string, { title, author, thumbnail }: Partial<VideoInfoResponse>) {
+  checked(await createServiceRoleClient().from('video_analyses')
+    .update({ title, author, thumbnail_url: thumbnail }).eq('id', id).eq('title', placeholder));
 }
 
 async function freeCaptions(videoId: string) {

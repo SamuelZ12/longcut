@@ -1084,7 +1084,8 @@ describe.each([
     state.user = { id: 'user-1' };
     expect((await analysis(request('video-analysis'))).status).toBe(200);
     expect(state.topics).toHaveBeenCalledOnce();
-    expect(spent()).toEqual(['update video_analyses', 'insert_video_analysis_server', 'consume_video_credit_atomically']);
+    expect(spent()).toEqual(['update video_analyses', 'insert_video_analysis_server', 'consume_video_credit_atomically',
+      'update video_analyses']); // The last one gives an ownerless video to the person who paid.
     // Only while the row still holds the filler this request read.
     expect(state.rpc).toHaveBeenCalledWith('update video_analyses', { values: { topics: [] },
       filters: [['youtube_id', payload.videoId], ['topics->0->>title', titles[0]]] });
@@ -1211,6 +1212,14 @@ describe('what the first highlights save for everyone', () => {
   });
 
   const noted = { id: 'saved-id', youtube_id: payload.videoId, title: 'YouTube Video', author: 'Unknown', language: 'en', topics: null, transcript: payload.transcript };
+  it('names and claims a video its first note saved without a title', async () => {
+    state.cache = noted;
+    expect((await generate()).status).toBe(200);
+    expect(updates()).toEqual([
+      { values: { created_by: 'user-1' }, filters: [['id', 'saved-id'], ['created_by', null], ['topics->0->>title', 'A highlight']] },
+      { values: { title: 'Real title', author: 'Real author', thumbnail_url: expect.any(String) }, filters: [['id', 'saved-id'], ['title', 'YouTube Video']] },
+    ]);
+  });
   it('leaves a real title and a guest\'s video as they are', async () => {
     Object.assign(state, { user: null, cache: { ...noted, title: 'Its title' } });
     expect((await generate()).status).toBe(200);
