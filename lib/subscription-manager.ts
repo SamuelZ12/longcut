@@ -192,6 +192,7 @@ export function consumeImageCreditAtomic(options: CreditOptions) {
 
 type BillingSubscription = Pick<Stripe.Subscription, 'id' | 'status' | 'cancel_at_period_end'> & {
   items?: Stripe.Subscription['items'];
+  cancel_at?: number | null;
   current_period_start?: number | null;
   current_period_end?: number | null;
 };
@@ -215,13 +216,18 @@ export function mapStripeSubscriptionToProfileUpdate(subscription: BillingSubscr
   const items = subscription.items?.data;
   const item = items?.length === 1 ? items[0] : undefined;
   const iso = (time?: number | null) => time ? new Date(time * 1000).toISOString() : null;
+  const end = subscription.current_period_end ?? item?.current_period_end;
+  // The billing portal schedules a cancellation by date and leaves cancel_at_period_end false.
+  // A date after this period means the plan still renews first.
+  const { cancel_at: cancelAt } = subscription;
+  const endsByDate = !!cancelAt && !!end && cancelAt <= end;
   return {
     stripe_subscription_id: subscription.id,
     subscription_tier: 'pro',
     subscription_status: status ?? 'incomplete',
     subscription_current_period_start: iso(subscription.current_period_start ?? item?.current_period_start),
-    subscription_current_period_end: iso(subscription.current_period_end ?? item?.current_period_end),
-    cancel_at_period_end: subscription.cancel_at_period_end ?? false,
+    subscription_current_period_end: iso(end),
+    cancel_at_period_end: subscription.cancel_at_period_end || endsByDate,
   };
 }
 
