@@ -107,6 +107,18 @@ it.each(['unpaid', 'paused'] as const)('keeps %s plans inactive within the store
   expect((await canGenerateImage('a', options)).allowed).toBe(false);
 });
 
+it.each([
+  ['at the end of this period', 0, true],
+  ['after the next renewal', 86400, false],
+  ['never', null, false],
+] as const)('reads a cancellation dated %s from the billing portal', (_when, offset, scheduled) => {
+  const end = Date.parse('2027-01-25T13:43:00Z') / 1000;
+  const items = { data: [{ current_period_start: end - 365 * 86400, current_period_end: end }] } as any;
+  expect(mapStripeSubscriptionToProfileUpdate({
+    status: 'active', id: 'sub_1', cancel_at_period_end: false, items, cancel_at: offset === null ? null : end + offset,
+  })).toMatchObject({ cancel_at_period_end: scheduled, subscription_current_period_end: '2027-01-25T13:43:00.000Z' });
+});
+
 it.each(['canceled', 'incomplete_expired'] as const)('clears a terminal %s plan just like deletion', status => {
   expect(mapStripeSubscriptionToProfileUpdate({ status, id: 'sub_1', cancel_at_period_end: true })).toMatchObject({
     subscription_status: null, subscription_tier: 'free', stripe_subscription_id: null, cancel_at_period_end: false,
