@@ -6,6 +6,8 @@ export interface TranscriptFetchResult {
   segments: TranscriptSegment[];
   language?: string;
   availableLanguages: string[];
+  /** The length YouTube gives for the video, in seconds. */
+  videoDuration?: number;
 }
 
 interface ClientIdentity {
@@ -105,6 +107,7 @@ interface CaptionTrack {
 }
 
 interface PlayerMetadata {
+  videoDetails?: { lengthSeconds?: string };
   playabilityStatus?: { status: string; reason?: string };
   captions?: { playerCaptionsTracklistRenderer?: { captionTracks?: CaptionTrack[] } };
 }
@@ -113,9 +116,9 @@ interface PlayerMetadata {
 // Request failures and unusable tracks are specific to the current client.
 async function captionTracks(
   videoId: string, client: ClientIdentity, pageData?: PageData, signal?: AbortSignal,
-): Promise<CaptionTrack[] | null> {
+): Promise<{ tracks: CaptionTrack[]; videoDuration?: number } | null> {
   const apiKey = client.apiKey || pageData?.apiKey;
-  if (!apiKey) return [];
+  if (!apiKey) return { tracks: [] };
   const endpoint = `https://www.youtube.com/youtubei/v1/player?key=${apiKey}`;
 
   const body: Record<string, unknown> = {
@@ -148,11 +151,16 @@ async function captionTracks(
   const data: PlayerMetadata = await read(signal, () => response.json());
   const { status, reason } = data.playabilityStatus ?? {};
   if (status === 'ERROR' || status === 'UNPLAYABLE') return null;
-  if (status === 'LOGIN_REQUIRED') return /age|Sign in/.test(reason ?? '') ? null : [];
+  if (status === 'LOGIN_REQUIRED') return /age|Sign in/.test(reason ?? '') ? null : { tracks: [] };
 
   const tracks = data.captions?.playerCaptionsTracklistRenderer?.captionTracks;
   if (tracks === undefined || tracks === null || tracks.length === 0) return null;
-  return listOrEmpty(tracks).filter(t => typeof t?.baseUrl === 'string' && t.baseUrl && typeof t.languageCode === 'string' && t.languageCode);
+  const seconds = Number(data.videoDetails?.lengthSeconds);
+  return {
+    tracks: listOrEmpty(tracks).filter(t => typeof t?.baseUrl === 'string' && t.baseUrl && typeof t.languageCode === 'string' && t.languageCode),
+    // A live stream has a length of 0.
+    videoDuration: seconds > 0 ? seconds : undefined,
+  };
 }
 
 function selectTrack(tracks: CaptionTrack[], preferred?: string) {
@@ -211,16 +219,17 @@ export async function fetchYouTubeTranscript(
   for (const client of CLIENTS) {
     signal?.throwIfAborted();
     try {
-      const tracks = await captionTracks(videoId, client, page, signal);
+      const video = await captionTracks(videoId, client, page, signal);
       signal?.throwIfAborted();
-      if (!tracks) return null;
+      if (!video) return null;
+      const { tracks, videoDuration } = video;
       const selected = selectTrack(tracks, preferredLanguage);
       if (!selected) continue;
       const segments = await readCaptions(selected.baseUrl, signal);
       signal?.throwIfAborted();
       if (segments.length) {
         const availableLanguages = [...new Set(tracks.map(t => t.languageCode))];
-        return { segments, language: selected.languageCode, availableLanguages };
+        return { segments, language: selected.languageCode, availableLanguages, videoDuration };
       }
     } catch (error) {
       rethrowCancellation(error, signal);

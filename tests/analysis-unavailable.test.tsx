@@ -1126,7 +1126,7 @@ it('validates the same fallback video data for summary and highlights if metadat
   const sent = (path: string) => JSON.parse(String(vi.mocked(fetch).mock.calls.find(([url]) => url === path)?.[1]?.body));
   const { videoAnalysisRequestSchema } = await import('@/lib/validation');
   const input = sent('/api/video-analysis');
-  expect(input.videoInfo).toMatchObject({ language: 'es', duration: 0, title: 'YouTube Video' });
+  expect(input.videoInfo).toMatchObject({ language: 'es', duration: 10, title: 'YouTube Video' });
   expect(videoAnalysisRequestSchema.safeParse(input).success).toBe(true);
   expect(sent('/api/generate-summary').videoInfo).toEqual(input.videoInfo);
 });
@@ -1201,4 +1201,20 @@ it('reuses a newly saved non-English track on retry', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   await waitFor(() => expect(screen.getByTestId('cached-language').textContent).toBe('fr'));
   expect(state.requests.filter(path => path === '/api/transcript')).toHaveLength(1);
+});
+
+it.each([[754, 754], [undefined, 10]])('uses the length found with the captions, else the last caption (%s)', async (videoDuration, expected) => {
+  state.cacheStatus = 200;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (input === '/api/video-info') return Response.json({ title: 'Test video', duration: 0 });
+    if (input === '/api/transcript') return Response.json({ transcript, language: 'en', videoDuration });
+    return original(input, init);
+  });
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(state.paid).toHaveBeenCalledWith('/api/video-analysis'));
+  const request = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/video-analysis')!;
+  expect(JSON.parse(String(request[1]?.body)).videoInfo.duration).toBe(expected);
 });

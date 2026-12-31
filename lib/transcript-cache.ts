@@ -19,6 +19,7 @@ type CachedTranscript = {
   isPartial: false;
   language?: string;
   availableLanguages?: string[];
+  videoDuration?: number;
 };
 type State = { state: 'hit'; payload: CachedTranscript } |
   { state: 'leader'; owner: string } | { state: 'waiting'; retry_at: string } | { state: 'miss' };

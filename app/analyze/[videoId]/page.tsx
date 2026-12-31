@@ -17,7 +17,7 @@ import Link from "next/link";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import { Topic, TranscriptSegment, VideoInfo, Citation, PlaybackCommand, TranslationRequestHandler } from "@/lib/types";
 import { quoteKey } from "@/lib/quote-matcher";
-import { hydrateTopicsWithTranscript, normalizeTranscript, sameCaptions } from "@/lib/topic-utils";
+import { hydrateTopicsWithTranscript, normalizeTranscript, sameCaptions, videoLength } from "@/lib/topic-utils";
 import { useVideoNotes } from "@/lib/hooks/use-video-notes";
 import { useModePreference } from "@/lib/hooks/use-mode-preference";
 import { useTranslation } from "@/lib/hooks/use-translation";
@@ -443,6 +443,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       signal.throwIfAborted();
       const info: VideoInfo = {
         ...(raw?.title && !raw.error ? raw : getFallbackVideoInfo(id)),
+        duration: videoLength(raw?.duration || data.videoDuration, captions),
         language: data.language, availableLanguages: data.availableLanguages,
       };
       setVideo(previous => ({ ...previous, videoInfo: info }));

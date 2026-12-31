@@ -25,15 +25,15 @@ const failure = {
   },
 };
 
-type Captions = { segments: TranscriptSegment[]; language?: string; availableLanguages?: string[] };
+type Captions = { segments: TranscriptSegment[]; language?: string; availableLanguages?: string[]; videoDuration?: number };
 
-function transcriptBody({ segments, language, availableLanguages }: Captions, expectedDuration?: number) {
+function transcriptBody({ segments, language, availableLanguages, videoDuration }: Captions, expectedDuration?: number) {
   const last = segments.at(-1)!;
   const duration = last.start + last.duration;
   const transcript = mergeTranscriptSegmentsIntoSentences(segments);
   const ratio = expectedDuration && duration / expectedDuration;
   return {
-    transcript, language, availableLanguages,
+    transcript, language, availableLanguages, videoDuration,
     transcriptDuration: Math.round(duration),
     segmentCount: transcript.length,
     rawSegmentCount: segments.length,

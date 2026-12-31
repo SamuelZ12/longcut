@@ -218,6 +218,7 @@ test('fetchYouTubeTranscript returns transcript when Android client succeeds', a
       if (url.includes('/youtubei/v1/player')) {
         return new Response(JSON.stringify({
           playabilityStatus: { status: 'OK' },
+          videoDetails: { lengthSeconds: '754' },
           captions: {
             playerCaptionsTracklistRenderer: {
               captionTracks: [
@@ -259,6 +260,7 @@ test('fetchYouTubeTranscript returns transcript when Android client succeeds', a
       assert.equal(result.segments[0].start, 0.42);
       assert.equal(result.segments[0].duration, 4.2);
       assert.equal(result.segments[1].text, "'quoted'");
+      assert.equal(result.videoDuration, 754);
     }
   );
 });

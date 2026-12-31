@@ -1,4 +1,4 @@
-import { sameCaptions } from '@/lib/topic-utils';
+import { sameCaptions, videoLength } from '@/lib/topic-utils';
 import { lastPaidFor } from '@/lib/paid-video';
 import { requestUser } from '@/lib/request-identity';
 import { NextRequest, NextResponse } from 'next/server';
@@ -157,7 +157,7 @@ async function handler(req: NextRequest) {
     const saved = await saveVideoAnalysisWithRetry({
       fillerTitle: row?.filler,
       youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
-      author: videoInfo.author || null, duration: videoInfo.duration, thumbnailUrl: videoInfo.thumbnail || null,
+      author: videoInfo.author || null, duration: videoLength(videoInfo.duration, transcript), thumbnailUrl: videoInfo.thumbnail || null,
       transcript, topics, modelUsed, language: unfinished?.language || videoInfo.language || null,
       availableLanguages: unfinished?.available_languages || videoInfo.availableLanguages || null,
     });

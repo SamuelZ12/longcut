@@ -1057,3 +1057,9 @@ it('does not retry a definite permission error mentioning profiles', async () =>
     expect(state.rpc).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
 });
+
+it.each([[100, 100], [0, 10]])('saves a real length for a new video (video info says %i)', async (duration, saved) => {
+  state.user = { id: 'user-1' };
+  await analysis(request('video-analysis', { ...payload, videoInfo: { ...payload.videoInfo, duration } }));
+  expect(state.rpc).toHaveBeenCalledWith('insert_video_analysis_server', expect.objectContaining({ p_duration: saved }));
+});

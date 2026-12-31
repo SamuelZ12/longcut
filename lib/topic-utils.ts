@@ -11,6 +11,16 @@ export function sameCaptions(active: TranscriptSegment[], saved: TranscriptSegme
     text === saved[i]?.text && start === Number(saved[i].start) && duration === Number(saved[i].duration));
 }
 
+export const MAX_VIDEO_SECONDS = 24 * 60 * 60;
+
+/** The length of the video, or where its last caption ends if no source gave one. */
+export function videoLength(seconds: unknown, transcript: TranscriptSegment[]) {
+  const known = Math.round(Number(seconds));
+  const length = known > 0 ? known
+    : Math.ceil(transcript.reduce((end, row) => Math.max(end, Number(row.start) + Number(row.duration) || 0), 0));
+  return Math.min(length, MAX_VIDEO_SECONDS);
+}
+
 // Until 2026-12-31, equal slices of a video were saved as its highlights when no model returned any.
 export function isFillerTitle(title: unknown) {
   return typeof title === 'string' && /^(?:Highlights from \d+:\d{2}-\d+:\d{2}|Part \d+)$/.test(title);
