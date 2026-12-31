@@ -113,8 +113,8 @@ async function handler(req: NextRequest) {
     const guest = user ? null : await getGuestAccessState();
     const row = await findAnalysis(client, videoId);
     // A saved transcript without highlights still needs its first generation.
-    const unfinished = Array.isArray(row?.topics) && !row.topics.length;
-    const cached = row?.topics && !unfinished && !input.forceRegenerate ? row : null;
+    const unfinished = row && (!row.topics || (Array.isArray(row.topics) && !row.topics.length)) ? row : null;
+    const cached = row?.topics && !input.forceRegenerate && (theme || !unfinished) ? row : null;
 
     if (guest?.used && !cached) {
       const response = noCredits({
@@ -164,14 +164,15 @@ async function handler(req: NextRequest) {
     }
 
     // Saving would replace the shared captions, so the first highlights must use them.
-    if (row && unfinished && !sameCaptions(transcript, cachedAnalysis(row).transcript)) return captionConflict();
+    if (unfinished && !sameCaptions(transcript, cachedAnalysis(unfinished).transcript)) return captionConflict();
 
     const { topics, candidates, modelUsed } = await generate(input, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
     const saved = await saveVideoAnalysisWithRetry({
       youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
       author: videoInfo.author || null, duration: videoInfo.duration, thumbnailUrl: videoInfo.thumbnail || null,
-      transcript, topics, modelUsed, language: videoInfo.language || null, availableLanguages: videoInfo.availableLanguages || null,
+      transcript, topics, modelUsed, language: unfinished?.language || videoInfo.language || null,
+      availableLanguages: unfinished?.available_languages || videoInfo.availableLanguages || null,
     });
     if (!saved.success) throw dependencyUnavailable('analysis-save');
     const videoDbId = saved.videoId;
