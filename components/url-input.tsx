@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Loader2, ArrowUp, Link, Sparkles } from "lucide-react";
 import { cn, extractVideoId } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -26,8 +26,12 @@ export function UrlInput({
 }: UrlInputProps) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
-  const [isFocused, setIsFocused] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const videoId = extractVideoId(url);
+
+  // A link can be pasted into the server-rendered field before this code loads.
+  useEffect(() => { setUrl(inputRef.current?.value ?? ""); }, []);
+
   const lucky = isFeelingLucky
     ? { label: "Feeling lucky...", Icon: Loader2, iconClass: "animate-spin", cursor: "cursor-wait" }
     : { label: "I'm feeling lucky", Icon: Sparkles, iconClass: "", cursor: "" };
@@ -44,8 +48,7 @@ export function UrlInput({
       <div className="flex flex-col gap-2">
         <Card
           className={cn(
-            "relative flex flex-col items-start gap-6 self-stretch rounded-[22px] border border-[#f0f1f1] bg-white px-6 pt-6 pb-3 shadow-[2px_11px_40.4px_rgba(0,0,0,0.06)] transition-shadow",
-            isFocused && "shadow-[2px_11px_40.4px_rgba(0,0,0,0.1)]",
+            "relative flex flex-col items-start gap-6 self-stretch rounded-[22px] border border-[#f0f1f1] bg-white px-6 pt-6 pb-3 shadow-[2px_11px_40.4px_rgba(0,0,0,0.06)] transition-shadow has-[input:focus]:shadow-[2px_11px_40.4px_rgba(0,0,0,0.1)]",
             error && "ring-2 ring-destructive"
           )}
         >
@@ -54,11 +57,10 @@ export function UrlInput({
               <Link className="h-5 w-5 text-[#989999]" strokeWidth={1.8} />
             </div>
             <input
+              ref={inputRef}
               type="url"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              onFocus={() => setIsFocused(true)}
-              onBlur={() => setIsFocused(false)}
               placeholder="Paste Youtube URL link here..."
               aria-label="YouTube URL"
               aria-invalid={!!error}

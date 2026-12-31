@@ -14,14 +14,6 @@ import { toast } from "sonner";
 import { AuthModal } from "@/components/auth-modal";
 import { useModePreference } from "@/lib/hooks/use-mode-preference";
 
-export default function Home() {
-  return (
-    <Suspense fallback={null}>
-      <HomeContent />
-    </Suspense>
-  );
-}
-
 function withQuery(path: string, params: URLSearchParams) {
   const query = params.toString();
   return query ? `${path}?${query}` : path;
@@ -33,19 +25,14 @@ function analysisUrl(id: string, url?: string | null, params?: Record<string, st
   return withQuery(`/analyze/${id}`, query);
 }
 
-function HomeContent() {
+type Login = { videoId: string | null; trigger?: 'signup' } | null;
+
+// Reading the query makes everything up to its Suspense boundary wait for JavaScript,
+// so it stays apart from the page content.
+function HomeQuery({ setLogin }: { setLogin: (login: Login) => void }) {
   const router = useRouter();
   const search = useSearchParams();
-  const [login, setLogin] = useState<{ videoId: string | null; trigger?: 'signup' } | null>(null);
-  const [isFeelingLucky, setIsFeelingLucky] = useState(false);
   const authPromptHandled = useRef(false);
-  const { mode, setMode } = useModePreference();
-  const active = useRef<ReturnType<typeof requestDeadline> | null>(null);
-
-  useEffect(() => () => {
-    active.current?.close();
-    active.current = null;
-  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(search);
@@ -78,7 +65,22 @@ function HomeContent() {
     } else if (params.toString() !== search.toString()) {
       router.replace(withQuery("/", params), { scroll: false });
     }
-  }, [router, search]);
+  }, [router, search, setLogin]);
+
+  return null;
+}
+
+export default function Home() {
+  const router = useRouter();
+  const [login, setLogin] = useState<Login>(null);
+  const [isFeelingLucky, setIsFeelingLucky] = useState(false);
+  const { mode, setMode } = useModePreference();
+  const active = useRef<ReturnType<typeof requestDeadline> | null>(null);
+
+  useEffect(() => () => {
+    active.current?.close();
+    active.current = null;
+  }, []);
 
   async function navigate(resolve: (signal: AbortSignal) => Promise<string>, lucky = false) {
     active.current?.close();
@@ -124,6 +126,9 @@ function HomeContent() {
 
   return (
     <>
+      <Suspense fallback={null}>
+        <HomeQuery setLogin={setLogin} />
+      </Suspense>
       <div className="flex min-h-screen items-center justify-center bg-white">
         <div className="mx-auto flex w-full max-w-[660px] -translate-y-[5vh] transform flex-col items-center gap-9 px-6 py-16 text-center sm:py-24">
           <header className="flex flex-col items-center gap-4">
