@@ -40,8 +40,8 @@ export function requestError(error: unknown) {
   throw error;
 }
 
-async function eligible(): Promise<AnalysisFlow['identity']> {
-  const identity = await transcriptEligibility();
+async function eligible(videoId: string): Promise<AnalysisFlow['identity']> {
+  const identity = await transcriptEligibility(videoId);
   if (identity.allowed) return identity;
   if (identity.requiresAuth) throw signInRequired();
   throw new IntentError(403, 'ANALYSIS_ELIGIBILITY_REQUIRED', 'Your current video allowance does not permit analysis.');
@@ -51,7 +51,7 @@ export async function createInitialAnalysisFlow(videoId: unknown, signal?: Abort
   if (typeof videoId !== 'string' || !/^[\w-]{11}$/.test(videoId)) {
     throw new IntentError(400, 'INVALID_VIDEO', 'A valid video ID is required.');
   }
-  const identity = await eligible();
+  const identity = await eligible(videoId);
   const flowId = await rpc('create_initial_analysis_flow', { p_video: videoId, p_tier: identity.tier, p_identifiers: identity.identifiers }, signal);
   if (flowId === null) throw signInRequired();
   if (!isUuidV4(flowId)) throw dependencyUnavailable('initial-analysis-response');
@@ -207,7 +207,7 @@ export function withInitialAnalysis(name: Exclude<Operation, 'themes'>,
         || (body.videoId && body.videoId !== videoId) || (body.url && extractVideoId(body.url) !== videoId)) {
         throw missingIntent();
       }
-      const identity = await eligible();
+      const identity = await eligible(videoId);
       // Reuse avoids a fresh operation claim, but must still prove capability ownership
       // before touching shared coordination (a forged flow must not strand a lease).
       if (options.reuse) {

@@ -43,7 +43,6 @@ import { ServiceUnavailable } from '@/components/service-unavailable';
 import { fetchAnalysisDependency, hasSavedAnalysis, fetchSavedAnalysis, postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
 
 const GUEST_LIMIT_MESSAGE = "You've used your free preview. Create a free account for 3 videos/month.";
-const AUTH_LIMIT_MESSAGE = "You've used all 3 free videos this month. Upgrade to Pro for 100 videos/month.";
 
 type PageState = 'opening' | 'cached' | 'fetching' | 'ready';
 type AuthModalTrigger = 'manual' | 'save-note';
@@ -184,6 +183,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
   const activeInitialization = useRef<AbortController | null>(null);
   const paidWorkBlocked = useRef(false);
   const highlightHandoff = useRef<string | null>(null);
+  const pendingSummary = useRef<Promise<string | null>>(undefined);
   const [needsAnalysisIntent, setNeedsAnalysisIntent] = useState(false);
   const stopPaidWork = useCallback(() => {
     paidWorkBlocked.current = true;
@@ -214,6 +214,10 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       throw new DependencyUnavailableError('analysis-update');
     }
   }, [stopPaidWork]);
+  const readSummary = useCallback(async () => {
+    const text = typeof summary === 'string' ? summary : summary?.content;
+    return text || await pendingSummary.current || null;
+  }, [summary]);
   const cachedHighlights = useRef<Highlights | null>(null);
 
   const [playAllIndex, setPlayAllIndex] = useState<number | null>(null);
@@ -334,6 +338,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       if (!id) throw new Error('Invalid YouTube URL');
       const submitted = takeAnalysisIntent(id);
       highlightHandoff.current = submitted;
+      pendingSummary.current = undefined;
       paidWorkBlocked.current = false;
       storeCurrentVideoForAuth(id);
       handleLanguageChange(null);
@@ -380,26 +385,24 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       const flow = { videoId: id, flowId: submitted || await requestAnalysisIntent(id, signal) };
       signal.throwIfAborted();
       highlightHandoff.current = flow.flowId;
-      const eligibility = await fetchAnalysisDependency('/api/check-limit', { signal });
-      const decision = await eligibility.json();
-      signal.throwIfAborted();
-      if (!decision.canGenerate) {
-        if (cached) return;
-        throw new Error(decision.requiresAuth ? GUEST_LIMIT_MESSAGE : AUTH_LIMIT_MESSAGE);
-      }
+      // This only proves the billing data can be read. The server applies the allowance to each request.
+      await fetchAnalysisDependency('/api/check-limit', { signal });
 
       function startSummary(captions: TranscriptSegment[], info?: VideoInfo | null) {
         setVideo(previous => ({ ...previous, summary: null }));
-        manager.background('takeaways', AI_GENERATION_TIMEOUT_MS, async signal => {
+        let text: string | null = null;
+        const work = manager.background('takeaways', AI_GENERATION_TIMEOUT_MS, async signal => {
           const response = await paidFetch('/api/generate-summary', postJson({
             transcript: captions, videoInfo: info, videoId: id, targetLanguage: info?.language,
           }, signal, flow));
           if (!response.ok) return;
           const { summaryContent } = await response.json();
           signal.throwIfAborted();
-          setVideo(previous => ({ ...previous, summary: summaryContent ?? null }));
+          text = summaryContent || null;
+          setVideo(previous => ({ ...previous, summary: text }));
           if (cached) await persistAnalysisUpdate({ videoId: id, summary: summaryContent }, signal);
         });
+        pendingSummary.current = work.then(() => text);
       }
 
       if (cached) return startSummary(cached.transcript, cached.videoInfo);
@@ -865,6 +868,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
               >
                 <RightColumnTabs
                   paidFetch={paidFetch}
+                  readSummary={readSummary}
                   paidWorkUnavailable={error === SERVICE_UNAVAILABLE_MESSAGE}
                   transcript={transcript}
                   selectedTopic={selectedTopic}

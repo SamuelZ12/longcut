@@ -982,6 +982,32 @@ it('asks for questions once highlights are saved, without the finished flow, and
     '/api/update-video-analysis', { videoId: state.videoId, suggestedQuestions: ['What did the speaker conclude?'] });
 });
 
+it.each([['Late summary', 1], [null, 0]])('the takeaways button waits for the running summary (%s)', async (summaryContent, shown) => {
+  Object.assign(state, { cacheStatus: 200, realTabs: true });
+  const running = Promise.withResolvers<Response>();
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) => input === '/api/generate-summary' ? running.promise : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Chat' }));
+  fireEvent.click(await screen.findByRole('button', { name: /key takeaways/ }));
+  await act(async () => { running.resolve(summaryContent ? Response.json({ summaryContent }) : Response.json({}, { status: 500 })); });
+  await screen.findByText(summaryContent ?? /then another moment/);
+  expect(state.paid.mock.calls.filter(([url]) => url === '/api/chat')).toHaveLength(1 - shown);
+  expect(state.requests.filter(url => url === '/api/analysis-intents')).toHaveLength(1);
+});
+
+it('generates the missing summary of a counted video when no allowance is left', async () => {
+  state.cacheStatus = 200;
+  state.cache = cached(null);
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/check-limit'
+    ? Response.json({ canGenerate: false, reason: 'LIMIT_REACHED' }) : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate missing summary' }));
+  await waitFor(() => expect(state.paid.mock.calls).toEqual([['/api/generate-summary']]));
+});
+
 it('reuses questions another viewer already saved', async () => {
   state.cacheStatus = 200;
   const original = vi.mocked(fetch).getMockImplementation()!;

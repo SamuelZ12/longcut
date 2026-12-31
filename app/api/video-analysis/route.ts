@@ -1,4 +1,5 @@
 import { sameCaptions } from '@/lib/topic-utils';
+import { lastPaidFor } from '@/lib/paid-video';
 import { requestUser } from '@/lib/request-identity';
 import { NextRequest, NextResponse } from 'next/server';
 import type { z } from 'zod';
@@ -44,18 +45,6 @@ function denied({ reason, stats, warning, subscription }: Pick<GenerationDecisio
     status,
     headers: { 'X-RateLimit-Remaining': String(Math.max(totalRemaining, 0)), 'X-RateLimit-Reset': resetAt },
   });
-}
-
-async function countedThisPeriod(
-  client: Awaited<ReturnType<typeof createClient>>, userId: string, videoId: string,
-  id: string, { periodStart, periodEnd }: GenerationDecision['stats'],
-) {
-  const ids = [`youtube_id.eq.${videoId}`, id && `video_id.eq.${id}`];
-  const { data } = await required('generation-history', () => client.from('video_generations')
-    .select('id').eq('user_id', userId).eq('counted_toward_limit', true)
-    .gte('created_at', periodStart.toISOString()).lte('created_at', periodEnd.toISOString())
-    .or(ids.filter(Boolean).join(',')).limit(1).maybeSingle());
-  return !!data;
 }
 
 const captionConflict = () => noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
@@ -132,11 +121,10 @@ async function handler(req: NextRequest) {
     let charge: GenerationDecision | undefined;
     if (user && !hasUnlimitedVideoAllowance(user)) {
       const decision = await canGenerateVideo(user.id, { client });
-      const counted = cached && await countedThisPeriod(client, user.id, videoId, cached.id, decision.stats);
-      if (!counted) {
-        if (!decision.allowed) return denied(decision);
-        charge = decision;
-      }
+      // Recording a new video's credit repeats this check, so it only matters here for a saved video or at the limit.
+      const paid = cached || !decision.allowed ? await lastPaidFor(client, user.id, videoId, row?.id) : null;
+      if (!decision.allowed && !paid) return denied(decision);
+      if (decision.allowed && (!paid || paid < decision.stats.periodStart)) charge = decision;
     }
 
     async function recordUsage(videoAnalysisId: string) {

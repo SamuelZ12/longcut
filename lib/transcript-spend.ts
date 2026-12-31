@@ -1,5 +1,6 @@
 import 'server-only';
 import { analysisRpc } from './supabase/analysis-rpc';
+import { lastPaidFor } from '@/lib/paid-video';
 import { requestUser } from '@/lib/request-identity';
 import { createClient } from '@/lib/supabase/server';
 import { canGenerateVideo } from '@/lib/subscription-manager';
@@ -16,8 +17,11 @@ export type TranscriptEligibility =
   | { allowed: true; tier: Tier; identifiers: string[]; guest?: GuestAccessState }
   | { allowed: false; reason: string; requiresAuth: boolean; guest?: GuestAccessState };
 
-/** Eligibility is read-only: never consume customer credits or mark a guest analysis used. */
-export async function transcriptEligibility(): Promise<TranscriptEligibility> {
+/**
+ * Eligibility is read-only: never consume customer credits or mark a guest analysis used.
+ * The daily and monthly spend limits still apply to a video that was already paid for.
+ */
+export async function transcriptEligibility(videoId: string): Promise<TranscriptEligibility> {
   const client = await createClient();
   const user = await requestUser(client);
   if (!user) {
@@ -29,7 +33,7 @@ export async function transcriptEligibility(): Promise<TranscriptEligibility> {
   const identifiers = [`user:${user.id}`];
   if (hasUnlimitedVideoAllowance(user)) return { allowed: true, tier: 'unlimited', identifiers };
   const decision = await canGenerateVideo(user.id, { client });
-  if (!decision.allowed) return { allowed: false, reason: decision.reason, requiresAuth: false };
+  if (!decision.allowed && !await lastPaidFor(client, user.id, videoId)) return { allowed: false, reason: decision.reason, requiresAuth: false };
   const tier = decision.subscription?.tier === 'pro' ? 'pro'
     : (decision.subscription?.topupCredits ?? 0) > 0 ? 'topup' : 'free';
   return { allowed: true, tier, identifiers };

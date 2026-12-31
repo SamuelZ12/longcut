@@ -90,33 +90,57 @@ it('does not pair an old translated button with a newly arrived question', async
 });
 
 it.each([
-  ['key takeaways', '/api/generate-summary'],
+  ['key takeaways', '/api/chat'],
   ['juciest quotes', '/api/top-quotes'],
 ])('retries a translated %s preset with its original operation', async (label, endpoint) => {
   const paidFetch = vi.fn(async (_url: RequestInfo | URL) => Response.json({
-    content: 'Chat response', quotesMarkdown: 'Quote response', summaryContent: 'Summary response',
+    content: 'Takeaways response', quotesMarkdown: 'Quote response',
   }));
   const { container } = render(<AIChat transcript={segments} topics={[]} videoId="abcdefghijk" paidFetch={paidFetch}
     selectedLanguage="es" onRequestTranslation={async text => 'Translated ' + text}
     onTimestampClick={() => {}} />);
   fireEvent.click(await screen.findByRole('button', { name: new RegExp('Translated .*' + label) }));
-  await screen.findByText(/^(Quote|Summary) response$/);
+  await screen.findByText(/^(Quote|Takeaways) response$/);
   fireEvent.click(container.querySelector('.lucide-refresh-cw')!.closest('button')!);
   await waitFor(() => expect(paidFetch).toHaveBeenCalledTimes(2));
   expect(paidFetch.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint]);
-  expect(requests.filter(url => url === '/api/analysis-intents')).toHaveLength(endpoint.endsWith('summary') ? 2 : 0);
+  expect(requests).not.toContain('/api/analysis-intents');
 });
 
-it('explicit summary preset obtains server intent before its provider request', async () => {
-  render(<Workspace />);
-  fireEvent.click(await screen.findByRole('button', { name: /What are the key takeaways/ }));
-  await waitFor(() => expect(paid).toHaveBeenCalledWith('/api/generate-summary'));
-  expect(requests.indexOf('/api/analysis-intents')).toBeLessThan(requests.indexOf('/api/generate-summary'));
-  const summary = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/generate-summary');
-  expect(new Headers(summary?.[1]?.headers).get('x-analysis-flow')).toBe('00000000-0000-4000-8000-000000000001');
-  await screen.findByText('Generated summary');
-  expect(requests).not.toContain('/api/suggested-questions');
-  expect(paid).toHaveBeenCalledTimes(1);
+function takeawaysChat(readSummary?: () => Promise<string | null>, language?: string) {
+  const paidFetch = vi.fn(async (_url: RequestInfo | URL, _options?: RequestInit) => Response.json({ content: 'Chat takeaways.' }));
+  const view = render(<AIChat transcript={segments} topics={[]} videoId="abcdefghijk" paidFetch={paidFetch} readSummary={readSummary}
+    selectedLanguage={language} onRequestTranslation={async text => `${language} ${text}`} onTimestampClick={() => {}} />);
+  return { paidFetch, view };
+}
+const askTakeaways = async () => fireEvent.click(await screen.findByRole('button', { name: /What are the key takeaways/ }));
+
+it.each([undefined, 'es'])('answers the takeaways with the page summary and asks no model again (language=%s)', async language => {
+  const { paidFetch } = takeawaysChat(async () => 'Page summary', language);
+  await askTakeaways();
+  await screen.findByText(language ? 'es Page summary' : 'Page summary');
+  expect(paidFetch).not.toHaveBeenCalled();
+  expect(requests).not.toContain('/api/analysis-intents');
+});
+
+it('waits for a summary that is still being written', async () => {
+  const writing = Promise.withResolvers<string | null>();
+  const { paidFetch } = takeawaysChat(() => writing.promise);
+  await askTakeaways();
+  await screen.findByText('Thinking...');
+  await act(async () => { writing.resolve('Finished summary'); });
+  await screen.findByText('Finished summary');
+  expect(paidFetch).not.toHaveBeenCalled();
+});
+
+it.each([undefined, async () => null])('asks the takeaways as a chat question when the page has no summary', async readSummary => {
+  const { paidFetch } = takeawaysChat(readSummary);
+  await askTakeaways();
+  await screen.findByText('Chat takeaways.');
+  expect(paidFetch.mock.calls.map(([url]) => url)).toEqual(['/api/chat']);
+  expect(chatRequestSchema.parse(JSON.parse(String(paidFetch.mock.calls[0][1]?.body))).message).toBe('What are the key takeaways?');
+  // A used-up allowance refuses this request.
+  expect(requests).not.toContain('/api/analysis-intents');
 });
 
 it.each([
@@ -203,24 +227,13 @@ it.each(['/api/check-video-cache', '/api/analysis-intents'])('home unmount cance
   if (pendingUrl === '/api/check-video-cache') expect(requests).not.toContain('/api/analysis-intents');
 });
 
-it('unmount during summary-preset admission prevents summary dispatch', async () => {
-  const originalFetch = vi.mocked(fetch).getMockImplementation()!;
-  let finish!: (response: Response) => void;
-  let signal: AbortSignal | null | undefined;
-  vi.mocked(fetch).mockImplementation((input, options) => {
-    if (String(input) === '/api/analysis-intents') {
-      signal = options?.signal;
-      return new Promise(resolve => { finish = resolve; });
-    }
-    return originalFetch(input, options);
-  });
-  const view = render(<Workspace />);
-  fireEvent.click(await screen.findByRole('button', { name: /What are the key takeaways/ }));
-  await waitFor(() => expect(finish).toBeTypeOf('function'));
+it('asks nothing if the viewer leaves while waiting for the summary', async () => {
+  const writing = Promise.withResolvers<string | null>();
+  const { paidFetch, view } = takeawaysChat(() => writing.promise);
+  await askTakeaways();
   view.unmount();
-  await act(async () => { finish(Response.json({ flowId: 'flow' })); });
-  expect(paid).not.toHaveBeenCalled();
-  expect(signal?.aborted).toBe(true);
+  await act(async () => { writing.resolve(null); });
+  expect(paidFetch).not.toHaveBeenCalled();
 });
 
 it('home deadline reports actionable timeout and allows a new deliberate submission', async () => {

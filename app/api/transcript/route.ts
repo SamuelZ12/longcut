@@ -71,7 +71,7 @@ async function handler(request: NextRequest) {
       });
     }
 
-    const eligibility = await transcriptEligibility();
+    const eligibility = await transcriptEligibility(videoId);
     function withGuest(response: NextResponse) {
       setGuestCookies(response, eligibility.guest);
       return response;

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const state = vi.hoisted(() => ({
-  counted: false, cache: null as any, cacheError: null as any, targetedCacheError: null as any,
+  counted: false as boolean | string, used: 0, cache: null as any, cacheError: null as any, targetedCacheError: null as any,
   limiterError: null as any, limiterAllowed: true, guestError: null as any,
   profileError: null as any, usageError: null as any, saveError: null as any,
   imageBalance: null as number | null, quotaLost: false, creditError: null as any, user: null as any, authError: null as any,
@@ -30,19 +30,19 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
       if (table === 'user_videos') return { data: null, error: state.saveError };
       if (table === 'video_generations' && state.historyFailure === 'reject') throw new Error('offline');
       if (table === 'video_generations' && state.historyFailure === 'resolve') return { error: failure, data: null };
-      if (table === 'video_generations') return { data: state.counted ? { id: 'prior' } : null, error: null };
+      if (table === 'video_generations') return { data: state.counted ? { created_at: typeof state.counted === 'string' ? state.counted : new Date().toISOString() } : null, error: null };
       if (table === 'profiles') return { data: { id: 'user-1', subscription_tier: state.imageBalance === null ? 'free' : 'pro', topup_credits: 0 }, error: state.profileError };
       return { data: null, error: null };
     };
     const query: any = { then: (resolve: any, reject: any) => Promise.resolve().then(result).then(resolve, reject) };
-    for (const method of ['select', 'eq', 'gte', 'lte', 'or', 'limit']) query[method] = () => query;
+    for (const method of ['select', 'eq', 'or', 'order', 'limit']) query[method] = () => query;
     query.upsert = (...args: unknown[]) => { state.link(...args); return query; };
     query.maybeSingle = query.single = () => { single = true; return query; };
     return query;
   },
   rpc: async (name: string, params: unknown) => {
     state.rpc(name, params);
-    if (name === 'get_usage_breakdown' || name === 'get_image_usage_breakdown') return { data: [], error: state.usageError };
+    if (name === 'get_usage_breakdown' || name === 'get_image_usage_breakdown') return { data: [{ counted: state.used, cached: 0 }], error: state.usageError };
     if (name === 'consume_video_credit_atomically' || name === 'consume_image_credit_atomically') {
       const data = state.quotaLost ? { allowed: false, reason: 'LIMIT_REACHED' } : { allowed: true, generation_id: 'generation-id' };
       return { data: { ...data, base_remaining: state.imageBalance }, error: state.creditError };
@@ -129,7 +129,7 @@ const noPaidCalls = () => {
   expect(state.text).not.toHaveBeenCalled();
 };
 beforeEach(() => {
-  Object.assign(state, { counted: false, cache: null, cacheError: null, targetedCacheError: null, limiterError: null,
+  Object.assign(state, { counted: false, used: 0, cache: null, cacheError: null, targetedCacheError: null, limiterError: null,
     limiterAllowed: true, guestError: null, profileError: null, usageError: null, saveError: null,
     imageBalance: null, quotaLost: false, creditError: null, user: null, authError: null, historyFailure: '', throwConnection: false, guestUsed: false });
   vi.clearAllMocks();
@@ -916,6 +916,29 @@ it.each(['free', 'guest'])('saves and charges nothing when no model returns high
   expect(state.rpc).not.toHaveBeenCalledWith('guest_usage_server', expect.objectContaining({ p_record: true }));
   expect(state.themes).not.toHaveBeenCalled();
   expect((await topics(request('generate-topics'))).status).toBe(502);
+});
+
+describe('a video this person already paid for, with no allowance left', () => {
+  beforeEach(() => { Object.assign(state, { user: { id: 'user-1' }, used: 3 }); });
+  const charged = () => state.rpc.mock.calls.some(([name]) => name === 'consume_video_credit_atomically');
+
+  it.each([['this period', true], ['an earlier period', '2020-01-01T00:00:00Z']])('gets its missing summary and highlights when counted in %s', async (_, counted) => {
+    state.counted = counted;
+    state.text.mockResolvedValue(JSON.stringify([0, 1, 2, 3].map(i => ({ label: `Idea ${i}`, insight: 'Details', timestamps: ['00:01'] }))));
+    expect((await summary(request('generate-summary'))).status).toBe(200);
+    // Highlights saved as filler have to be made again.
+    state.cache = { id: 'saved', title: 'Test', transcript: payload.transcript, topics: [{ title: 'Part 1' }] };
+    expect((await analysis(request('video-analysis'))).status).toBe(200);
+    state.cache = { ...state.cache, topics: [{ title: 'A highlight' }] };
+    expect((await analysis(request('video-analysis'))).status).toBe(200);
+    expect(state.topics).toHaveBeenCalledOnce();
+    expect(charged()).toBe(false);
+  });
+  it('does not open other videos', async () => {
+    expect((await summary(request('generate-summary'))).status).toBe(403);
+    expect((await transcript(request('transcript'))).status).toBe(403);
+    noPaidCalls();
+  });
 });
 
 describe.each([
