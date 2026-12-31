@@ -2,7 +2,8 @@ import { setImmediate as realSetImmediate } from 'node:timers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
-const mocks = vi.hoisted(() => ({ rpc: vi.fn() }));
+const mocks = vi.hoisted(() => ({ rpc: vi.fn(), after: vi.fn() }));
+vi.mock('next/server', async original => ({ ...await original<typeof import('next/server')>(), after: mocks.after }));
 vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: mocks.rpc }) }));
 // Node's promise timers bypass Vitest's clock. Preserve cancellable delay semantics
 // while scheduling through the fakeable global timer; leave cache logic untouched.
@@ -182,11 +183,16 @@ describe('reuseTranscript deadlines and cancellation', () => {
       signal = work;
       return new Promise<NextResponse>(resolve => { setTimeout(() => resolve(NextResponse.json(payload())), 5000); });
     });
+    mocks.after.mockReset();
     observe(reuseTranscript(request({}, controller.signal), runFresh));
     await flush(); controller.abort(); await flush();
+    // Cloudflare keeps only this promise alive now, so it must last until the captions are shared.
+    const alive = observe(mocks.after.mock.calls[0][0]);
     expect(signal?.aborted).toBe(false);
-    expect(named('finish')).toHaveLength(0);
+    await flush();
+    expect([alive.settled, named('finish').length]).toEqual([false, 0]);
     await advance(5000);
+    expect(alive.settled).toBe(true);
     expect(named('finish')[0].args).toMatchObject({ p_payload: { transcript: payload().transcript }, p_uncertain: false });
     expect(runFresh).toHaveBeenCalledOnce();
   });
