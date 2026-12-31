@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
+import { NotesPanel } from '@/components/notes-panel';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { useVideoNotes } from '@/lib/hooks/use-video-notes';
 
 const post = vi.hoisted(() => vi.fn());
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
-vi.mock('@/lib/csrf-client', () => ({ csrfFetch: { post } }));
+vi.mock('@/lib/csrf-client', () => ({ csrfFetch: { post, get: (url: string) => fetch(url) } }));
 beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -42,4 +44,21 @@ it('tells the page which video its first note saved', async () => {
   await act(() => result.current.onSaveNote(draft));
   expect(onVideoSaved).toHaveBeenCalledWith('row');
   expect(result.current.notes).toHaveLength(1);
+});
+it('says that saved notes could not be loaded, and loads them on request', async () => {
+  const saved = { ...draft, id: 'saved', createdAt: '2026-12-01T00:00:00Z' };
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ message: 'Too many requests. Please try again in 8 seconds.' }, { status: 429 }))
+    .mockResolvedValue(Response.json({ notes: [saved] }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  function Panel() {
+    const notes = useVideoNotes({ videoId: 'abcdefghijk', userId: 'viewer', requestSignIn: vi.fn() });
+    return <TooltipProvider><NotesPanel {...notes} onTimestampClick={vi.fn()} onAddNote={vi.fn()} /></TooltipProvider>;
+  }
+  render(<Panel />);
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Couldn't load your saved notes.*8 seconds/);
+  expect(screen.queryByText(/Your saved notes will appear here/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Add Note' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await screen.findByText('A thought');
+  expect(screen.queryByRole('alert')).toBeNull();
 });

@@ -121,7 +121,7 @@ it('checks the same viewer for authentication, rate limiting, and the database f
   const response = await GET(request('?videoId=' + videoId));
   expect(response.status).toBe(200);
   expect(db.auth).toHaveBeenCalledTimes(1);
-  expect(db.limiter).toHaveBeenCalledWith('ratelimit:/api/notes:user:viewer', 'user:viewer', 3600000, 20, true);
+  expect(db.limiter).toHaveBeenCalledWith('ratelimit:/api/notes:user:viewer', 'user:viewer', 60000, 60, true);
   expect(db.eq).toHaveBeenCalledWith('user_id', 'viewer');
 });
 
@@ -157,4 +157,18 @@ it.each(['DELETE', 'POST'])('checks the actual byte count for %s when the size h
   expect(action).not.toHaveBeenCalled();
   expect(await (await handle(request('', method, '😊'))).json()).toBe('😊');
   expect(action).toHaveBeenCalledOnce();
+});
+
+it('lets a busy hour of notes through', async () => {
+  const used = new Map<string, number>();
+  db.limiter.mockImplementation(async (key: string, _: string, windowMs: number, max: number) => {
+    const count = (used.get(key) ?? 0) + 1;
+    used.set(key, count);
+    // Two actions a minute: only a limit longer than a minute can add up.
+    return { allowed: (windowMs > 60_000 ? count : 2) <= max, remaining: 0, resetAt: new Date() };
+  });
+  for (let i = 0; i < 60; i++) {
+    expect((await POST(request('', 'POST', { youtubeId, source: 'custom', text: 'Thought' }))).status).toBe(201);
+    expect((await GET(request('?youtubeId=' + youtubeId))).status).toBe(200);
+  }
 });

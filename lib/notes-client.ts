@@ -2,18 +2,18 @@ import { trimmed } from '@/lib/fields';
 import { csrfFetch } from '@/lib/csrf-client';
 import type { Note, NoteInput, NoteWithVideo } from '@/lib/types';
 
-async function list<T>(url: string, message: string): Promise<T[]> {
+async function list<T>(url: string): Promise<T[]> {
   const response = await csrfFetch.get(url);
-  if (!response.ok) throw new Error(message, { cause: response.status });
+  await check(response);
   return (await response.json()).notes || [];
 }
 
 export function fetchNotes({ youtubeId }: { youtubeId: string }) {
-  return list<Note>(`/api/notes?${new URLSearchParams({ youtubeId })}`, 'Failed to fetch notes');
+  return list<Note>(`/api/notes?${new URLSearchParams({ youtubeId })}`);
 }
 
 export function fetchAllNotes() {
-  return list<NoteWithVideo>('/api/notes/all', 'Failed to fetch all notes');
+  return list<NoteWithVideo>('/api/notes/all');
 }
 
 /** A refusal whose message tells the viewer why. */
@@ -23,11 +23,11 @@ const refusals: Record<number, string> = {
   400: 'A note can have up to 5,000 characters.', 401: 'Sign in again first.', 409: 'You have switched to another account.',
 };
 
-async function check(response: Response, fallback = 'Something went wrong. Please try again.') {
+async function check(response: Response) {
   if (response.ok) return;
   const body = await response.json().catch(() => null);
   const explained = [429, 502].includes(response.status) && (body?.message || body?.error);
-  throw new NoteError(refusals[response.status] ?? (explained || fallback));
+  throw new NoteError(refusals[response.status] ?? (explained || 'Something went wrong. Please try again.'), { cause: response.status });
 }
 
 export async function saveNote(payload: NoteInput & { youtubeId: string; videoId?: string; expectedUserId?: string; captionLanguage?: string }): Promise<Note> {

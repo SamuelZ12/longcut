@@ -11,6 +11,9 @@ import { cn, formatShortDate } from "@/lib/utils";
 
 interface NotesPanelProps {
   notes?: Note[];
+  /** Why the saved notes could not be loaded. They still exist. */
+  notesLoadError?: string;
+  onReloadNotes?: () => void;
   onDeleteNote: (noteId: string) => Promise<void>;
   editingNote?: NoteInput | null;
   onSaveEditingNote: (note: NoteInput) => Promise<void> | void;
@@ -23,6 +26,8 @@ interface NotesPanelProps {
 
 export function NotesPanel({
   notes = [],
+  notesLoadError,
+  onReloadNotes,
   onDeleteNote,
   editingNote,
   onSaveEditingNote,
@@ -54,7 +59,14 @@ export function NotesPanel({
     );
   }
 
-  if (!notes.length && !editingNote) {
+  const loadError = notesLoadError && (
+    <div role="alert" className="flex flex-col items-center gap-3 rounded-xl bg-muted/60 p-4 text-center text-sm text-muted-foreground">
+      <p>Couldn&apos;t load your saved notes. {notesLoadError}</p>
+      <Button size="sm" variant="outline" onClick={onReloadNotes}>Try again</Button>
+    </div>
+  );
+
+  if (!notes.length && !editingNote && !loadError) {
     return (
       <div className="h-full flex flex-col items-center justify-center text-sm text-muted-foreground px-6 text-center gap-4">
         <p>Your saved notes will appear here. Highlight transcript or chat text to take a note.</p>
@@ -87,6 +99,8 @@ export function NotesPanel({
         {editingNote && (
           <NoteEditor {...editingNote} currentTime={currentTime} onSave={onSaveEditingNote} />
         )}
+
+        {loadError}
 
         {/* Saved Notes - grouped by source */}
         {groupedNotes.map(([source, sourceNotes]) => (

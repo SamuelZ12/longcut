@@ -10,24 +10,35 @@ export function useVideoNotes({ videoId, videoDbId, userId, captionLanguage, req
   onVideoSaved?: (videoDbId: string) => void;
 }) {
   const [notes, setNotes] = useState<Note[]>([]);
+  const [loadError, setLoadError] = useState<string>();
   const [editingNote, setEditingNote] = useState<NoteInput | null>(null);
 
   // Reset before another account can see the previous viewer's notes. Only
   // merge untouched rows if a save or delete finished during the initial read.
   const noteChanges = useRef<Set<string> | null>(null);
+  const loadNotes = useCallback(async (youtubeId: string) => {
+    const changed = noteChanges.current;
+    setLoadError(undefined);
+    try {
+      const rows = await fetchNotes({ youtubeId });
+      if (!changed || noteChanges.current !== changed) return;
+      const untouched = rows.filter(note => !changed.has(note.id));
+      setNotes(local => [...local.filter(note => changed.has(note.id)), ...untouched]);
+    } catch (error) {
+      if (noteChanges.current !== changed) return;
+      console.error('Failed to load notes', error);
+      setLoadError(error instanceof NoteError ? error.message : 'Check your connection and try again.');
+    }
+  }, []);
   useLayoutEffect(() => {
     setNotes([]);
+    setLoadError(undefined);
     setEditingNote(null);
     if (!videoId || !userId) return;
-    const changed = new Set<string>();
-    noteChanges.current = changed;
-    fetchNotes({ youtubeId: videoId }).then(rows => {
-      if (noteChanges.current !== changed) return;
-      const untouched = rows.filter(note => !changed.has(note.id));
-      setNotes(local => [...local, ...untouched]);
-    }).catch(error => console.error('Failed to load notes', error));
+    noteChanges.current = new Set<string>();
+    void loadNotes(videoId);
     return () => { noteChanges.current = null; };
-  }, [videoId, userId]);
+  }, [videoId, userId, loadNotes]);
 
   const changeNote = useCallback(async <T>(
     action: 'save' | 'delete', request: Promise<T>, apply: (value: T, changes: Set<string>) => void,
@@ -68,7 +79,8 @@ export function useVideoNotes({ videoId, videoDbId, userId, captionLanguage, req
   }
 
   return {
-    notes, editingNote, onSaveNote, onDeleteNote,
+    notes, notesLoadError: loadError, onReloadNotes: () => { if (videoId) void loadNotes(videoId); },
+    editingNote, onSaveNote, onDeleteNote,
     onTakeNoteFromSelection: userId ? setEditingNote : requestSignIn,
     onSaveEditingNote: (note: NoteInput) =>
       onSaveNote(note, () => setEditingNote(current => current === editingNote ? null : current)),

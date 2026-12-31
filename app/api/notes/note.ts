@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { apiError } from '@/lib/api-error';
+import { RATE_LIMITS } from '@/lib/rate-limiter';
 import { withUser } from '@/lib/security-middleware';
 import { formatValidationError } from '@/lib/validation';
 import type { Note } from '@/lib/types';
@@ -34,5 +35,5 @@ export function noteRoute(action: string, handler: Parameters<typeof withUser>[0
       console.error(message, error);
       return apiError(500, message);
     }
-  });
+  }, { rateLimit: RATE_LIMITS.API_GENERAL });
 }
