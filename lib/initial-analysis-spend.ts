@@ -11,7 +11,9 @@ import { setGuestCookies } from '@/lib/guest-usage';
 import { DependencyUnavailableError, dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
 import { awaitWithSignal } from '@/lib/promise-utils';
 import { isUuidV4 } from '@/lib/request-identity';
-import { isFiller } from '@/lib/topic-utils';
+import { isFiller, sameCaptions } from '@/lib/topic-utils';
+import { hasCaptions } from '@/lib/validation';
+import { cachedAnalysis, findAnalysis } from '@/lib/video-cache';
 import { extractVideoId } from '@/lib/utils';
 import { assertInitialAIAdmission, initialAIContext, type AnalysisFlow } from '@/lib/initial-ai-context';
 
@@ -45,7 +47,17 @@ async function eligible(videoId: string): Promise<AnalysisFlow['identity']> {
   const identity = await transcriptEligibility(videoId);
   if (identity.allowed) return identity;
   if (identity.requiresAuth) throw signInRequired();
-  throw new IntentError(403, 'ANALYSIS_ELIGIBILITY_REQUIRED', identity.message, identity.resetAt);
+  throw overAllowance(identity);
+}
+
+function overAllowance({ message, resetAt }: { message: string; resetAt?: string }) {
+  return new IntentError(403, 'ANALYSIS_ELIGIBILITY_REQUIRED', message, resetAt);
+}
+
+// Past the limit, a paid video ID must not carry another video's captions.
+async function hasOwnCaptions(videoId: string, transcript: unknown) {
+  const row = await findAnalysis(await createClient(), videoId);
+  return !!row && hasCaptions(transcript) && sameCaptions(transcript, cachedAnalysis(row).transcript);
 }
 
 export async function createInitialAnalysisFlow(videoId: unknown, signal?: AbortSignal): Promise<NextResponse> {
@@ -176,7 +188,7 @@ export function initialThemeDiscovery<T>(work: () => Promise<T>): Promise<T> {
 }
 
 export function hasSavedHighlights(topics: unknown) {
-  return Array.isArray(topics) && !isFiller(topics) && topics.some(topic => topic && typeof topic === 'object' && !Array.isArray(topic));
+  return Array.isArray(topics) && topics.some(topic => topic && typeof topic === 'object' && !Array.isArray(topic));
 }
 
 // The saved row can change between admission and generation.
@@ -201,14 +213,17 @@ export function withInitialAnalysis(name: Exclude<Operation, 'themes'>,
       // Only server-proven existing analyses may use the pre-existing explicit cached/theme path.
       if (options.allowCachedAnalysis && !flowId && typeof body.videoId === 'string' && !body.forceRegenerate) {
         const client = await createClient();
-        const { data } = checked(await client.from('video_analyses').select('topics').eq('youtube_id', body.videoId).maybeSingle(), 'video-cache');
-        if (hasSavedHighlights(data?.topics)) return await handler(request);
+        const { data } = checked(await client.from('video_analyses').select('topics,created_at').eq('youtube_id', body.videoId).maybeSingle(), 'video-cache');
+        if (hasSavedHighlights(data?.topics) && !isFiller(data?.topics, data?.created_at)) return await handler(request);
       }
       if (!isUuidV4(flowId) || typeof videoId !== 'string' || !/^[\w-]{11}$/.test(videoId)
         || (body.videoId && body.videoId !== videoId) || (body.url && extractVideoId(body.url) !== videoId)) {
         throw missingIntent();
       }
       const identity = await eligible(videoId);
+      if (identity.overLimit && name !== 'transcript' && !await hasOwnCaptions(videoId, body.transcript)) {
+        throw overAllowance(identity.overLimit);
+      }
       // Reuse avoids a fresh operation claim, but must still prove capability ownership
       // before touching shared coordination (a forged flow must not strand a lease).
       if (options.reuse) {

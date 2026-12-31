@@ -116,16 +116,19 @@ async function handler(req: NextRequest) {
     let charge: GenerationDecision | undefined;
     if (user && !hasUnlimitedVideoAllowance(user)) {
       const decision = await canGenerateVideo(user.id, { client });
-      // Recording a new video's credit repeats this check, so it only matters here for a saved video or at the limit.
-      const paid = cached || !decision.allowed ? await lastPaidFor(client, user.id, videoId, row?.id) : null;
-      if (!decision.allowed && !paid) return denied(decision);
-      if (decision.allowed && (!paid || paid < decision.stats.periodStart)) charge = decision;
+      // Recording a new video's credit repeats this check within the period.
+      const replacesFiller = !!row?.filler;
+      const paid = cached || replacesFiller || !decision.allowed ? await lastPaidFor(user.id, videoId, row?.id) : null;
+      // Past the limit, a paid video can get what it is missing, but not a second set of highlights.
+      const redo = input.forceRegenerate && hasSavedHighlights(row?.topics);
+      if (!decision.allowed && (!paid || redo)) return denied(decision);
+      if (decision.allowed && (!paid || (paid < decision.stats.periodStart && !replacesFiller))) charge = decision;
     }
 
     async function recordUsage(videoAnalysisId: string) {
       if (!charge || !user) return;
       const credit = await consumeVideoCreditAtomic({
-        userId: user.id, youtubeId: videoId, client, statsSnapshot: charge.stats, videoAnalysisId,
+        userId: user.id, youtubeId: videoId, statsSnapshot: charge.stats, videoAnalysisId,
       });
       if (credit.limitReached) return denied({
         ...charge, reason: 'LIMIT_REACHED', stats: { ...charge.stats, totalRemaining: 0 },

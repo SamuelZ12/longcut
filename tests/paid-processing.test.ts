@@ -2,13 +2,40 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const state = vi.hoisted(() => ({
-  counted: false as boolean | string, used: 0, cache: null as any, cacheError: null as any, targetedCacheError: null as any,
+  counted: false as boolean | string, generations: [] as Record<string, unknown>[], used: 0, cache: null as any, cacheError: null as any, targetedCacheError: null as any,
   limiterError: null as any, limiterAllowed: true, guestError: null as any,
   profileError: null as any, profile: null as any, usageError: null as any, saveError: null as any,
   imageBalance: null as number | null, quotaLost: false, creditError: null as any, user: null as any, authError: null as any,
   historyFailure: '' as string, throwConnection: false, guestUsed: false,
   link: vi.fn(), upstream: vi.fn(), topics: vi.fn(), themes: vi.fn(), text: vi.fn(), rpc: vi.fn(),
 }));
+
+// Applies the same filters the database would, to every row in state.generations.
+function paymentHistory() {
+  const generic = { user_id: 'user-1', youtube_id: 'abcdefghijk', counted_toward_limit: true };
+  let rows: Record<string, unknown>[] = state.counted
+    ? [{ ...generic, created_at: typeof state.counted === 'string' ? state.counted : new Date().toISOString() }] : state.generations;
+  const query = {
+    select: () => query,
+    eq: (column: string, value: unknown) => { rows = rows.filter(row => row[column] === value); return query; },
+    or: (filter: string) => {
+      const any = filter.split(',').map(part => part.split('.eq.'));
+      rows = rows.filter(row => any.some(([column, value]) => row[column] === value));
+      return query;
+    },
+    order: (column: string, { ascending }: { ascending: boolean }) => {
+      rows = [...rows].sort((a, b) => String(a[column]).localeCompare(String(b[column])) * (ascending ? 1 : -1));
+      return query;
+    },
+    limit: (count: number) => { rows = rows.slice(0, count); return query; },
+    maybeSingle: async () => {
+      if (state.historyFailure === 'reject') throw new Error('offline');
+      if (state.historyFailure === 'resolve') return { error: failure, data: null };
+      return { data: rows[0] ?? null, error: null };
+    },
+  };
+  return query;
+}
 
 vi.mock('next/headers', () => ({
   headers: async () => new Headers({ 'x-real-ip': '127.0.0.1' }),
@@ -28,9 +55,8 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
         return { data: single ? row : [], error: (single && state.targetedCacheError) || state.cacheError };
       }
       if (table === 'user_videos') return { data: null, error: state.saveError };
-      if (table === 'video_generations' && state.historyFailure === 'reject') throw new Error('offline');
-      if (table === 'video_generations' && state.historyFailure === 'resolve') return { error: failure, data: null };
-      if (table === 'video_generations') return { data: state.counted ? { created_at: typeof state.counted === 'string' ? state.counted : new Date().toISOString() } : null, error: null };
+      // Clients have no read policy on these rows in production.
+      if (table === 'video_generations') return { data: null, error: null };
       if (table === 'profiles') return { data: state.profile ?? { id: 'user-1', subscription_tier: state.imageBalance === null ? 'free' : 'pro', topup_credits: 0 }, error: state.profileError };
       return { data: null, error: null };
     };
@@ -43,15 +69,12 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   rpc: async (name: string, params: unknown) => {
     state.rpc(name, params);
     if (name === 'get_usage_breakdown' || name === 'get_image_usage_breakdown') return { data: [{ counted: state.used, cached: 0 }], error: state.usageError };
-    if (name === 'consume_video_credit_atomically' || name === 'consume_image_credit_atomically') {
-      const data = state.quotaLost ? { allowed: false, reason: 'LIMIT_REACHED' } : { allowed: true, generation_id: 'generation-id' };
-      return { data: { ...data, base_remaining: state.imageBalance }, error: state.creditError };
-    }
-    throw new Error(`Unexpected RPC ${name}`);
+    throw new Error(`Unexpected client RPC ${name}`);
   },
 }) }));
 vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
   from: (table: string) => {
+    if (table === 'video_generations') return paymentHistory();
     let values: unknown;
     const filters: unknown[] = [];
     const query: any = {
@@ -70,6 +93,10 @@ vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
       data: { allowed: state.limiterAllowed, remaining: 2, reset_at: new Date().toISOString(), retry_after: 60 },
       error: state.limiterError,
     };
+    if (name === 'consume_video_credit_atomically' || name === 'consume_image_credit_atomically') {
+      const data = state.quotaLost ? { allowed: false, reason: 'LIMIT_REACHED' } : { allowed: true, generation_id: 'generation-id' };
+      return { data: { ...data, base_remaining: state.imageBalance }, error: state.creditError };
+    }
     if (name === 'insert_video_analysis_server') return { data: 'saved-id', error: state.saveError };
     if (name === 'guest_usage_server') return { data: state.guestUsed || args.p_record, error: state.guestError };
     if (name === 'reserve_transcript_spend') return { data: { allowed: true, reservation_id: 'test-reservation' }, error: null };
@@ -134,7 +161,7 @@ const noPaidCalls = () => {
   expect(state.text).not.toHaveBeenCalled();
 };
 beforeEach(() => {
-  Object.assign(state, { counted: false, used: 0, cache: null, cacheError: null, targetedCacheError: null, limiterError: null,
+  Object.assign(state, { counted: false, generations: [], used: 0, cache: null, cacheError: null, targetedCacheError: null, limiterError: null,
     limiterAllowed: true, guestError: null, profileError: null, profile: null, usageError: null, saveError: null,
     imageBalance: null, quotaLost: false, creditError: null, user: null, authError: null, historyFailure: '', throwConnection: false, guestUsed: false });
   vi.clearAllMocks();
@@ -955,19 +982,56 @@ describe('limit messages', () => {
 
 describe('a video this person already paid for, with no allowance left', () => {
   beforeEach(() => { Object.assign(state, { user: { id: 'user-1' }, used: 3 }); });
+  const saved = { id: 'saved', title: 'Test', transcript: payload.transcript, topics: [{ title: 'A highlight' }] };
+  const takeaways = JSON.stringify([0, 1, 2, 3].map(i => ({ label: `Idea ${i}`, insight: 'Details', timestamps: ['00:01'] })));
   const charged = () => state.rpc.mock.calls.some(([name]) => name === 'consume_video_credit_atomically');
 
   it.each([['this period', true], ['an earlier period', '2020-01-01T00:00:00Z']])('gets its missing summary and highlights when counted in %s', async (_, counted) => {
     state.counted = counted;
-    state.text.mockResolvedValue(JSON.stringify([0, 1, 2, 3].map(i => ({ label: `Idea ${i}`, insight: 'Details', timestamps: ['00:01'] }))));
+    state.cache = { ...saved, topics: [{ title: 'Highlights from 00:00-05:00' }] };
+    state.text.mockResolvedValue(takeaways);
     expect((await summary(request('generate-summary'))).status).toBe(200);
     // Highlights saved as filler have to be made again.
-    state.cache = { id: 'saved', title: 'Test', transcript: payload.transcript, topics: [{ title: 'Part 1' }] };
     expect((await analysis(request('video-analysis'))).status).toBe(200);
     state.cache = { ...state.cache, topics: [{ title: 'A highlight' }] };
     expect((await analysis(request('video-analysis'))).status).toBe(200);
     expect(state.topics).toHaveBeenCalledOnce();
     expect(charged()).toBe(false);
+  });
+  const payment = { user_id: 'user-1', youtube_id: payload.videoId, video_id: 'saved', counted_toward_limit: true, created_at: '2026-10-01T00:00:00Z' };
+  it.each([
+    ['this person and this video', payment, 200],
+    ['this video under its database ID', { ...payment, youtube_id: 'other' }, 200],
+    ['someone else', { ...payment, user_id: 'user-2' }, 429],
+    ['another video', { ...payment, youtube_id: 'other', video_id: 'other' }, 429],
+    ['a view that was not counted', { ...payment, counted_toward_limit: false }, 429],
+  ])('accepts only their own payment for it: %s', async (_, generation, status) => {
+    state.generations = [generation];
+    state.cache = saved;
+    const opening = request('video-analysis');
+    opening.headers.delete('x-analysis-flow');
+    expect((await analysis(opening)).status).toBe(status);
+    const { lastPaidFor } = await import('@/lib/paid-video');
+    expect(!!await lastPaidFor('user-1', payload.videoId, 'saved')).toBe(status === 200);
+  });
+  it.each([
+    ['its own captions', payload.transcript, saved, 200],
+    ["another video's captions", [{ text: 'Something else.', start: 0, duration: 10 }], saved, 403],
+    ['a deleted video', payload.transcript, null, 403],
+  ])('makes the missing summary only from the saved captions: %s', async (_, captions, row, status) => {
+    Object.assign(state, { counted: true, cache: row });
+    state.text.mockResolvedValue(takeaways);
+    expect((await summary(request('generate-summary', { ...payload, transcript: captions }))).status).toBe(status);
+    expect(state.text).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+  it('does not make real highlights a second time', async () => {
+    Object.assign(state, { counted: true, cache: saved });
+    const again = { ...payload, forceRegenerate: true };
+    expect((await analysis(request('video-analysis', again))).status).toBe(429);
+    noPaidCalls();
+    // With allowance left, it still works.
+    state.used = 0;
+    expect((await analysis(request('video-analysis', again))).status).toBe(200);
   });
   it('does not open other videos', async () => {
     expect((await summary(request('generate-summary'))).status).toBe(403);
@@ -977,10 +1041,10 @@ describe('a video this person already paid for, with no allowance left', () => {
 });
 
 describe.each([
-  ['current', ['Highlights from 00:05-09:09', 'Highlights from 09:09-125:40']], ['older', ['Part 1', 'Part 2']],
+  ['current', ['Highlights from 00:05-09:09', 'Highlights from 09:09-125:40']], ['older', ['Part 1', 'Part 2']], ['oldest', ['Full Video']],
 ])('filler highlights saved in the %s format', (_, titles) => {
   beforeEach(() => {
-    state.cache = { id: 'saved', youtube_id: payload.videoId, title: 'Test', transcript: payload.transcript,
+    state.cache = { id: 'saved', youtube_id: payload.videoId, title: 'Test', transcript: payload.transcript, created_at: '2026-04-01T23:00:00Z',
       topics: titles.map(title => ({ title, segments: [{ startSegmentIdx: 0, endSegmentIdx: 0 }] })) };
   });
   it('are not shown on the video or its public page', async () => {
@@ -996,6 +1060,12 @@ describe.each([
     expect(response.status).toBe(409);
     noPaidCalls();
   });
+  it('are replaced for free if this person ever paid for the video', async () => {
+    Object.assign(state, { user: { id: 'user-1' }, counted: '2020-01-01T00:00:00Z' });
+    expect((await analysis(request('video-analysis'))).status).toBe(200);
+    expect(state.topics).toHaveBeenCalledOnce();
+    expect(spent()).not.toContain('consume_video_credit_atomically');
+  });
   it('are replaced by real ones, which count as usual', async () => {
     state.user = { id: 'user-1' };
     expect((await analysis(request('video-analysis'))).status).toBe(200);
@@ -1005,6 +1075,11 @@ describe.each([
     expect(state.rpc).toHaveBeenCalledWith('update video_analyses', { values: { topics: [] },
       filters: [['youtube_id', payload.videoId], ['topics->0->>title', titles[0]]] });
   });
+});
+
+it.each([['Part 1', 'Part 2'], ['Full Video']])('keeps %s as a real title on a newer video', async (...titles) => {
+  state.cache = { id: 'saved', title: 'Test', transcript: payload.transcript, created_at: '2026-04-02T00:00:00Z', topics: titles.map(title => ({ title })) };
+  expect((await (await cache(request('check-video-cache'))).json()).topics).toHaveLength(titles.length);
 });
 
 it('keeps real highlights that merely mention a range', async () => {
