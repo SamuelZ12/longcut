@@ -1228,3 +1228,33 @@ it('offers no retry for highlights that need other captions', async () => {
   await waitFor(() => expect(screen.getByTestId('highlight-error').textContent).toContain('Switch back to Spanish.'));
   expect(screen.getByTestId('can-generate').textContent).toBe('false');
 });
+
+it('keeps the conversation through one 503, and Try again lets it go on', async () => {
+  Object.assign(state, { cacheStatus: 200, cache: cached(), realTabs: true });
+  Element.prototype.scrollTo = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let status = 200;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/chat'
+    ? Response.json(status === 200 ? { content: 'An answer' } : { error: 'x' }, { status }) : original(input, options));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Chat' }));
+  const ask = (question: string) => {
+    const box = screen.getByPlaceholderText('Ask about the video...');
+    fireEvent.change(box, { target: { value: question } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+  };
+  ask('First question');
+  await screen.findByText('An answer');
+  status = 503;
+  ask('Second question');
+  await screen.findByRole('heading', { name: 'Service temporarily unavailable' });
+  expect(screen.getByText('First question')).toBeTruthy();
+  expect(screen.getByText('An answer')).toBeTruthy();
+  status = 200;
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Service temporarily unavailable' })).toBeNull());
+  expect(screen.getByText('First question')).toBeTruthy();
+  // Chat was already trying the second question again.
+  await waitFor(() => expect(screen.getAllByText('An answer')).toHaveLength(2), { timeout: 6000 });
+});

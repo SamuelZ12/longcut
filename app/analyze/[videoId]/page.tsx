@@ -705,6 +705,21 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     };
   }, [videoId, transcript.length, pageState]);
 
+  // After an outage the captions, chat and drafts on screen are still good. Only an unfinished summary starts again.
+  async function resume() {
+    const id = videoId;
+    if (!id) return;
+    paidWorkBlocked.current = false;
+    setError('');
+    if (summary || needsAnalysisIntent) return;
+    const { signal } = abortManager.current.createController('resume', 20_000);
+    try {
+      startSummary({ videoId: id, flowId: await requestAnalysisIntent(id, signal) }, transcript, videoInfo);
+    } catch (error) {
+      if (!signal.aborted) toast.error('The summary could not be written', { description: errorMessage(error) });
+    }
+  }
+
   async function selectLanguage(code: string | null) {
     if (!code || !videoInfo?.availableLanguages?.includes(code)) return handleLanguageChange(code);
     // Ask first. A refusal then leaves the video, captions and chat as they are.
@@ -777,7 +792,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         </section>
       );
     }
-    if (error === SERVICE_UNAVAILABLE_MESSAGE) return <ServiceUnavailable onRetry={retry} />;
+    if (error === SERVICE_UNAVAILABLE_MESSAGE) return <ServiceUnavailable onRetry={transcript.length ? resume : retry} />;
     if (needsAnalysisIntent && !error) {
       const [title, action] = transcript.length
         ? ['Summary not generated yet', 'Generate missing summary']
@@ -918,7 +933,6 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
                   videoTitle={videoInfo?.title}
                   videoInfo={videoInfo}
                   showChatTab={summary !== undefined}
-                  paidWorkUnavailable={error === SERVICE_UNAVAILABLE_MESSAGE}
                   cachedSuggestedQuestions={video.questions ?? video.storedQuestions}
                   {...noteActions}
                   viewerId={userId}
