@@ -154,3 +154,10 @@ it('does not continually scroll or ignore the reader when a tall caption is alre
   expect(viewport.scrollTo).not.toHaveBeenCalled();
   expect(screen.getByText('Jump to Current')).toBeTruthy();
 });
+
+it.each(["don't", 'don’t', '“know”'])('finds %s whichever quotes the captions use', query => {
+  const view = render(<TranscriptViewer {...options} transcript={[{ text: `I don't "know"`, start: 0, duration: 6 }]} />);
+  fireEvent.click(view.container.querySelector('.lucide-search')!.closest('button')!);
+  fireEvent.change(screen.getByPlaceholderText('Search transcript...'), { target: { value: query } });
+  expect(screen.getByText('1/1')).toBeTruthy();
+});

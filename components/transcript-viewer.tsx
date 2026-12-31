@@ -36,13 +36,16 @@ interface TranscriptViewerProps {
 
 type Match = { index: number; from: number; to: number };
 
+// iPhones type curly quotes and captions use straight ones. The length stays the same, so matches keep their place.
+const searchable = (text: string) => text.toLowerCase().replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"');
+
 function search(transcript: TranscriptSegment[], query: string) {
   const matches: Match[] = [];
   const rows = new Map<number, Match[]>();
   if (!query.trim()) return { matches, rows };
-  const needle = query.toLowerCase();
+  const needle = searchable(query);
   transcript.forEach(({ text }, index) => {
-    const line = text.toLowerCase();
+    const line = searchable(text);
     for (let from = line.indexOf(needle); from !== -1; from = line.indexOf(needle, from + 1)) {
       const match = { index, from, to: from + needle.length };
       const row = rows.get(index) ?? [];
