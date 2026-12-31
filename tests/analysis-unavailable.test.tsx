@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
   persist: null as null | ((options?: RequestInit, url?: string, body?: any) => Promise<Response>),
   search: new URLSearchParams(), user: null as null | { id: string },
 }));
-vi.mock('sonner', () => ({ toast: { error: state.reportError, success: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: state.reportError, success: vi.fn(), loading: vi.fn(), dismiss: vi.fn() } }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ videoId: state.videoId }), useSearchParams: () => state.search,
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
@@ -998,10 +998,19 @@ it.each([['en', 'English'], ['fr', 'French']])('goes back to the video when the 
   state.cacheStatus = 200;
   state.cache = { ...cached(), videoInfo: { ...cached().videoInfo, language: 'es', availableLanguages: ['es', 'en', 'fr'] } };
   state.transcriptError = { status: 404, body: { code: 'TRANSCRIPT_UNAVAILABLE' } };
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    // Slow enough for the page to redraw while it waits.
+    if (input === '/api/transcript') await new Promise(resolve => setTimeout(resolve, 20));
+    return original(input, init);
+  });
   render(<AnalyzePage />);
+  const workspace = await screen.findByText('Transcript workspace');
   fireEvent.click(await screen.findByRole('button', { name: name + ' track' }));
   await waitFor(() => expect(state.reportError).toHaveBeenCalledWith(`Couldn't switch to ${name}`, expect.anything()));
-  await screen.findByText('Transcript workspace');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  // The same element: the chat inside it was never cleared.
+  expect(workspace.isConnected).toBe(true);
   expect(screen.getByTestId('cached-language').textContent).toBe('es');
   state.transcriptError = null;
   fireEvent.click(screen.getByRole('button', { name: name + ' track' }));
@@ -1278,4 +1287,30 @@ it.each([['fr', 0], ['en', 1]])('shows a kept summary only with captions in its 
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   expect(updates).toHaveLength(shown);
   expect(screen.queryAllByRole('button', { name: 'Generate missing summary' })).toHaveLength(1 - shown);
+});
+
+it('says why captions in another language get no summary', async () => {
+  Object.assign(state, { cacheStatus: 200, cache: { ...cached(), videoInfo: { ...cached().videoInfo, language: 'es', availableLanguages: ['es', 'fr'] } } });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/generate-summary'
+    ? Response.json({ error: 'It counts as a new one.' }, { status: 403 }) : original(input, options));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'French track' }));
+  await waitFor(() => expect(state.reportError).toHaveBeenCalledWith('No summary for these captions', { description: 'It counts as a new one.' }));
+  expect(screen.getByText('Transcript workspace')).toBeTruthy();
+});
+
+it('sends the caption receipt with the summary and highlight requests', async () => {
+  state.cacheStatus = 200;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/transcript'
+    ? Response.json({ transcript, language: 'en', captionReceipt: 'signed' }) : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(state.paid).toHaveBeenCalledWith('/api/video-analysis'));
+  for (const path of ['/api/generate-summary', '/api/video-analysis']) {
+    const [, init] = vi.mocked(fetch).mock.calls.find(([url]) => url === path)!;
+    expect(JSON.parse(String(init?.body)).videoInfo.captionReceipt).toBe('signed');
+  }
 });

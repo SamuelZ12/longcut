@@ -102,6 +102,10 @@ function isFlattenedTranscript(transcript: TranscriptSegment[], videoInfo?: Vide
   return reference > 120 && end >= reference * 0.9 && words > 150;
 }
 
+class TranscriptError extends Error {
+  constructor(message: string, readonly failure?: { title: string; resetAt?: string }) { super(message); }
+}
+
 async function readCache(url: string, signal: AbortSignal): Promise<CachedVideo | null> {
   const data = await fetchSavedAnalysis(url, signal);
   return data && { ...data, transcript: normalizeTranscript(data.transcript) };
@@ -344,7 +348,12 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       const response = await paidFetch('/api/generate-summary', postJson({
         transcript: captions, videoInfo: info, videoId: flow.videoId, targetLanguage: info?.language,
       }, signal, flow));
-      if (!response.ok) return;
+      if (!response.ok) {
+        // Without a reason, a refused summary looks like one that is still missing by accident.
+        const data = response.status === 403 && await response.json().catch(() => null);
+        if (data?.error) toast.error('No summary for these captions', { description: data.error });
+        return;
+      }
       const { summaryContent, receipt } = await response.json();
       signal.throwIfAborted();
       text = summaryContent || null;
@@ -354,11 +363,73 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     pendingSummary.current = work.then(() => text);
   }, [paidFetch]);
 
-  const processVideo = useCallback(async (
-    intentional = false, preferredLanguage?: string,
-    // A language switch already holds permission, and has a video to go back to.
-    switching?: { flowId?: string; onFailure: (message: string) => void },
-  ) => {
+  const loadCaptions = useCallback(async (flow: AnalysisFlow, language: string | undefined, signal: AbortSignal) => {
+    const [response, metadata] = await Promise.all([
+      paidFetch('/api/transcript', postJson({ url: normalizedUrl, lang: language }, signal, flow)).catch(error => {
+        if (paidWorkBlocked.current) throw new Error(SERVICE_UNAVAILABLE_MESSAGE);
+        if (error.name === 'AbortError') throw new Error('Transcript request timed out. Please try again.');
+        throw new Error('Network error: Unable to fetch transcript. Please ensure the server is running.');
+      }),
+      fetch('/api/video-info', postJson({ url: normalizedUrl }, signal)).catch(() => null),
+    ]);
+    signal.throwIfAborted();
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({ error: 'Unknown error' }));
+      const titles: Record<string, string> = {
+        TRANSCRIPT_SPEND_THROTTLED: 'Fresh transcript requests paused',
+        TRANSCRIPT_ELIGIBILITY_REQUIRED: data.requiresAuth ? 'Sign in to continue' : 'Video allowance required',
+        TRANSCRIPT_UNAVAILABLE: 'Captions unavailable',
+        TRANSCRIPT_DEPENDENCY_FAILURE: 'Transcript service unavailable',
+        TRANSCRIPT_UNKNOWN_UPSTREAM_ACCEPTANCE: 'Transcript request not confirmed',
+      };
+      const title = titles[data.code];
+      const resetAt = dateValue(data.resetAt);
+      throw new TranscriptError(buildApiErrorMessage(data, 'Failed to fetch transcript'), title ? { title, resetAt } : undefined);
+    }
+    const data = await response.json().catch(error => {
+      if (error?.name === 'AbortError') throw new Error('Transcript processing timed out. The video may be too long. Please try again.');
+      throw new Error('Failed to process transcript data. Please try again.');
+    });
+    signal.throwIfAborted();
+    const captions = normalizeTranscript(data.transcript);
+    const raw = metadata?.ok && await metadata.json().catch(() => null);
+    signal.throwIfAborted();
+    const info: VideoInfo = {
+      ...(raw?.title && !raw.error ? raw : getFallbackVideoInfo(flow.videoId)),
+      duration: videoLength(raw?.duration || data.videoDuration, captions),
+      language: data.language, availableLanguages: data.availableLanguages, captionReceipt: data.captionReceipt,
+    };
+    return { captions, info };
+  }, [normalizedUrl, paidFetch]);
+
+  const clearVideo = useCallback((id: string) => {
+    handleLanguageChange(null);
+    setVideo({ videoId: id, transcript: [] });
+    setNeedsAnalysisIntent(false);
+    setError('');
+    setTranscriptFailure(null);
+    setVideoDuration(0);
+    cachedHighlights.current = null;
+    baseTopics.current = [];
+    byTheme.current.clear();
+    setThemes([]);
+    setReels({ topics: [] });
+    setHighlightGenerationStartTime(null);
+    setHighlightGenerationError(null);
+    setHighlightsNeedOtherCaptions(false);
+    setCurrentTime(0);
+    setCitationHighlight(null);
+    setPlaybackCommand(null);
+    setPlayAllIndex(null);
+  }, [handleLanguageChange]);
+
+  const openCaptions = useCallback((flow: AnalysisFlow, captions: TranscriptSegment[], info: VideoInfo) => {
+    setVideo(previous => ({ ...previous, transcript: captions, videoInfo: info }));
+    setVideoDuration(Math.max(0, Number(info.duration) || 0));
+    startSummary(flow, captions, info);
+  }, [startSummary]);
+
+  const processVideo = useCallback(async (intentional = false, preferredLanguage?: string, flowId?: string) => {
     const manager = abortManager.current;
     manager.cleanup();
     // Only acquisition has a 60s deadline. Long-running AI requests have separate deadlines.
@@ -370,29 +441,12 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     try {
       const id = extractVideoId(url);
       if (!id) throw new Error('Invalid YouTube URL');
-      const submitted = switching?.flowId ?? takeAnalysisIntent(id);
+      const submitted = flowId ?? takeAnalysisIntent(id);
       highlightHandoff.current = submitted;
       pendingSummary.current = undefined;
       paidWorkBlocked.current = false;
       storeCurrentVideoForAuth(id);
-      handleLanguageChange(null);
-      setVideo({ videoId: id, transcript: [] });
-      setNeedsAnalysisIntent(false);
-      setError('');
-      setTranscriptFailure(null);
-      setVideoDuration(0);
-      cachedHighlights.current = null;
-      baseTopics.current = [];
-      byTheme.current.clear();
-      setThemes([]);
-      setReels({ topics: [] });
-      setHighlightGenerationStartTime(null);
-      setHighlightGenerationError(null);
-      setHighlightsNeedOtherCaptions(false);
-      setCurrentTime(0);
-      setCitationHighlight(null);
-      setPlaybackCommand(null);
-      setPlayAllIndex(null);
+      clearVideo(id);
 
       // Opening a link never grants permission to start paid work, including on a cache miss.
       const row = forceRegenerate ? null : await readCache(url, signal);
@@ -428,52 +482,14 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       if (cached) return startSummary(flow, cached.transcript, cached.videoInfo);
 
       setPageState('fetching');
-      const [response, metadata] = await Promise.all([
-        paidFetch('/api/transcript', postJson({ url, lang: preferredLanguage }, signal, flow)).catch(error => {
-          if (paidWorkBlocked.current) throw new Error(SERVICE_UNAVAILABLE_MESSAGE);
-          if (error.name === 'AbortError') throw new Error('Transcript request timed out. Please try again.');
-          throw new Error('Network error: Unable to fetch transcript. Please ensure the server is running.');
-        }),
-        fetch('/api/video-info', postJson({ url }, signal)).catch(() => null),
-      ]);
-      signal.throwIfAborted();
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({ error: 'Unknown error' }));
-        const titles: Record<string, string> = {
-          TRANSCRIPT_SPEND_THROTTLED: 'Fresh transcript requests paused',
-          TRANSCRIPT_ELIGIBILITY_REQUIRED: data.requiresAuth ? 'Sign in to continue' : 'Video allowance required',
-          TRANSCRIPT_UNAVAILABLE: 'Captions unavailable',
-          TRANSCRIPT_DEPENDENCY_FAILURE: 'Transcript service unavailable',
-          TRANSCRIPT_UNKNOWN_UPSTREAM_ACCEPTANCE: 'Transcript request not confirmed',
-        };
-        const title = titles[data.code];
-        const resetAt = dateValue(data.resetAt);
-        if (title) setTranscriptFailure({ title, resetAt });
-        throw new Error(buildApiErrorMessage(data, 'Failed to fetch transcript'));
-      }
-      const data = await response.json().catch(error => {
-        if (error?.name === 'AbortError') throw new Error('Transcript processing timed out. The video may be too long. Please try again.');
-        throw new Error('Failed to process transcript data. Please try again.');
-      });
-      signal.throwIfAborted();
-      const captions = normalizeTranscript(data.transcript);
-      setVideo(previous => ({ ...previous, transcript: captions }));
-      const raw = metadata?.ok && await metadata.json().catch(() => null);
-      signal.throwIfAborted();
-      const info: VideoInfo = {
-        ...(raw?.title && !raw.error ? raw : getFallbackVideoInfo(id)),
-        duration: videoLength(raw?.duration || data.videoDuration, captions),
-        language: data.language, availableLanguages: data.availableLanguages, captionReceipt: data.captionReceipt,
-      };
-      setVideo(previous => ({ ...previous, videoInfo: info }));
-      setVideoDuration(Math.max(0, Number(info.duration) || 0));
-
-      startSummary(flow, captions, info);
+      const { captions, info } = await loadCaptions(flow, preferredLanguage, signal);
+      openCaptions(flow, captions, info);
     } catch (error) {
       if (activeInitialization.current !== controller) return;
       if (signal.aborted && signal.reason?.name !== 'TimeoutError') return;
       const message = signal.aborted ? signal.reason.message : error instanceof Error && error.message;
-      (switching?.onFailure ?? setError)(normalizeErrorMessage(message, 'An error occurred'));
+      if (error instanceof TranscriptError) setTranscriptFailure(error.failure ?? null);
+      setError(normalizeErrorMessage(message, 'An error occurred'));
     } finally {
       controller.abort();
       if (activeInitialization.current === controller) {
@@ -481,7 +497,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         setPageState('ready');
       }
     }
-  }, [normalizedUrl, forceRegenerate, storeCurrentVideoForAuth, handleLanguageChange, paidFetch, startSummary]);
+  }, [normalizedUrl, forceRegenerate, storeCurrentVideoForAuth, clearVideo, loadCaptions, openCaptions, startSummary]);
 
   const initialized = useRef(false);
   useEffect(() => {
@@ -610,7 +626,10 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       }
       startQuestions(Array.isArray(result.topics) ? result.topics : [], questionList(result.suggestedQuestions));
       showHighlights(result);
-      setVideo(previous => ({ ...previous, saved: true }));
+      // A title YouTube did not give before can arrive now.
+      setVideo(previous => ({
+        ...previous, saved: true, videoInfo: previous.videoInfo && { ...previous.videoInfo, ...(!result.cached && result.videoInfo) },
+      }));
       abortManager.current.background('confirm-share-ready', 60_000, async signal => {
         if (await savedProgress(normalizedUrl, signal) === 'analyzed' && !signal.aborted) {
           setVideo(previous => ({ ...previous, shareReady: true }));
@@ -632,9 +651,12 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
   useEffect(() => {
     if (!saved || !summaryReceipt) return;
     const controller = new AbortController();
-    persistAnalysisUpdate({ videoId, summary, receipt: summaryReceipt }, controller.signal).catch(() => {});
+    persistAnalysisUpdate({ videoId, summary, receipt: summaryReceipt }, controller.signal).then(({ ok }) => {
+      if (ok) setVideo(previous => ({ ...previous, summaryReceipt: undefined }));
+    }).catch(() => {});
     return () => controller.abort();
-  }, [summary, summaryReceipt, saved, videoId, persistAnalysisUpdate]);
+    // A placeholder title refuses the receipt. Highlights replace it, so try once more after them.
+  }, [summary, summaryReceipt, saved, shareReady, videoId, persistAnalysisUpdate]);
 
   async function handleThemeSelect(label: string | null) {
     if (!videoId) return;
@@ -719,30 +741,41 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
 
   async function selectLanguage(code: string | null) {
     if (!code || !videoInfo?.availableLanguages?.includes(code)) return handleLanguageChange(code);
-    // Ask first. A refusal then leaves the video, captions and chat as they are.
-    const { signal } = abortManager.current.createController('language', 20_000);
-    let flowId: string | undefined;
+    // Everything that can fail comes first, so a failure leaves the video, captions and chat as they are.
+    const { signal } = abortManager.current.createController('language', 60_000,
+      new DOMException('Loading the captions took too long. Please try again.', 'TimeoutError'));
+    const name = getLanguageName(code);
+    const progress = toast.loading(`Loading ${name} captions…`);
     try {
-      flowId = await requestAnalysisIntent(routeVideoId, signal).catch(async error => {
-        // Captions that are already saved need no allowance.
-        const row = await readCache(normalizedUrl, signal);
-        if (row?.videoInfo?.language !== code) throw error;
-        return undefined;
-      });
+      const permission = await requestAnalysisIntent(routeVideoId, signal).then(flowId => ({ flowId }), (error: unknown) => ({ error }));
       signal.throwIfAborted();
-    } catch (error) {
-      if (!signal.aborted || signal.reason?.name === 'TimeoutError') {
-        toast.error(`Couldn't switch to ${getLanguageName(code)}`, { description: errorMessage(error, 'Please try again.') });
+      const row = await readCache(normalizedUrl, signal);
+      signal.throwIfAborted();
+      if (row?.videoInfo?.language === code) {
+        // Captions that are already saved need no allowance.
+        const flowId = 'flowId' in permission ? permission.flowId : undefined;
+        setRequestedLanguage(code);
+        void processVideo(!!flowId, code, flowId);
+        return;
       }
-      return;
+      if ('error' in permission) throw permission.error;
+      const flow = { videoId: routeVideoId, flowId: permission.flowId };
+      await fetchAnalysisDependency('/api/check-limit', { signal });
+      const { captions, info } = await loadCaptions(flow, code, signal);
+      abortManager.current.cleanup();
+      pendingSummary.current = undefined;
+      highlightHandoff.current = flow.flowId;
+      setRequestedLanguage(code);
+      clearVideo(routeVideoId);
+      // Replacing captions does not change the row that owns the notes.
+      setVideo({ videoId: routeVideoId, transcript: [], videoDbId: row?.videoDbId });
+      openCaptions(flow, captions, info);
+    } catch (error) {
+      if (signal.aborted && signal.reason?.name !== 'TimeoutError') return;
+      toast.error(`Couldn't switch to ${name}`, { description: errorMessage(signal.aborted ? signal.reason : error, 'Please try again.') });
+    } finally {
+      toast.dismiss(progress);
     }
-    const previous = requestedLanguage;
-    setRequestedLanguage(code);
-    void processVideo(true, code, { flowId, onFailure: message => {
-      toast.error(`Couldn't switch to ${getLanguageName(code)}`, { description: message });
-      setRequestedLanguage(previous);
-      void processVideo(true, previous);
-    } });
   }
 
   // An error can sit above a usable cached transcript.
@@ -918,6 +951,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
                 style={{ height: transcriptHeight, maxHeight: transcriptHeight, minHeight: 420 }}
               >
                 <RightColumnTabs
+                  key={videoInfo?.language}
                   paidFetch={paidFetch}
                   readSummary={readSummary}
                   transcript={transcript}
