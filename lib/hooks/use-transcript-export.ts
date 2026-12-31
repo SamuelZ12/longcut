@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { createTranscriptExport, hasSpeakerMetadata, type TranscriptExportFormat, type TranscriptExportMode } from '@/lib/transcript-export';
 import type { SubscriptionSummary } from '@/lib/subscription-manager';
 import type { TranscriptSegment, Topic, VideoInfo } from '@/lib/types';
-import type { useTranslation } from './use-translation';
+import { NOT_TRANSLATED, type useTranslation } from './use-translation';
 import type { useSubscription } from './use-subscription';
 
 interface ExportOptions extends ReturnType<typeof useSubscription> {
@@ -115,8 +115,12 @@ export function useTranscriptExport({
       setDisabled((limit && limits[limit].message) ?? null);
       if (!confirm) return setPanel('export');
       if (limit) return;
+      let left = 0;
       const translatedTranscript = exportMode === 'original' ? [] : await translateTranscript(
-        targetLanguage, videoInfo, (completed, total) => { if (!signal.aborted) setProgress({ completed, total }); }, signal,
+        targetLanguage, videoInfo, (completed, total) => {
+          left = total - completed;
+          if (!signal.aborted) setProgress({ completed, total });
+        }, signal,
       );
       signal.throwIfAborted();
       download(createTranscriptExport(transcript, {
@@ -124,7 +128,12 @@ export function useTranscriptExport({
         includeSpeakers, includeTimestamps,
         videoTitle: videoInfo?.title, videoAuthor: videoInfo?.author,
       }));
-      toast.success('Transcript export started');
+      if (left) {
+        toast.warning('Transcript export started', {
+          description: `${left} of ${transcript.length} lines could not be translated. The file marks them "${NOT_TRANSLATED}".`,
+          duration: 15000,
+        });
+      } else toast.success('Transcript export started');
       setPanel(null);
       await fetchSubscriptionStatus({ force: true });
     } catch (error) {

@@ -12,6 +12,9 @@ function context(scenario: TranslationScenario, info?: VideoInfo | null): Transl
   };
 }
 
+/** Marks a line in an exported file that stayed in the original language. */
+export const NOT_TRANSLATED = '[Not translated]';
+
 function showError(rateLimited: boolean) {
   if (rateLimited) {
     toast.error('Translation rate limit exceeded', {
@@ -28,7 +31,7 @@ function showError(rateLimited: boolean) {
 
 export function useTranslation(paidFetch: typeof fetch = fetch, source?: TranscriptSegment[]) {
   const [selectedLanguage, setLanguage] = useState<string | null>(null);
-  const track = useMemo(() => ({ source, cache: new Map<string, string>() }), [source]);
+  const track = useMemo(() => ({ source, cache: new Map<string, string>(), failed: new Set<string>() }), [source]);
   const queue = useRef<TranslationBatcher | null>(null);
   const nextError = useRef(0);
 
@@ -73,21 +76,18 @@ export function useTranslation(paidFetch: typeof fetch = fetch, source?: Transcr
     // Report only the outstanding captions. Export can run in parallel with the visible rows.
     if (!missing.length) return output;
     let completed = 0;
-    let failed = false;
+    let stopped = false;
     progress(completed, missing.length);
     const details = context('transcript', info);
     await mapTranslationBatches(missing, async group => {
-      // Let requests in progress finish, but start no more.
-      if (failed) return;
+      // After a failed request, let those in progress finish but start no more.
+      if (stopped) return;
       try {
         const translated = await fetchTranslations(paidFetch, group.map(row => row.text), language, details, 3, signal);
         signal?.throwIfAborted();
         group.forEach(({ index, key }, i) => {
           const text = translated[i];
-          if (typeof text !== 'string') {
-            failed = true;
-            return;
-          }
+          if (typeof text !== 'string') return;
           output[index] = text;
           track.cache.set(key, text);
           completed++;
@@ -96,11 +96,20 @@ export function useTranslation(paidFetch: typeof fetch = fetch, source?: Transcr
         signal?.throwIfAborted();
         rethrowUnavailable(error);
         console.error('[Bulk Translation] Chunk error:', error);
-        failed = true;
+        stopped = true;
       }
       progress(completed, missing.length);
     });
-    if (failed) throw new Error('Some lines could not be translated, so no file was made. Try again: finished lines are kept.');
+    const left = missing.length - completed;
+    if (!left) return output;
+    // The first failure, and any retry that translates more lines, can still be completed by trying again.
+    const stuck = !completed && left < output.length && track.failed.has(language);
+    track.failed.add(language);
+    if (!stuck) {
+      const lines = left === 1 ? '1 line' : `${left} lines`;
+      throw new Error(`${lines} could not be translated, so no file was made. Try again: finished lines are kept. If the same lines fail again, the file will mark them as not translated.`);
+    }
+    for (const { index, text } of missing) output[index] = `${NOT_TRANSLATED} ${text}`;
     return output;
   }
 

@@ -17,26 +17,52 @@ async function translated(texts: string[]) {
   }
 }
 
-it('asks again for an unnumbered reply with an ambiguous count, then reports every line as failed', async () => {
-  model.mockResolvedValueOnce('uno<<<TRANSLATION>>>tres').mockResolvedValueOnce('uno<<<TRANSLATION>>>dos<<<TRANSLATION>>>tres');
-  expect(await translated(['one', 'two', 'three'])).toEqual(['uno', 'dos', 'tres']);
-  expect(model).toHaveBeenCalledTimes(2);
-  model.mockReset().mockResolvedValue('uno<<<TRANSLATION>>>tres');
-  expect(await translated(['one', 'two', 'three'])).toEqual([null, null, null]);
+const number = (rows: string[]) => rows.map((row, i) => `[OUTPUT_${i}]${row}[/OUTPUT_${i}]`).join('');
+const inputs = (prompt: string) => [...prompt.matchAll(/\[INPUT_(\d+)\]\n([\s\S]*?)\n\[\/INPUT_\1\]/g)].map(([, , text]) => text);
+
+it('asks again for an unnumbered reply with an ambiguous count', async () => {
+  model.mockImplementationOnce(async () => 'uno<<<TRANSLATION>>>tres').mockImplementation(async prompt => number(inputs(prompt).map(text => 'es ' + text)));
+  expect(await translated(['one', 'two', 'three'])).toEqual(['es one', 'es two', 'es three']);
+});
+
+it.each([
+  ['answers with an apology', async () => "I'm sorry, but I can't help with that."],
+  ['returns a content error', async () => { throw Object.assign(new Error('invalid_prompt'), { status: 400 }); }],
+])('fails only the refused line when the model %s', async (_, refuse) => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const texts = Array.from({ length: 36 }, (_, index) => 'row ' + index);
+  for (const bad of [0, 17, 34]) {
+    model.mockReset().mockImplementation(async prompt => inputs(prompt).includes(`row ${bad}`) ? refuse() : number(inputs(prompt).map(text => 'es ' + text)));
+    expect(await translated(texts)).toEqual(texts.map((text, i) => i === bad ? null : 'es ' + text));
+    // One more request translates the next group.
+    expect(model.mock.calls.length).toBeLessThanOrEqual(17);
+  }
+});
+
+it('stops after 16 requests when every line of a group is refused', async () => {
+  model.mockResolvedValue('No.');
+  expect(await translated(Array(35).fill('row'))).toEqual(Array(35).fill(null));
+  expect(model).toHaveBeenCalledTimes(16);
+});
+
+it('does not split a group when the provider is down', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  model.mockRejectedValue(new Error('Offline'));
+  expect(await translated(Array(35).fill('row'))).toEqual(Array(35).fill(null));
   expect(model).toHaveBeenCalledTimes(3);
 });
 
-it('keeps the next 35-line chunk aligned when the first one fails', async () => {
-  const texts = Array.from({ length: 36 }, (_, index) => 'row ' + index);
-  model.mockImplementation(async prompt => prompt.includes('row 35') ? '[OUTPUT_0]última[/OUTPUT_0]' : 'short reply');
-  expect(await translated(texts)).toEqual([...Array(35).fill(null), 'última']);
-  expect(model).toHaveBeenCalledTimes(4);
+it('never takes an unnumbered apology for the translation of a single line', async () => {
+  model.mockResolvedValue("I'm sorry, but I can't help with that.");
+  expect(await translated(['one'])).toEqual([null]);
+  expect(model).toHaveBeenCalledTimes(3);
 });
 
 it('reports a line as failed when no attempt translates it', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   model.mockResolvedValueOnce('[OUTPUT_0]uno[/OUTPUT_0][OUTPUT_0]uno[/OUTPUT_0]').mockRejectedValue(new Error('Offline'));
   expect(await translated(['one', 'two', ' '])).toEqual(['uno', null, ' ']);
-  expect(model).toHaveBeenCalledTimes(3);
+  expect(model).toHaveBeenCalledTimes(4);
 });
 
 it('requests only missing indexed lines and respects an intentionally empty output', async () => {

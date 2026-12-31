@@ -105,6 +105,34 @@ it('fails an export with untranslated lines, then asks only for those lines', as
   expect(sent).not.toContain('8');
 });
 
+it('gives a file with stuck lines marked, once a retry translates nothing more', async () => {
+  const track = ['one', 'two', 'three'].map((text, start) => ({ start, duration: 1, text }));
+  let stuck = ['two', 'three'];
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const { texts } = JSON.parse(String(options?.body)) as { texts: string[] };
+    return Response.json({ translations: texts.map(text => stuck.includes(text) ? null : 'es ' + text) });
+  });
+  const { result } = renderHook(() => useTranslation(fetcher, track));
+  const progress = vi.fn();
+  const run = () => result.current.translateTranscript('es', null, progress);
+  await expect(run()).rejects.toThrow('2 lines could not be translated');
+  stuck = ['two'];
+  // This retry gained a line, so another may finish the rest.
+  await expect(run()).rejects.toThrow('1 line could not be translated');
+  expect(await run()).toEqual(['es one', '[Not translated] two', 'es three']);
+  expect(progress).toHaveBeenLastCalledWith(0, 1);
+  // A marked line is never kept as a translation.
+  stuck = [];
+  expect(await run()).toEqual(['es one', 'es two', 'es three']);
+});
+
+it('never gives a file when nothing was translated', async () => {
+  const track = [{ start: 0, duration: 1, text: 'one' }];
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { result } = renderHook(() => useTranslation(async () => new Response(null, { status: 500 }), track));
+  for (let i = 0; i < 3; i++) await expect(result.current.translateTranscript('es', null, vi.fn())).rejects.toThrow(/no file was made/);
+});
+
 it('shows which visible captions failed and keeps the translated ones', async () => {
   vi.useFakeTimers();
   const cache = new Map<string, string>();
