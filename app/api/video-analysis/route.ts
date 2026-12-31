@@ -110,7 +110,8 @@ async function handler(req: NextRequest) {
     const user = await requestUser(client);
     const guest = user ? null : await getGuestAccessState();
     const row = input.forceRegenerate ? null : await findAnalysis(client, videoId);
-    const cached = row?.topics ? row : null;
+    // A row without highlights still needs its first generation.
+    const cached = row && hasSavedHighlights(row.topics) ? row : null;
 
     if (guest?.used && !cached) {
       const response = noCredits({
@@ -150,7 +151,7 @@ async function handler(req: NextRequest) {
       // A shared video can hold another language or an older flattened transcript.
       requireInitialAnalysisContext(cached.topics);
       const saved = cachedAnalysis(cached);
-      if (!hasSavedHighlights(cached.topics) || !sameCaptions(transcript, saved.transcript)) {
+      if (!sameCaptions(transcript, saved.transcript)) {
         return noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
       }
       if (user) await required('analysis-save', () => linkVideo(client, user.id, cached.id));

@@ -121,6 +121,35 @@ try {
   sql(`INSERT INTO auth.users (id) VALUES ('${missing}'); DELETE FROM public.profiles WHERE id='${missing}';`);
   rejected(`${server} ${grant(missing, 'missing-account')}`, /no rows|Profile not found/i);
   assert.equal(sql("SELECT count(*) FROM public.topup_purchases WHERE stripe_payment_intent_id='missing-account'"), '0');
+
+  // Clients keep only the functions the app calls as the signed-in user.
+  // Replay left the 2024 version, whose return type cannot be replaced. Production has the current one.
+  sql('DROP FUNCTION public.get_usage_breakdown(uuid, timestamptz, timestamptz);');
+  sql(readFileSync(new URL('20261231180000_server_only_functions_and_views.sql', dir), 'utf8'));
+  const callable = role => sql(`SELECT coalesce(string_agg(proname, ',' ORDER BY proname), '') FROM pg_proc
+    WHERE pronamespace = 'public'::regnamespace AND has_function_privilege('${role}', oid, 'EXECUTE')`);
+  assert.equal(callable('anon'), '');
+  assert.equal(callable('authenticated'),
+    'consume_image_credit_atomically,consume_video_credit_atomically,get_image_usage_breakdown,get_usage_breakdown');
+  for (const kind of ['get_usage_breakdown', 'get_image_usage_breakdown']) {
+    assert.match(sql(`${as(A, 'authenticated')} SELECT * FROM public.${kind}('${A}', ${period});`), /pro/);
+    assert.match(sql(`${as(null, 'service_role')} SELECT * FROM public.${kind}('${A}', ${period});`), /pro/);
+    rejected(`${as(B, 'authenticated')} SELECT * FROM public.${kind}('${A}', ${period});`, /Not allowed to read usage/);
+  }
+  assert.match(sql(`${as(A, 'authenticated')} SELECT public.consume_video_credit_atomically('${A}', 'yt-c', 'user:a', 'pro', 9, ${period}, NULL, true);`), /"allowed": true/);
+  // No client reads the analytics views; the server still can.
+  const views = sql("SELECT string_agg(relname, ',') FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'm'").split(',');
+  assert.ok(views.includes('revenue_metrics'));
+  for (const view of views) {
+    for (const role of ['anon', 'authenticated']) rejected(`${as(A, role)} SELECT 1 FROM public.${view};`, /permission denied/);
+    sql(`${as(null, 'service_role')} SELECT count(*) FROM public.${view};`);
+  }
+  // Triggers still run for clients that cannot call their functions. Replay skips the signup one.
+  sql('CREATE TRIGGER on_auth_user_created AFTER INSERT ON auth.users FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();');
+  const signup = '44444444-4444-4444-8444-444444444444';
+  sql(`GRANT INSERT ON auth.users TO authenticated; ${as(signup, 'authenticated')} INSERT INTO auth.users (id, email) VALUES ('${signup}', 's@example.com')`);
+  assert.equal(sql(`SELECT count(*) FROM public.profiles WHERE id = '${signup}'`), '1');
+  sql(`${as(A, 'authenticated')} UPDATE public.profiles SET full_name = 'B' WHERE id = '${A}';`);
   console.log('credit write checks passed');
 } finally {
   close();

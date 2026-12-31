@@ -847,12 +847,16 @@ it('normalizes indexed times without moving stored caption coordinates', async (
   });
 });
 
-it.each([
-  { topics: { title: 'invalid' }, transcript: payload.transcript },
-  { topics: [null], transcript: payload.transcript },
-  { topics: [], transcript: payload.transcript },
-  { topics: [{ title: 'Saved' }], transcript: [{ text: 'Another track.', start: 0, duration: 10 }] },
-])('does not link or charge for an unusable saved analysis', async saved => {
+it.each([[[]], [[null]], [{ title: 'invalid' }]])('generates highlights once for a saved video that has none: %j', async topics => {
+  state.user = { id: 'user-1' };
+  state.cache = { id: 'saved', title: 'Test', topics, transcript: [{ text: 'Another track.', start: 0, duration: 10 }] };
+  expect((await analysis(request('video-analysis'))).status).toBe(200);
+  expect(state.topics).toHaveBeenCalledOnce();
+  expect(state.rpc.mock.calls.filter(([name]) => name === 'consume_video_credit_atomically')).toHaveLength(1);
+});
+
+it('does not link or charge when the saved analysis uses other captions', async () => {
+  const saved = { topics: [{ title: 'Saved' }], transcript: [{ text: 'Another track.', start: 0, duration: 10 }] };
   state.user = { id: 'user-1' };
   state.cache = { id: 'saved', title: 'Test', ...saved };
   const response = await analysis(request('video-analysis'));
