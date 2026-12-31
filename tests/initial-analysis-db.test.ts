@@ -63,7 +63,10 @@ vi.mock('@/lib/guest-usage', () => ({
   getGuestAccessState: async () => ({ used: state.used, token: state.guest, tokenNeedsSet: false, identifiers: [state.guest, 'ip:local'] }),
   setGuestCookies: vi.fn(), recordGuestUsage: async () => { state.used = true; },
 }));
-vi.mock('@/lib/video-save-utils', () => ({ saveVideoAnalysisWithRetry: state.save }));
+vi.mock('@/lib/video-save-utils', () => ({
+  saveVideoAnalysisWithRetry: state.save, claimVideo: async () => {}, nameVideo: async () => {},
+  lookUpVideoInfo: async () => ({ title: 'Test video', author: 'Channel', thumbnail: 'https://example.com/a.jpg' }),
+}));
 vi.mock('@/lib/ai-processing', () => ({ generateTopicsFromTranscript: state.topics, generateThemesFromTranscript: state.themes }));
 vi.mock('@/lib/youtube-transcript-provider', () => ({ fetchYouTubeTranscript: state.direct }));
 import { POST as intent } from '@/app/api/analysis-intents/route';
@@ -73,6 +76,7 @@ import { POST as questions } from '@/app/api/suggested-questions/route';
 import { POST as topics } from '@/app/api/generate-topics/route';
 import { POST as analysis } from '@/app/api/video-analysis/route';
 import { POST as transcript } from '@/app/api/transcript/route';
+import { withCaptionReceipt } from '@/lib/server-captions';
 import { initialAIAttempt } from '@/lib/initial-ai-context';
 import { withInitialAnalysis } from '@/lib/initial-analysis-spend';
 import { NextResponse } from 'next/server';
@@ -80,13 +84,15 @@ import { generateAIResponse } from '@/lib/ai-client';
 
 const videoId = 'abcdefghijk';
 const payload = { videoId, url: `https://youtu.be/${videoId}`, transcript: [{ text: 'Useful sentence.', start: 0, duration: 5 }],
-  videoInfo: { title: 'Test video', duration: 5 }, videoTitle: 'Test video' };
+  videoInfo: { title: 'Test video', duration: 5, captionReceipt: '' }, videoTitle: 'Test video' };
 const request = (flow?: string, body: unknown = payload, query = '') => new NextRequest(`http://localhost/api/test${query}`, {
   method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json',
     ...(flow ? { 'x-analysis-flow': flow, 'x-analysis-video': videoId } : {}),
     'user-agent': 'human', referer: 'https://longcut.ai',
   },
 });
+const receiptFor = async (transcript: typeof payload.transcript): Promise<string> =>
+  (await (await withCaptionReceipt(videoId, NextResponse.json({ transcript }))).json()).captionReceipt;
 async function newFlow() {
   const res = await intent(request());
   expect(res.status).toBe(201);
@@ -126,6 +132,9 @@ describe.skipIf(!local)('initial-analysis actual PostgreSQL admission and mocked
       : Response.json({ choices: [{ message: { content: JSON.stringify({ overview: 'Video overview', questions: ['Why?', 'How?', 'What?'] }) } }] }));
     vi.stubGlobal('fetch', state.paid);
     state.direct.mockResolvedValue(null);
+    // These journeys send captions this server gave out earlier.
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-only');
+    payload.videoInfo.captionReceipt = await receiptFor(payload.transcript);
     state.topics.mockImplementation(async () => { await initialAIAttempt(async () => { state.paid('topics'); }); return { topics: [{ title: 'Highlight' }], candidates: [] }; });
     state.themes.mockImplementation(async () => { await initialAIAttempt(async () => { state.paid('themes'); }); return []; });
     state.save.mockResolvedValue({ success: true, videoId: 'saved' }); state.credits.mockResolvedValue({ success: true });
@@ -380,7 +389,9 @@ describe.skipIf(!local)('initial-analysis actual PostgreSQL admission and mocked
     const waiting = new Promise<void>(resolve => { release = resolve; });
     state.paid.mockImplementation(async () => { await waiting; return Response.json({ choices: [{ message: { content: '[]' } }] }); });
     const source = Array.from({ length: 100 }, (_, i) => ({ text: `Sentence ${i}.`, start: i * 120, duration: 120 }));
-    const pending = analysis(request(await newFlow(), { ...payload, transcript: source, mode: 'fast' }));
+    const pending = analysis(request(await newFlow(), {
+      ...payload, transcript: source, mode: 'fast', videoInfo: { ...payload.videoInfo, captionReceipt: await receiptFor(source) },
+    }));
     await vi.waitFor(() => expect(state.paid).toHaveBeenCalledTimes(2), { timeout: 5000 });
     await vi.waitFor(() => expect(state.denied).toHaveBeenCalled(), { timeout: 5000 });
     release();

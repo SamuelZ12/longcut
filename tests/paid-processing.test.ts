@@ -1220,6 +1220,14 @@ describe('what the first highlights save for everyone', () => {
       { values: { title: 'Real title', author: 'Real author', thumbnail_url: expect.any(String) }, filters: [['id', 'saved-id'], ['title', 'YouTube Video']] },
     ]);
   });
+  it('names and claims a video that a note saves while its highlights are written', async () => {
+    state.fetched = payload.transcript;
+    expect((await generate()).status).toBe(200);
+    expect(updates()).toEqual([
+      expect.objectContaining({ values: { created_by: 'user-1' } }),
+      expect.objectContaining({ filters: [['id', 'saved-id'], ['title', 'YouTube Video']] }),
+    ]);
+  });
   it('leaves a real title and a guest\'s video as they are', async () => {
     Object.assign(state, { user: null, cache: { ...noted, title: 'Its title' } });
     expect((await generate()).status).toBe(200);

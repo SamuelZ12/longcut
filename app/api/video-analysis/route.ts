@@ -190,10 +190,11 @@ async function handler(req: NextRequest) {
     const videoDbId = saved.videoId;
     const rejection = await recordUsage(videoDbId);
     if (rejection) return rejection;
+    // A first note can save the video at any time until now, without an owner and perhaps without its title.
     // The highlights are saved and paid for, so neither of these may fail the request.
     const finishing = [
-      user && unfinished && claimVideo(videoDbId, user.id, topics[0].title),
-      row && unnamed && named && nameVideo(videoDbId, row.title, { title, author, thumbnail }),
+      user && (!row || unfinished) && claimVideo(videoDbId, user.id, topics[0].title),
+      unnamed && named && nameVideo(videoDbId, row?.title ?? 'YouTube Video', { title, author, thumbnail }),
     ];
     for (const result of await Promise.allSettled(finishing)) {
       if (result.status === 'rejected') console.error('Video details not saved');
