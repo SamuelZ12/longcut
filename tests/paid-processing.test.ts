@@ -238,6 +238,29 @@ describe('paid admission', () => {
     }
   });
 
+  it('answers a summary OpenAI refuses in Hong Kong with MiniMax, not Gemini', async () => {
+    const actual = await vi.importActual<typeof import('@/lib/ai-client')>('@/lib/ai-client');
+    vi.stubEnv('AI_PROVIDER', 'openai');
+    for (const key of ['OPENAI_API_KEY', 'GEMINI_API_KEY', 'MINIMAX_API_KEY']) vi.stubEnv(key, 'mock');
+    vi.stubEnv('OPENAI_BASE_URL', undefined);
+    vi.stubEnv('MINIMAX_API_BASE_URL', '');
+    vi.stubEnv('XAI_API_KEY', undefined);
+    const content = JSON.stringify([0, 1, 2, 3].map(i => ({ label: `Idea ${i}`, insight: 'Details', timestamps: [`00:0${i}`] })));
+    state.upstream
+      .mockResolvedValueOnce(Response.json({ error: {
+        code: 'unsupported_country_region_territory', message: 'Country, region, or territory not supported', param: null,
+      } }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content } }] }));
+    state.text.mockImplementation(actual.generateAIResponse);
+    try {
+      const response = await summary(request('generate-summary'));
+      expect(response.status).toBe(200);
+      expect(state.upstream.mock.calls.map(([url]) => new URL(String(url)).host)).toEqual(['api.openai.com', 'api.minimax.io']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('keeps all four takeaways when the model overflows a clock component', async () => {
     state.text.mockResolvedValue(JSON.stringify(['00:60', '02:76', '1:60:02', '90m3s'].map((timestamp, i) => ({
       label: `Idea ${i}`, insight: 'Details', timestamps: [timestamp],
