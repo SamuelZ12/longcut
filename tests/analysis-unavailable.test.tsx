@@ -628,7 +628,7 @@ it.each([
   const view = render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
   await screen.findByRole('heading', { name: heading });
-  expect(screen.getByText(/No Longcut video allowance was used/)).toBeTruthy();
+  expect(screen.getByText(/didn't use up one of your videos/)).toBeTruthy();
   if (status === 429) expect(screen.getByText(/Try again after/)).toBeTruthy();
   expect(state.paid.mock.calls).toEqual([['/api/transcript']]);
   view.rerender(<AnalyzePage />);

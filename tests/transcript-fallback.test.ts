@@ -43,7 +43,7 @@ it.each([
   expect(response.status).toBe(expectedStatus);
   expect(await response.json()).toMatchObject({
     outcome, source: 'supadata', noCreditsUsed: true, creditsScope: 'longcut_allowance',
-    creditsMessage: 'No Longcut video allowance was used. This does not indicate whether the transcript provider charged Longcut.',
+    creditsMessage: "This didn't use up one of your videos.",
     requestId: response.headers.get('x-request-id'),
   });
   expect(upstream).toHaveBeenCalledTimes(1);
