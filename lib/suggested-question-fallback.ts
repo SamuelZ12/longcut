@@ -11,6 +11,11 @@ const questions = [
   "Which statement deserves closer scrutiny?"
 ];
 
+/** Stock questions fill gaps on screen. They are never saved as a video's own. */
+export function withoutStockQuestions(list: string[]) {
+  return list.filter(text => !questions.includes(text));
+}
+
 export function questionList(value: unknown[] | null | undefined) {
   return listOrEmpty(value).map(trimmed).filter(Boolean);
 }

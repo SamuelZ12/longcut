@@ -38,7 +38,7 @@ import { useAuth } from "@/contexts/auth-context";
 import { AbortManager, awaitWithSignal, AI_GENERATION_TIMEOUT_MS } from "@/lib/promise-utils";
 import { csrfFetch } from "@/lib/csrf-client";
 import { toast } from "sonner";
-import { buildSuggestedQuestionFallbacks, questionList } from "@/lib/suggested-question-fallback";
+import { buildSuggestedQuestionFallbacks, questionList, withoutStockQuestions } from "@/lib/suggested-question-fallback";
 import { DependencyUnavailableError, SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/dependency-unavailable';
 import { ServiceUnavailable } from '@/components/service-unavailable';
 import { fetchAnalysisDependency, hasSavedAnalysis, fetchSavedAnalysis, postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
@@ -542,10 +542,12 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
   // The update needs the saved row.
   useEffect(() => {
     if (!userId || !highlightsSaved || !video.questions) return;
+    const suggestedQuestions = withoutStockQuestions(video.questions);
+    if (!suggestedQuestions.length) return;
     const manager = abortManager.current;
     const key = 'persist-suggested-questions';
     manager.background(key, 10_000, async signal => {
-      await persistAnalysisUpdate({ videoId, suggestedQuestions: video.questions }, signal);
+      await persistAnalysisUpdate({ videoId, suggestedQuestions }, signal);
     });
     return () => manager.cleanup(key);
   }, [userId, highlightsSaved, video.questions, videoId, persistAnalysisUpdate]);

@@ -441,6 +441,9 @@ it('optional persistence has its own deadline and cannot hold primary highlights
     if ((body as { suggestedQuestions?: string[] }).suggestedQuestions) persistenceSignal = options!.signal!;
     return new Promise(() => {});
   };
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/suggested-questions'
+    ? Response.json({ questions: ['What did the speaker conclude?'] }) : original(input, init));
   render(<AnalyzePage />);
   await act(async () => {});
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate highlights' })); });
@@ -1006,6 +1009,27 @@ it('generates the missing summary of a counted video when no allowance is left',
   render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Generate missing summary' }));
   await waitFor(() => expect(state.paid.mock.calls).toEqual([['/api/generate-summary']]));
+});
+
+it.each([
+  ['all stock', ['What evidence backs the main claim?', 'How do the key steps connect?'], []],
+  ['partly stock', ['What did the speaker conclude?', 'How do the key steps connect?'], ['What did the speaker conclude?']],
+])('shows but never saves stock questions (%s)', async (_, questions, own) => {
+  Object.assign(state, { cacheStatus: 200, user: { id: 'viewer' } });
+  const saved: unknown[] = [];
+  state.persist = async (_options, _url, body) => {
+    if (body.suggestedQuestions) saved.push(body.suggestedQuestions);
+    return Response.json({});
+  };
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/suggested-questions'
+    ? Response.json({ questions }) : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe(questions.join('|')));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  expect(saved).toEqual(own.length ? [own] : []);
 });
 
 it('reuses questions another viewer already saved', async () => {
