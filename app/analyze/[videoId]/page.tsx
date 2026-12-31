@@ -237,7 +237,8 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     const slug = buildVideoSlug(videoInfo?.title || `YouTube Video ${videoId}`, videoId, slugParam);
     const path = `/v/${slug}`;
     if (window.location.pathname !== path) {
-      window.history.replaceState(window.history.state, '', path + window.location.search);
+      // The public page lives at this address. The mark lets a refresh reopen the workspace.
+      window.history.replaceState({ ...window.history.state, workspace: videoId }, '', path + window.location.search);
     }
   }, [shareReady, videoId, videoInfo?.title, slugParam]);
 

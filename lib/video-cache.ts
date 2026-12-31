@@ -1,6 +1,6 @@
 import { listOrEmpty } from './fields';
 import { checked } from './supabase/result';
-import { buildVideoSlug } from './utils';
+import { buildVideoSlug, workspacePath } from './utils';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ensureMergedFormat } from './transcript-sentence-merger';
 import type { Topic, TranscriptSegment } from './types';
@@ -120,7 +120,7 @@ export async function libraryVideos(client: SupabaseClient, userId: string) {
     return {
       id, title, author, duration, accessedAt: accessed_at, favorite: is_favorite,
       youtubeId: youtube_id, thumbnail: thumbnail_url, topicCount: topics?.length,
-      href: slug ? `/v/${slug}` : `/analyze/${youtube_id}?cached=true`,
+      href: workspacePath(youtube_id, slug),
     };
   });
 }

@@ -1,13 +1,18 @@
 import { site } from '@/lib/site';
 import { listOrEmpty, stringValue } from '@/lib/fields';
 import { cache } from 'react';
+import Image from 'next/image';
+import Link from 'next/link';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import type { Metadata } from 'next';
 import { notFound, permanentRedirect, redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { findAnalysis } from '@/lib/video-cache';
-import { buildVideoSlug } from '@/lib/utils';
+import { buildVideoSlug, formatDuration, workspacePath } from '@/lib/utils';
+import { buttonClass } from '@/components/ui/button';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
-import { VideoPageClient } from './video-page-client';
+import { RestoreWorkspace } from './restore-workspace';
 
 function videoIdFromSlug(slug: string) {
   return slug.trim().replace(/\/$/, '').match(/[A-Za-z0-9_-]{11}$/)?.[0];
@@ -71,12 +76,32 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   };
 }
 
-function formatDuration(seconds: number) {
+function isoDuration(seconds: number) {
   const units = { H: Math.floor(seconds / 3600), M: Math.floor(seconds % 3600 / 60), S: Math.floor(seconds % 60) };
   const duration = Object.entries(units).filter(([, value]) => value > 0)
     .map(([unit, value]) => `${value}${unit}`).join('');
   return 'PT' + (duration || `${units.S}S`);
 }
+
+// Captions are short fragments, so show about a minute of speech per paragraph.
+function transcriptParagraphs(rows: { text: string; start?: number }[]) {
+  const paragraphs: { start: number; text: string }[] = [];
+  for (const row of rows) {
+    const start = Number(row.start) || 0;
+    const last = paragraphs.at(-1);
+    if (last && start - last.start < 60) last.text += ` ${row.text}`;
+    else paragraphs.push({ start, text: row.text });
+  }
+  return paragraphs;
+}
+
+const summaryComponents: Components = {
+  h1: 'h3', h2: 'h3',
+  ul: ({ children }) => <ul className="mt-3 list-disc space-y-2 pl-5">{children}</ul>,
+  ol: ({ children, start }) => <ol start={start} className="mt-3 list-decimal space-y-2 pl-5">{children}</ol>,
+};
+const section = 'mt-10 border-t border-slate-100 pt-8';
+const heading = 'text-lg font-semibold text-slate-900';
 
 export default async function VideoPage({ params }: PageProps) {
   const { slug } = await params;
@@ -90,6 +115,7 @@ export default async function VideoPage({ params }: PageProps) {
   const { video, videoId, canonicalSlug, url, thumbnail, summary } = resolved;
   if (canonicalSlug !== slug) permanentRedirect(`/v/${canonicalSlug}`);
 
+  const workspace = workspacePath(videoId, canonicalSlug);
   const transcript = listOrEmpty(video.transcript).filter(row => typeof row?.text === 'string');
   const topics = listOrEmpty(video.topics).filter(row => typeof row?.title === 'string');
   const author = { '@type': 'Person', name: video.author };
@@ -102,7 +128,7 @@ export default async function VideoPage({ params }: PageProps) {
     description: summary || `Analysis and transcript of ${video.title}`,
     thumbnailUrl: thumbnail,
     uploadDate: video.created_at,
-    duration: formatDuration(video.duration || 0),
+    duration: isoDuration(video.duration || 0),
     contentUrl: `https://www.youtube.com/watch?v=${videoId}`,
     embedUrl: `https://www.youtube.com/embed/${videoId}`,
     interactionStatistic: {
@@ -133,27 +159,51 @@ export default async function VideoPage({ params }: PageProps) {
         />
       ))}
 
-      {/* Server-rendered content for SEO */}
-      <div className="sr-only">
-        <h1>{video.title}</h1>
-        <p>By {video.author}</p>
-        <h2>Summary</h2>
-        <p>{summary}</p>
-        <h2>Topics Covered</h2>
-        <ul>
-          {topics.slice(0, 10).map((topic, index) => (
-            <li key={index}>{topic.title}</li>
-          ))}
-        </ul>
-        <h2>Full Transcript</h2>
-        <div>
-          {transcript.map((segment, index) => (
-            <p key={index}>{segment.text}</p>
-          ))}
-        </div>
-      </div>
+      <article className="mx-auto max-w-3xl px-4 pt-14 pb-16 text-[15px] leading-7 text-slate-700">
+        <h1 className="text-2xl font-semibold leading-tight text-slate-900 sm:text-3xl">{video.title}</h1>
+        <p className="mt-2 text-sm text-slate-500">
+          {[video.author && `By ${video.author}`, video.duration > 0 && formatDuration(video.duration)].filter(Boolean).join(' · ')}
+        </p>
+        <Link href={workspace} rel="nofollow" prefetch={false} aria-hidden tabIndex={-1}
+          className="relative mt-6 block aspect-video overflow-hidden rounded-2xl bg-slate-100">
+          <Image src={`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`} alt="" fill priority className="object-cover" />
+        </Link>
+        <Link href={workspace} rel="nofollow" prefetch={false} className={buttonClass({ size: 'lg', className: 'mt-6 w-full sm:w-auto' })}>
+          Watch with highlights and chat
+        </Link>
 
-      <VideoPageClient videoId={videoId} slug={slug} />
+        {summary && (
+          <section className={section}>
+            <h2 className={heading}>Summary</h2>
+            {/* Viewers can influence summaries, so a public page shows no links or images from them. */}
+            <div className="overflow-x-auto break-words">
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={summaryComponents}
+                disallowedElements={['a', 'img']} unwrapDisallowed>{summary}</ReactMarkdown>
+            </div>
+          </section>
+        )}
+        {topics.length > 0 && (
+          <section className={section}>
+            <h2 className={heading}>Highlights</h2>
+            <ul className="mt-3 list-disc space-y-2 pl-5">
+              {topics.slice(0, 10).map((topic, index) => <li key={index}>{topic.title}</li>)}
+            </ul>
+          </section>
+        )}
+        {transcript.length > 0 && (
+          <section className={section}>
+            <h2 className={heading}>Transcript</h2>
+            {transcriptParagraphs(transcript).map(({ start, text }) => (
+              <div key={start} className="mt-4 flex gap-4">
+                <span className="w-14 shrink-0 text-sm tabular-nums text-slate-500">{formatDuration(start)}</span>
+                <p className="min-w-0 break-words">{text}</p>
+              </div>
+            ))}
+          </section>
+        )}
+      </article>
+
+      <RestoreWorkspace videoId={videoId} path={workspace} />
     </>
   );
 }

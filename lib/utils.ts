@@ -27,6 +27,9 @@ export function buildVideoSlug(title?: string | null, videoId?: string | null, e
   return `${slugBase}-${videoId}`;
 }
 
+export const workspacePath = (videoId: string, slug: string) =>
+  `/analyze/${videoId}?cached=true&slug=${encodeURIComponent(slug)}`;
+
 export function formatCount(count: number, unit: string) {
   return `${count} ${unit}${count === 1 ? '' : 's'}`;
 }
