@@ -16,7 +16,7 @@ import { limitMessage } from '@/lib/limit-message';
 import { NO_CREDITS_USED_MESSAGE } from '@/lib/no-credits-message';
 import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAccessState } from '@/lib/guest-usage';
 import { saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
-import { cachedAnalysis, findAnalysis, linkVideo } from '@/lib/video-cache';
+import { cachedAnalysis, findAnalysis, linkVideo, usesCaptions } from '@/lib/video-cache';
 import { rethrowUnavailable, dependencyUnavailable } from '@/lib/dependency-unavailable';
 
 type Input = z.infer<typeof videoAnalysisRequestSchema>;
@@ -147,7 +147,7 @@ async function handler(req: NextRequest) {
     }
 
     // Saving would replace the shared captions, so the first highlights must use them.
-    if (unfinished && !sameCaptions(transcript, cachedAnalysis(unfinished).transcript)) return captionConflict();
+    if (unfinished && !usesCaptions(unfinished, transcript)) return captionConflict();
 
     const { topics, candidates, modelUsed } = await generate(input, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);

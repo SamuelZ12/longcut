@@ -108,6 +108,9 @@ export const toggleFavoriteRequestSchema = z.object({
   isFavorite: z.boolean()
 });
 
+/** The caption track on screen, when the viewer chose one. */
+const captionLanguageSchema = z.string().regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/).max(40);
+
 const noteSourceSchema = z.enum(['chat', 'takeaways', 'transcript', 'custom']);
 
 const noteMetadataSchema = z.object({
@@ -135,6 +138,7 @@ export const noteInsertSchema = z.object({
   expectedUserId: z.string().optional(),
   youtubeId: youtubeIdSchema,
   videoId: z.string().regex(UUID_REGEX, 'Invalid video record ID').optional(),
+  captionLanguage: captionLanguageSchema.optional(),
   source: noteSourceSchema,
   sourceId: z.string().optional(),
   text: z.string().min(1).max(5000),

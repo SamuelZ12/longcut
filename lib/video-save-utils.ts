@@ -2,6 +2,13 @@ import { checked } from './supabase/result';
 import { errorMessage } from './error-message';
 import { createServiceRoleClient } from './supabase/admin';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
+import { checkRateLimit, RATE_LIMITS } from './rate-limiter';
+import { videoLength } from './topic-utils';
+import { recentCaptions } from './transcript-cache';
+import { mergeTranscriptSegmentsIntoSentences } from './transcript-sentence-merger';
+import { findVideoId } from './video-cache';
+import { fetchYouTubeVideoInfo } from './video-info-provider';
+import { fetchYouTubeTranscript } from './youtube-transcript-provider';
 
 interface VideoAnalysisParams {
   youtubeId: string;
@@ -23,6 +30,37 @@ interface VideoAnalysisParams {
 async function clearFiller(youtubeId: string, title: string) {
   checked(await createServiceRoleClient().from('video_analyses').update({ topics: [] })
     .eq('youtube_id', youtubeId).eq('topics->0->>title', title));
+}
+
+async function freeCaptions(videoId: string, language?: string) {
+  const captions = await fetchYouTubeTranscript(videoId, language, undefined, AbortSignal.timeout(15_000));
+  return captions && { ...captions, transcript: mergeTranscriptSegmentsIntoSentences(captions.segments) };
+}
+
+/**
+ * Saves a video that has no highlights yet, so notes and libraries can point to it. A caller chooses only the video
+ * and the caption language: everyone reads this row, so its captions and title come from this server.
+ * It has no owner, charges nobody, and null topics keep it out of the sitemap, public pages and samples.
+ */
+export async function saveVideoWithoutHighlights(videoId: string, language?: string) {
+  try {
+    const limit = await checkRateLimit('save-video', RATE_LIMITS.AUTH_GENERATION);
+    if (!limit.allowed) return;
+    const captions = await recentCaptions(videoId, language).catch(() => null) ?? await freeCaptions(videoId, language);
+    if (!captions?.transcript.length) return;
+    const { title, author, thumbnail } = await fetchYouTubeVideoInfo(videoId,
+      (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }));
+    const client = createServiceRoleClient();
+    // Someone else may be saving the same video, perhaps with its highlights. Theirs stays.
+    checked(await client.from('video_analyses').upsert({
+      youtube_id: videoId, title, author, thumbnail_url: thumbnail, topics: null,
+      duration: videoLength(captions.videoDuration, captions.transcript), transcript: captions.transcript,
+      language: captions.language ?? null, available_languages: captions.availableLanguages ?? null,
+    }, { onConflict: 'youtube_id', ignoreDuplicates: true }));
+    return await findVideoId(client, videoId);
+  } catch (error) {
+    console.error('Video not saved without highlights:', errorMessage(error));
+  }
 }
 
 // A just-created account may have to wait for its profile before the foreign key can resolve.

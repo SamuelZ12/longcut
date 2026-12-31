@@ -66,6 +66,12 @@ function hit(payload: CachedTranscript, expectedDuration?: number): NextResponse
   });
 }
 
+/** Captions this server fetched for anyone in the last 30 days. Never starts a fetch. */
+export async function recentCaptions(video: string, lang?: string) {
+  const result = state(await rpc('transcript_cache_read', { p_key: supadataNativeCacheIdentity(video, lang?.toLowerCase()) }));
+  return result.state === 'hit' ? { ...result.payload, transcript: withoutOverlaps(result.payload.transcript) } : null;
+}
+
 /** Called after server eligibility, before claiming a fresh initial operation. */
 export async function reuseTranscript(request: NextRequest, fresh: (signal?: AbortSignal) => Promise<NextResponse>): Promise<NextResponse> {
   const { url, lang, refresh, expectedDuration } = await request.clone().json();

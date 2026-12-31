@@ -41,7 +41,7 @@ import { toast } from "sonner";
 import { buildSuggestedQuestionFallbacks, questionList } from "@/lib/suggested-question-fallback";
 import { DependencyUnavailableError, SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/dependency-unavailable';
 import { ServiceUnavailable } from '@/components/service-unavailable';
-import { fetchAnalysisDependency, hasSavedAnalysis, fetchSavedAnalysis, postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
+import { fetchAnalysisDependency, savedProgress, fetchSavedAnalysis, postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
 
 
 type PageState = 'opening' | 'cached' | 'fetching' | 'ready';
@@ -299,7 +299,13 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
   }
 
   const userId = user?.id;
-  const noteActions = useVideoNotes(videoId, videoDbId, userId, promptSignInForNotes);
+  const rememberSavedVideo = useCallback((videoDbId: string) => {
+    setVideo(previous => previous.saved ? previous : { ...previous, videoDbId, saved: true });
+  }, []);
+  const noteActions = useVideoNotes({
+    videoId, videoDbId, userId, captionLanguage: requestedLanguage,
+    requestSignIn: promptSignInForNotes, onVideoSaved: rememberSavedVideo,
+  });
   useEffect(() => {
     if (userId && videoId && (shareReady || pendingVideo() === videoId)) return linkAfterSignIn(videoId);
   }, [userId, videoId, shareReady]);
@@ -372,7 +378,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         setPageState('cached');
         setVideo({
           videoId: id, videoDbId: cached.videoDbId, transcript: cached.transcript, videoInfo: cached.videoInfo,
-          storedQuestions: questionList(cached.suggestedQuestions), saved: true, shareReady: true, summary: cached.summary || undefined,
+          storedQuestions: questionList(cached.suggestedQuestions), saved: true, shareReady: !!cached.topics, summary: cached.summary || undefined,
         });
         setVideoDuration(Math.max(0, Number(cached.videoInfo?.duration) || 0));
         if (Array.isArray(cached.topics) && cached.topics.length) cachedHighlights.current = cached;
@@ -593,7 +599,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       showHighlights(result);
       setVideo(previous => ({ ...previous, saved: true }));
       abortManager.current.background('confirm-share-ready', 60_000, async signal => {
-        if (await hasSavedAnalysis(normalizedUrl, signal) && !signal.aborted) {
+        if (await savedProgress(normalizedUrl, signal) === 'analyzed' && !signal.aborted) {
           setVideo(previous => ({ ...previous, shareReady: true }));
         }
       });

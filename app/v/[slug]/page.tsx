@@ -31,7 +31,8 @@ const resolveVideoFromSlug = cache(async (slug: string) => {
   } catch (error) {
     throw dependencyUnavailable('public-video', error);
   }
-  if (!video) return {
+  // A first note saves a video without analysis. There is nothing public to show until it has some.
+  if (!video || video.topics === null) return {
     missing: true,
     metadata: { title: 'Video Not Found - LongCut', description: 'This video analysis could not be found.' },
   } as const;

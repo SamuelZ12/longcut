@@ -578,8 +578,10 @@ it('can check a saved ID without returning a transcript or mistaking a failed lo
     return cache(req);
   };
   expect(await (await probe()).json()).toEqual({ status: 'absent', cached: false, videoId: payload.videoId });
-  state.cache = { id: 'saved', transcript: payload.transcript, topics: [], title: 'Test' };
-  expect(await (await probe()).json()).toEqual({ status: 'found', cached: true, videoId: payload.videoId });
+  state.cache = { id: 'saved', transcript: payload.transcript, topics: null, highlight: null, title: 'Test' };
+  expect(await (await probe()).json()).toEqual({ status: 'found', cached: true, videoId: payload.videoId, analyzed: false });
+  state.cache.highlight = 'A highlight';
+  expect(await (await probe()).json()).toMatchObject({ analyzed: true });
   expect(state.link).not.toHaveBeenCalled();
   expect(await (await cache(request('check-video-cache'))).json()).toMatchObject({
     videoId: payload.videoId, transcript: payload.transcript, videoDbId: 'saved',

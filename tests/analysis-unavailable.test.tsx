@@ -22,7 +22,7 @@ vi.mock('@/lib/hooks/use-mode-preference', () => ({ useModePreference: () => ({ 
 vi.mock('@/lib/hooks/use-translation', () => ({ useTranslation: () => ({ translationCache: new Map(), handleLanguageChange: () => {} }) }));
 vi.mock('@/lib/hooks/use-subscription', () => ({ useSubscription: () => ({ fetchSubscriptionStatus: async () => null }) }));
 vi.mock('@/lib/hooks/use-transcript-export', () => ({ useTranscriptExport: () => ({}) }));
-vi.mock('@/lib/notes-client', () => ({ fetchNotes: state.fetchNotes, saveNote: state.saveNote, deleteNote: state.deleteNote }));
+vi.mock('@/lib/notes-client', () => ({ fetchNotes: state.fetchNotes, saveNote: state.saveNote, deleteNote: state.deleteNote, NoteError: Error }));
 vi.mock('@/lib/csrf-client', () => ({ csrfFetch: { post: async (url: string, body: unknown, options?: RequestInit) => {
   if (url === '/api/link-video') return fetch(url, { ...options, method: 'POST', body: JSON.stringify(body) });
   if (url === '/api/analysis-intents') return fetch(url, { ...options, method: 'POST' });

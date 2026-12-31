@@ -34,8 +34,8 @@ export async function fetchSavedAnalysis(url: string, signal: AbortSignal,
   return found ? data : null;
 }
 
-// Submission, post-login linking and sharing only need to know if a saved row exists.
-export async function hasSavedAnalysis(url: string, signal: AbortSignal) {
+// Submission and sharing only need to know how far a saved video got. A first note saves one without highlights.
+export async function savedProgress(url: string, signal: AbortSignal) {
   const result = await fetchSavedAnalysis(url, signal, { Prefer: 'return=minimal' }, 'Unable to check this video. Please try again.');
-  return Boolean(result);
+  return result && (result.analyzed === false ? 'captions' : 'analyzed');
 }

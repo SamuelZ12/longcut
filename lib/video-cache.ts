@@ -78,6 +78,14 @@ export async function findVideoId(client: SupabaseClient, youtubeId: string) {
   return checked(result, 'video-cache').data?.id;
 }
 
+/** Whether a video is saved, and whether it has highlights yet. */
+export async function findVideoProgress(client: SupabaseClient, youtubeId: string) {
+  const result = await client.from('video_analyses').select('id,highlight:topics->0->>title').eq('youtube_id', youtubeId)
+    .maybeSingle<{ highlight: string | null }>();
+  const row = checked(result, 'video-cache').data;
+  return row && { analyzed: row.highlight !== null };
+}
+
 export async function findVideoLink(client: SupabaseClient, userId: string, videoId: string) {
   const result = await client.from('user_videos').select('id').eq('user_id', userId).eq('video_id', videoId).maybeSingle<{ id: string }>();
   return checked(result, 'library').data;
@@ -112,7 +120,7 @@ function sitemapFilter(slug: string) {
 
 export async function sitemapCount(client: SupabaseClient, first: string, last: string) {
   const { count } = checked(await withOptionalSlug(slug => client.from('video_analyses')
-    .select('id', { count: 'exact' }).or(sitemapFilter(slug))
+    .select('id', { count: 'exact' }).or(sitemapFilter(slug)).not('topics', 'is', null)
     .gte('id', first).lte('id', last).limit(1)));
   if (count === null || !Number.isInteger(count)) throw new Error('Missing sitemap row count');
   return count;
@@ -122,7 +130,7 @@ export function sitemapVideos(client: SupabaseClient, first: string, last: strin
   type Row = Pick<AnalysisRow, 'title' | 'youtube_id' | 'slug' | 'updated_at'>;
   return withOptionalSlug(slug => client.from('video_analyses')
     .select(`${slug}updated_at,youtube_id,title`, { count: 'exact' })
-    .or(sitemapFilter(slug)).gte('id', first).lte('id', last).order('id').limit(sitemapLimit)
+    .or(sitemapFilter(slug)).not('topics', 'is', null).gte('id', first).lte('id', last).order('id').limit(sitemapLimit)
     .overrideTypes<Row[], { merge: false }>());
 }
 

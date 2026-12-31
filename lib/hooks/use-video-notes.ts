@@ -1,12 +1,14 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { fetchNotes, saveNote, deleteNote } from '@/lib/notes-client';
+import { fetchNotes, saveNote, deleteNote, NoteError } from '@/lib/notes-client';
 import type { Note, NoteInput } from '@/lib/types';
 
-export function useVideoNotes(
-  videoId: string | null, videoDbId: string | null | undefined,
-  userId: string | undefined, requestSignIn: () => void,
-) {
+export function useVideoNotes({ videoId, videoDbId, userId, captionLanguage, requestSignIn, onVideoSaved }: {
+  videoId: string | null; videoDbId?: string | null; userId?: string;
+  captionLanguage?: string; requestSignIn: () => void;
+  /** The first note on a new video also saves the video. */
+  onVideoSaved?: (videoDbId: string) => void;
+}) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [editingNote, setEditingNote] = useState<NoteInput | null>(null);
 
@@ -38,20 +40,24 @@ export function useVideoNotes(
       if (changes !== noteChanges.current) return;
       const message = `Failed to ${action} note`;
       console.error(message, error);
-      toast.error(message);
+      const reason = error instanceof NoteError ? error.message : 'Check your connection and try again.';
+      toast.error(message, { description: action === 'save' ? `${reason} Your text is still here.` : reason });
     }
   }, []);
 
   const onSaveNote = useCallback(async (note: NoteInput, onSaved?: () => void) => {
     if (!videoId || !userId) return requestSignIn();
-    const request = saveNote({ ...note, expectedUserId: userId, youtubeId: videoId, videoId: videoDbId ?? undefined });
+    const request = saveNote({
+      ...note, expectedUserId: userId, youtubeId: videoId, videoId: videoDbId ?? undefined, captionLanguage,
+    });
     return changeNote('save', request, (note, changes) => {
       changes.add(note.id);
       setNotes(previous => [note, ...previous.filter(row => row.id !== note.id)]);
+      onVideoSaved?.(note.videoId);
       onSaved?.();
       toast.success('Note saved');
     });
-  }, [videoId, videoDbId, userId, requestSignIn, changeNote]);
+  }, [videoId, videoDbId, userId, captionLanguage, requestSignIn, onVideoSaved, changeNote]);
 
   function onDeleteNote(id: string) {
     return changeNote('delete', deleteNote(id), (_, changes) => {
