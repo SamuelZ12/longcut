@@ -58,7 +58,11 @@ export function UrlInput({
             </div>
             <input
               ref={inputRef}
-              type="url"
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="Paste Youtube URL link here..."
