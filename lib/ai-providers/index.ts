@@ -35,9 +35,13 @@ export async function generateStructuredContent({
     const retryable = status && status >= 400
       ? [408, 429, 500, 502, 503, 504].includes(status)
       : /rate limit|\b(?:408|429|50[0234])\b|service unavailable|time(?:d )?out|overload/i.test(errorMessage(error));
-    const blockedSummary = error instanceof GeminiLocationError && params.zodSchema === summaryTakeawaysSchema;
+    const blockedRegion = error instanceof GeminiLocationError ||
+      (error as { code?: string } | null)?.code === 'unsupported_country_region_territory';
+    const blockedSummary = blockedRegion && params.zodSchema === summaryTakeawaysSchema;
     if (provider || !(retryable || blockedSummary)) throw error;
-    const [next] = getProviderFallbackOrder(key, availableProviders());
+    // OpenAI and Gemini both refuse Hong Kong, and a summary has only two attempts.
+    const [next] = getProviderFallbackOrder(key, availableProviders())
+      .filter(name => !blockedRegion || !['openai', 'gemini'].includes(name));
     if (!next) throw error;
     try {
       return await adapter(next).generate({ ...params, model: undefined });
