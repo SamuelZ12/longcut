@@ -166,7 +166,7 @@ export default async function VideoPage({ params }: PageProps) {
         </p>
         <Link href={workspace} rel="nofollow" prefetch={false} aria-hidden tabIndex={-1}
           className="relative mt-6 block aspect-video overflow-hidden rounded-2xl bg-slate-100">
-          <Image src={`https://i.ytimg.com/vi_webp/${videoId}/hqdefault.webp`} alt="" fill priority fetchPriority="high" className="object-cover" />
+          <Image src={`/thumbnails/${videoId}.webp`} alt="" fill priority fetchPriority="high" className="object-cover" />
         </Link>
         <Link href={workspace} rel="nofollow" prefetch={false} className={buttonClass({ size: 'lg', className: 'mt-6 w-full sm:w-auto' })}>
           Watch with highlights and chat
