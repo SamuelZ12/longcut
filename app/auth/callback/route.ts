@@ -8,6 +8,10 @@ import { RETURN_COOKIE } from '@/lib/video-session'
 import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
 
+// The email link confirms the address before it gets here. Signing in as well needs a secret that only
+// the browser used to sign up has, so on a phone or in a mail app that second half fails.
+const otherBrowser = ['validation_failed', 'bad_code_verifier', 'pkce_code_verifier_not_found']
+
 async function addToLibrary(videoId: string) {
   const client = await createClient()
   const { data: { user } } = await client.auth.getUser()
@@ -44,6 +48,7 @@ export async function GET(request: Request) {
     try {
       const { auth } = await createClient()
       const { error } = await auth.exchangeCodeForSession(code)
+      if (error && otherBrowser.includes(error.code ?? '')) return NextResponse.redirect(`${home}?auth_status=sign_in`)
       if (error) return fail(error.message)
     } catch {
       return fail('Authentication failed')

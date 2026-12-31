@@ -6,8 +6,8 @@ import { TranscriptExportDialog } from '@/components/transcript-export-dialog';
 import { useSubscription } from '@/lib/hooks/use-subscription';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-const { error, getSession } = vi.hoisted(() => ({ error: vi.fn(), getSession: vi.fn() }));
-vi.mock('sonner', () => ({ toast: { error, success: vi.fn() } }));
+const { error, warning, getSession } = vi.hoisted(() => ({ error: vi.fn(), warning: vi.fn(), getSession: vi.fn() }));
+vi.mock('sonner', () => ({ toast: { error, warning, success: vi.fn() } }));
 vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ auth: { getSession } }) }));
 
 const plan = { tier: 'pro', status: 'active', usage: { totalRemaining: 3 } };
@@ -253,4 +253,21 @@ it.each([0, 5])('exports for Pro with every video used, without claiming a credi
   expect(document.body.textContent).not.toMatch(/top-up|export limit/i);
   await act(async () => { await result.current.dialog.onConfirm(); });
   expect(createObjectURL).toHaveBeenCalledOnce();
+});
+
+it('says how many exported lines were not translated', async () => {
+  const createObjectURL = vi.fn((_file: Blob) => 'blob:file');
+  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+  const translateTranscript = vi.fn(async (_language, _info, progress) => { progress(0, 1); return ['Hola', '[Not translated] Bye']; });
+  const { result } = renderHook(() => useTranscriptExport({
+    ...props, videoId: 'abcdefghijk', videoInfo: null, topics: [], isCheckingSubscription: false, subscriptionStatus: plan as any,
+    transcript: ['Hi', 'Bye'].map((text, start) => ({ text, start, duration: 1 })), translateTranscript, fetchSubscriptionStatus: async () => plan as any,
+  }));
+  act(() => { result.current.dialog.onExportModeChange('translated'); });
+  await act(async () => { await result.current.dialog.onConfirm(); });
+  const reader = new FileReader();
+  vi.useRealTimers();
+  await new Promise(resolve => { reader.onload = resolve; reader.readAsText(createObjectURL.mock.calls[0][0]); });
+  expect(reader.result).toContain('[Not translated] Bye');
+  expect(warning).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ description: expect.stringContaining('1 of 2 lines') }));
 });

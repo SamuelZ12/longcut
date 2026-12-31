@@ -3,7 +3,7 @@ import { requestFields, apiError, unavailableResponse } from '@/lib/api-error';
 import { createClient } from '@/lib/supabase/server';
 import { extractVideoId } from '@/lib/utils';
 import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
-import { cachedAnalysis, findAnalysis, findVideoProgress, linkVideo } from '@/lib/video-cache';
+import { cachedAnalysis, createdVideo, findAnalysis, findVideoProgress, linkVideo } from '@/lib/video-cache';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
 
 async function handler(req: NextRequest) {
@@ -25,7 +25,7 @@ async function handler(req: NextRequest) {
     const video = await findAnalysis(client, videoId);
     if (!video) return absent();
 
-    let ownedByCurrentUser = !!user && video.created_by === user.id;
+    let ownedByCurrentUser = !!user && await createdVideo(video.id, user.id);
     if (user) {
       if (!ownedByCurrentUser) {
         const ids = [video.id && `video_id.eq.${video.id}`, `youtube_id.eq.${videoId}`];

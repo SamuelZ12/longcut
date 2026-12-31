@@ -3,10 +3,13 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { AuthModal } from '@/components/auth-modal';
 
-const { signUp, signInWithPassword, signInWithOAuth } = vi.hoisted(() => ({
-  signUp: vi.fn(), signInWithPassword: vi.fn(), signInWithOAuth: vi.fn(),
+const { signUp, signInWithPassword, signInWithOAuth, resetPasswordForEmail } = vi.hoisted(() => ({
+  resetPasswordForEmail: vi.fn(), signUp: vi.fn(), signInWithPassword: vi.fn(), signInWithOAuth: vi.fn(),
 }));
-vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ auth: { signUp, signInWithPassword, signInWithOAuth } }) }));
+vi.mock('@/lib/supabase/client', () => ({
+  createClient: () => ({ auth: { signUp, signInWithPassword, signInWithOAuth } }),
+  createRecoveryClient: () => ({ auth: { resetPasswordForEmail } }),
+}));
 afterEach(() => { vi.useRealTimers(); cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it('finishes an authenticated signup without logging signup details or session credentials', async () => {
@@ -154,4 +157,83 @@ it('opens the video of a guest who was sent home to sign in', async () => {
   await screen.findByRole('button', { name: 'Sign In' });
   await signIn();
   expect(navigation.router.push).toHaveBeenCalledWith('/analyze/abcdefghijk');
+});
+
+const address = 'someone@example.invalid';
+async function signUpWith(user: object) {
+  signUp.mockResolvedValue({ data: { user, session: null }, error: null });
+  render(<AuthModal open trigger="signup" onOpenChange={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: address } });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test-only' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
+  await screen.findByText('Check your email');
+  return document.body.textContent!;
+}
+
+it('says the same after signing up with a new or a known address, and promises neither an email', async () => {
+  const fresh = await signUpWith({ identities: [{ id: 'one' }] });
+  cleanup();
+  // Supabase answers for a known address with a made-up user, and sends nothing.
+  const known = await signUpWith({ identities: [] });
+  expect(known).toBe(fresh);
+  expect(known).not.toMatch(/We.ve sent you/);
+  expect(known).toContain('If it already has an account, no email will arrive');
+  resetPasswordForEmail.mockResolvedValue({ error: null });
+  fireEvent.click(screen.getByRole('button', { name: 'Reset my password' }));
+  expect(await screen.findByText(/a link to choose a new password/)).toBeTruthy();
+  expect(resetPasswordForEmail).toHaveBeenCalledWith(address, { redirectTo: 'http://localhost:3000/reset-password' });
+});
+
+it('sends a password reset from the sign-in form without revealing whether the address has an account', async () => {
+  const ask = async (error: object | null) => {
+    resetPasswordForEmail.mockResolvedValueOnce({ error });
+    render(<AuthModal open onOpenChange={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: address } });
+    fireEvent.click(screen.getByRole('button', { name: 'Forgot password?' }));
+    await screen.findByText(/If there.s a LongCut account/);
+    const text = document.body.textContent;
+    cleanup();
+    return text;
+  };
+  // Only an address with an account can be told it asked too often.
+  expect(await ask({ code: 'over_email_send_rate_limit', message: 'only request this after 52 seconds' })).toBe(await ask(null));
+});
+
+it('asks for an address first, and shows a reset that could not be sent', async () => {
+  render(<AuthModal open onOpenChange={vi.fn()} />);
+  const forgot = screen.getByRole('button', { name: 'Forgot password?' });
+  fireEvent.click(forgot);
+  expect(screen.getByText(/Enter your email above/)).toBeTruthy();
+  expect(resetPasswordForEmail).not.toHaveBeenCalled();
+  resetPasswordForEmail.mockRejectedValueOnce(new Error('Connection interrupted'));
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: address } });
+  fireEvent.click(forgot);
+  expect(await screen.findByText('Connection interrupted')).toBeTruthy();
+  expect(forgot.hasAttribute('disabled')).toBe(false);
+});
+
+const { exchangeCodeForSession, toast } = vi.hoisted(() => ({
+  exchangeCodeForSession: vi.fn(), toast: { info: vi.fn(), error: vi.fn(), success: vi.fn() },
+}));
+vi.mock('sonner', () => ({ toast }));
+vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({ auth: { exchangeCodeForSession } }) }));
+
+it.each(['validation_failed', 'bad_code_verifier'])('asks for a sign-in when a confirmation link opens in another browser (%s)', async code => {
+  const { GET } = await import('@/app/auth/callback/route');
+  const { default: Home } = await import('@/app/page');
+  exchangeCodeForSession.mockResolvedValue({ error: { code, message: 'both auth code and code verifier should be non-empty' } });
+  const response = await GET(new Request('http://localhost:3000/auth/callback?code=confirmed'));
+  navigation.search = new URL(response.headers.get('location')!).searchParams;
+  render(<Home />);
+  expect(await screen.findByRole('button', { name: 'Sign In' })).toBeTruthy();
+  expect(screen.getByText('Sign in to LongCut')).toBeTruthy();
+  expect(toast.info.mock.calls[0][0]).toContain('confirming your email, that part is done');
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it('still reports a sign-in that really failed', async () => {
+  const { GET } = await import('@/app/auth/callback/route');
+  exchangeCodeForSession.mockResolvedValue({ error: { code: 'flow_state_expired', message: 'Expired' } });
+  const response = await GET(new Request('http://localhost:3000/auth/callback?code=old'));
+  expect(response.headers.get('location')).toBe('http://localhost:3000/?auth_error=Expired');
 });

@@ -49,10 +49,11 @@ export async function generateStructuredContent({
     if (!next) throw error;
     try {
       return await adapter(next).generate({ ...params, model: undefined });
-    } catch {
+    } catch (backupError) {
       params.signal?.throwIfAborted();
       console.error(`Fallback provider ${next} failed`);
-      throw error;
+      // After a location refusal, only the backup read the request, so only its answer explains the failure.
+      throw refusesLocation(error) ? backupError : error;
     }
   }
 }

@@ -17,7 +17,6 @@ export default async function PricingPage() {
         ownerId={user?.id ?? null}
         tier={subscription?.tier ?? 'anonymous'}
         status={subscription?.status ?? null}
-        cancelAtPeriodEnd={subscription?.cancelAtPeriodEnd ?? false}
       />
     </div>
   )

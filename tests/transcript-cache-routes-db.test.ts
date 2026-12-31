@@ -9,7 +9,12 @@ const state = vi.hoisted(() => ({
   failRpc: '', lostAck: '', fastPoll: false, clockOffset: 0,
 }));
 vi.mock('@/lib/security-middleware', () => ({ withSecurity: (handler: unknown) => handler, SECURITY_PRESETS: { PAID: {} } }));
-vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: (...args: unknown[]) => {
+function noPayments() {
+  const query: any = { maybeSingle: async () => ({ data: null, error: null }) };
+  for (const method of ['select', 'eq', 'or', 'order', 'limit']) query[method] = () => query;
+  return query;
+}
+vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ from: noPayments, rpc: (...args: unknown[]) => {
   const result = state.rpc(...args);
   return Object.assign(result, { abortSignal: () => result });
 } }) }));
@@ -21,7 +26,6 @@ vi.mock('@/lib/subscription-manager', () => ({
     stats: { resetAt: '2030-01-01T00:00:00Z' } }),
   consumeVideoCreditAtomic: state.credits,
 }));
-vi.mock('@/lib/paid-video', () => ({ lastPaidFor: async () => null }));
 vi.mock('@/lib/access-control', () => ({ hasUnlimitedVideoAllowance: () => false }));
 vi.mock('@/lib/guest-usage', () => ({
   getGuestAccessState: async () => ({ used: state.used, token: '00000000-0000-4000-8000-000000000001',

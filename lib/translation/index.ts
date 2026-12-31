@@ -1,4 +1,5 @@
 import { generateAIResponse } from '@/lib/ai-client';
+import { errorMessage } from '@/lib/error-message';
 import { getLanguageName } from '@/lib/language-utils';
 import { chunks, type TranslationContext } from './shared';
 
@@ -13,35 +14,60 @@ export async function translateBatch(texts: string[], language: string, context?
   return results;
 }
 
-async function translate(
-  texts: string[], targetLanguage: string, context?: TranslationContext, signal?: AbortSignal, attempt = 1,
-): Promise<(string | null)[]> {
-  signal?.throwIfAborted();
+// Finding one refused line among 35 takes about 13 requests.
+const MAX_REQUESTS = 16;
+
+function refused(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 400 || status === 422 || /sensitive|empty response/i.test(errorMessage(error, ''));
+}
+
+async function translate(texts: string[], targetLanguage: string, context?: TranslationContext, signal?: AbortSignal) {
   const scenario = context?.scenario ?? 'general';
-  try {
-    const reply = await generateAIResponse(prompt(texts, targetLanguage, context), {
-      signal, temperature, maxOutputTokens: 16384,
-      metadata: { operation: 'translation', scenario, targetLanguage, textCount: texts.length, attempt, format: 'indexed' },
-    });
+  const results = texts.map(text => text.trim() ? null : text);
+  let requests = 0;
+
+  async function ask(rows: number[], attempt = 1): Promise<void> {
     signal?.throwIfAborted();
-    const { values, count } = parse(reply, texts.length);
-    // Unnumbered text cannot be aligned across a missing or extra line.
-    if (count && values.length === texts.length) {
-      const missing = values.flatMap((value, index) => value === null && texts[index].trim() ? [index] : []);
-      if (attempt < 3 && missing.length) {
-        const recovered = await translate(missing.map(i => texts[i]), targetLanguage, context, signal, attempt + 1);
-        recovered.forEach((value, i) => { values[missing[i]] = value; });
+    if (requests >= MAX_REQUESTS) return;
+    requests++;
+    try {
+      const reply = await generateAIResponse(prompt(rows.map(i => texts[i]), targetLanguage, context), {
+        signal, temperature, maxOutputTokens: 16384,
+        metadata: { operation: 'translation', scenario, targetLanguage, textCount: rows.length, attempt: requests, format: 'indexed' },
+      });
+      signal?.throwIfAborted();
+      const { values, numbered } = parse(reply, rows.length);
+      // Unnumbered text cannot be aligned across a missing or extra line, and for a single line it can be a refusal.
+      if (numbered || (values.length === rows.length && rows.length > 1 && requests === 1)) {
+        // The model may leave out a line of filler words. Keep the original there.
+        rows.forEach((row, i) => { if (values[i] !== null) results[row] ??= values[i] || texts[row]; });
       }
-      // The model may leave out a line of filler words. Keep the original there.
-      return values.map((value, i) => value === '' || !texts[i].trim() ? texts[i] : value);
+    } catch (error) {
+      signal?.throwIfAborted();
+      console.error('[LLM Translation] Failed to translate batch', { attempt, textCount: rows.length });
+      if (!refused(error)) {
+        // The provider is failing, so smaller groups would fail too.
+        if (attempt === 3) { requests = MAX_REQUESTS; return; }
+        await new Promise(resolve => setTimeout(resolve, 500 * attempt));
+        return ask(rows, attempt + 1);
+      }
     }
-  } catch {
-    signal?.throwIfAborted();
-    console.error('[LLM Translation] Failed to translate batch', { attempt, textCount: texts.length });
+    const missing = rows.filter(row => results[row] === null);
+    if (!missing.length) return;
+    if (missing.length < rows.length) return ask(missing);
+    // One refused line can spoil its whole group. Halve it until only that line fails.
+    if (rows.length > 1) {
+      const half = Math.ceil(rows.length / 2);
+      await ask(rows.slice(0, half));
+      return ask(rows.slice(half));
+    }
+    if (texts.length === 1 && attempt < 3) return ask(rows, attempt + 1);
   }
-  if (attempt === 3) return texts.map(() => null);
-  await new Promise(resolve => setTimeout(resolve, 500 * attempt));
-  return translate(texts, targetLanguage, context, signal, attempt + 1);
+
+  const rows = texts.flatMap((_, i) => results[i] === null ? [i] : []);
+  if (rows.length) await ask(rows);
+  return results;
 }
 
 function parse(reply: string, expected: number) {
@@ -53,7 +79,7 @@ function parse(reply: string, expected: number) {
     values[i] = text.trim();
     count++;
   }
-  if (count || /\[\/?OUTPUT_/.test(reply)) return { values, count };
+  if (count || /\[\/?OUTPUT_/.test(reply)) return { values, numbered: true };
 
   // Legacy TEXT labels are indices, not decoration: providers can reorder rows.
   const labeled = [...reply.matchAll(/^TEXT (\d+):\r?\n/gm)];
@@ -62,9 +88,8 @@ function parse(reply: string, expected: number) {
       const index = Number(label[1]);
       if (index >= expected || values[index] !== null) return;
       values[index] = reply.slice(label.index + label[0].length, labeled[i + 1]?.index).trim();
-      count++;
     });
-    return { values, count };
+    return { values, numbered: true };
   }
 
   // Older replies were separated by delimiters, paragraphs or individual lines.
@@ -75,7 +100,7 @@ function parse(reply: string, expected: number) {
     split('\n').filter(value => !value.includes('TRANSLATION') && !/^(TEXT |\d+\.?$)/.test(value)),
   ];
   const rows = formats.find(group => group.length === expected) ?? formats[0];
-  return { values: rows, count: rows.length };
+  return { values: rows, numbered: false };
 }
 
 function prompt(texts: string[], language: string, context?: TranslationContext) {

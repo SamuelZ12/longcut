@@ -14,9 +14,11 @@ import { supadataNativeCacheIdentity } from '@/lib/supadata-transcript-provider'
 // No defaults and no caller-supplied numerical limits. This policy covers ONLY native transcripts.
 const TRANSCRIPT_SPEND_POLICY = 'native-v1';
 type Tier = 'guest' | 'free' | 'topup' | 'pro' | 'unlimited';
+type Refusal = { reason: string; message: string; resetAt?: string };
+// overLimit: only this video is allowed, because this person already paid for it.
 export type TranscriptEligibility =
-  | { allowed: true; tier: Tier; identifiers: string[]; guest?: GuestAccessState }
-  | { allowed: false; reason: string; requiresAuth: boolean; message: string; resetAt?: string; guest?: GuestAccessState };
+  | { allowed: true; tier: Tier; identifiers: string[]; guest?: GuestAccessState; overLimit?: Refusal }
+  | Refusal & { allowed: false; requiresAuth: boolean; guest?: GuestAccessState };
 
 /**
  * Eligibility is read-only: never consume customer credits or mark a guest analysis used.
@@ -34,13 +36,14 @@ export async function transcriptEligibility(videoId: string): Promise<Transcript
   const identifiers = [`user:${user.id}`];
   if (hasUnlimitedVideoAllowance(user)) return { allowed: true, tier: 'unlimited', identifiers };
   const decision = await canGenerateVideo(user.id, { client });
-  if (!decision.allowed && !await lastPaidFor(client, user.id, videoId)) return {
-    allowed: false, reason: decision.reason, requiresAuth: false, message: limitMessage(decision),
+  const overLimit = decision.allowed ? undefined : {
+    reason: decision.reason, message: limitMessage(decision),
     resetAt: decision.reason === 'LIMIT_REACHED' ? decision.stats.resetAt : undefined,
   };
+  if (overLimit && !await lastPaidFor(user.id, videoId)) return { allowed: false, requiresAuth: false, ...overLimit };
   const tier = decision.subscription?.tier === 'pro' ? 'pro'
     : (decision.subscription?.topupCredits ?? 0) > 0 ? 'topup' : 'free';
-  return { allowed: true, tier, identifiers };
+  return { allowed: true, tier, identifiers, overLimit };
 }
 
 const rpc = analysisRpc('transcript-spend');

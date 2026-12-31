@@ -21,13 +21,18 @@ export function videoLength(seconds: unknown, transcript: TranscriptSegment[]) {
   return Math.min(length, MAX_VIDEO_SECONDS);
 }
 
-// Until 2026-12-31, equal slices of a video were saved as its highlights when no model returned any.
-export function isFillerTitle(title: unknown) {
-  return typeof title === 'string' && /^(?:Highlights from \d+:\d{2}-\d+:\d{2}|Part \d+)$/.test(title);
+// When no model returned highlights, placeholders were saved instead: "Highlights from 00:05-09:09" until 2026-12-31,
+// and "Part 1" or "Full Video" until April 2026. A later video can really have parts.
+const firstRealParts = Date.parse('2026-04-02');
+
+export function isFillerTitle(title: unknown, createdAt: string | null | undefined) {
+  if (typeof title !== 'string') return false;
+  return /^Highlights from \d+:\d{2}-\d+:\d{2}$/.test(title)
+    || (/^(?:Part \d+|Full Video)$/.test(title) && Date.parse(createdAt ?? '') < firstRealParts);
 }
 
-export function isFiller(topics: unknown) {
-  return Array.isArray(topics) && topics.length > 0 && topics.every(topic => isFillerTitle(topic?.title));
+export function isFiller(topics: unknown, createdAt: string | null | undefined) {
+  return Array.isArray(topics) && topics.length > 0 && topics.every(topic => isFillerTitle(topic?.title, createdAt));
 }
 
 function finiteNumber(value: unknown) {
