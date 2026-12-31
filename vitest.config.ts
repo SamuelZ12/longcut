@@ -6,6 +6,6 @@ export default defineConfig({
     '@': fileURLToPath(new URL('.', import.meta.url)),
     'server-only': fileURLToPath(new URL('./tests/server-only.ts', import.meta.url)),
   } },
-  esbuild: { jsx: 'automatic' },
-  test: { include: ['tests/**/*.test.{ts,tsx}'], restoreMocks: true },
+  oxc: { jsx: { runtime: 'automatic' } },
+  test: { include: ['tests/**/*.test.{ts,tsx}'], mockReset: true, restoreMocks: true },
 });
