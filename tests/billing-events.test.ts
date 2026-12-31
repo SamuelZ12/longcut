@@ -242,6 +242,7 @@ it('credits a delayed top-up only after payment and only once across both delive
     type: 'checkout.session.completed', id: 'completed',
     data: { object: { ...topup, payment_status: 'unpaid' } },
   });
+  mock.retrieve.mockResolvedValueOnce({ ...topup, payment_status: 'unpaid' });
   expect((await webhook(request())).status).toBe(200);
   expect(records).toEqual(['POST stripe_events']);
   expect(mock.log).not.toHaveBeenCalled();
@@ -254,6 +255,19 @@ it('credits a delayed top-up only after payment and only once across both delive
   mock.retrieve.mockResolvedValueOnce(topup);
   expect(await (await confirm(request())).json()).toMatchObject({ updated: false, alreadyApplied: true });
   expect(grants).toHaveBeenCalledOnce();
+});
+
+it('credits a top-up that settled before its unpaid completion event was handled', async () => {
+  const { line_items: _omitted, ...unpaid } = { ...topup, payment_status: 'unpaid', payment_intent: null };
+  const completed = { type: 'checkout.session.completed', id: 'completed', data: { object: unpaid } };
+  const settled = { type: 'checkout.session.async_payment_succeeded', id: 'settled', data: { object: { ...topup, line_items: undefined } } };
+  mock.retrieve.mockResolvedValue(topup);
+  for (const event of [completed, settled, completed]) {
+    mock.verify.mockResolvedValueOnce(event);
+    expect((await webhook(request())).status).toBe(200);
+    expect(grants).toHaveBeenCalledOnce();
+  }
+  expect(grants.mock.calls[0][0]).toMatchObject({ p_user_id: 'viewer', p_payment_intent_id: 'payment', p_credits: 20 });
 });
 
 it('ignores delayed success for a different checkout mode', async () => {

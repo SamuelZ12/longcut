@@ -82,7 +82,11 @@ async function patchCurrent(client: SupabaseClient, plan: Stripe.Subscription, v
 }
 
 async function checkout(session: Stripe.Checkout.Session, client: SupabaseClient, stripe: Stripe) {
-  if (session.mode === 'payment') return processTopupCheckout(session, client);
+  if (session.mode === 'payment') {
+    // Alipay and WeChat Pay can settle after checkout, before a retry of this event arrives.
+    const current = session.payment_status === 'unpaid' ? await stripe.checkout.sessions.retrieve(session.id) : session;
+    return processTopupCheckout(current, client);
+  }
   const userId = session.metadata?.userId;
   const subscription = await checkoutPlan(stripe, session);
   if (!userId || !subscription) return;
