@@ -44,7 +44,10 @@ async function handler(request: NextRequest) {
     if (!texts.length) return NextResponse.json({ translations: [] });
     if (texts.length > MAX_TRANSLATION_TEXTS) return apiError(400, `Batch size too large. Maximum ${MAX_TRANSLATION_TEXTS} texts allowed.`);
     const results = await mapTranslationBatches(texts, batch => translateBatch(batch, targetLanguage, context, request.signal), true);
-    return NextResponse.json({ translations: results.flat() }, { headers });
+    const translations = results.flat();
+    if (translations.every(text => text === null)) return apiError(500, 'Translation failed');
+    // Null rows failed. The page keeps the others and asks for those again.
+    return NextResponse.json({ translations }, { headers });
   } catch (error) {
     rethrowUnavailable(error);
     const message = errorMessage(error, '');

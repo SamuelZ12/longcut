@@ -128,7 +128,7 @@ async function handler(req: NextRequest) {
     let remaining = null;
     if (decision) {
       const credit = await consumeImageCreditAtomic({
-        userId: user.id, youtubeId: videoId, statsSnapshot: decision.stats, client,
+        userId: user.id, youtubeId: videoId, statsSnapshot: decision.stats,
       });
       if (credit.limitReached) return denied({ ...decision.stats, baseRemaining: 0 }, 'LIMIT_REACHED');
       if (!credit.success) throw dependencyUnavailable('image-credit-record');

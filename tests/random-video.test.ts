@@ -3,12 +3,14 @@ import { NextRequest } from 'next/server';
 import { expect, it, vi } from 'vitest';
 
 const sample = { youtube_id: 'zn2JNbZwf00', title: 'Sample Title', author: 'Channel Name', language: null };
+const filler = { ...sample, youtube_id: 'filler00000', title: 'Real title', language: 'en', highlight: 'Highlights from 00:00-05:00' };
+const oldest = { ...filler, highlight: 'Part 1', created_at: '2025-11-01T00:00:00Z' };
 const real = { youtube_id: '9jK-NcRmVcw', title: 'The Final Countdown', author: 'Europe', language: 'en' };
 
 const transport: typeof fetch = async (input, init) => {
   const params = new URL(String(input)).searchParams;
   const hidden = params.get('title')?.replace(/^neq\./, '');
-  const rows = [sample, sample, sample, real, sample].filter(({ title }) => title !== hidden);
+  const rows = [sample, filler, oldest, real, filler].filter(({ title }) => title !== hidden);
   if (init?.method === 'HEAD') return new Response(null, { headers: { 'content-range': `*/${rows.length}` } });
   const start = Number(params.get('offset') ?? 0);
   return Response.json(rows.slice(start, start + Number(params.get('limit') ?? rows.length)));

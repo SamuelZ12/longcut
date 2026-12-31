@@ -2,7 +2,8 @@ import { setImmediate } from 'node:timers';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
-const mocks = vi.hoisted(() => ({ rpc: vi.fn() }));
+const mocks = vi.hoisted(() => ({ rpc: vi.fn(), after: vi.fn() }));
+vi.mock('next/server', async original => ({ ...await original<typeof import('next/server')>(), after: mocks.after }));
 vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: mocks.rpc }) }));
 vi.mock('@/lib/transcript-spend', () => ({ transcriptEligibility: async () => ({
   allowed: true, tier: 'free', identifiers: ['user:one'],
@@ -98,11 +99,65 @@ it('caller cancellation after possible dispatch cannot cancel independently boun
   }));
   await flush();
   expect(finalizationSignal.aborted).toBe(false);
-  expect(mocks.rpc).toHaveBeenCalledWith('finish_initial_ai_attempt', { p_id: flowId, p_uncertain: true });
+  // The visitor left, so their next visit may repeat the request instead of waiting ten minutes.
+  expect(mocks.rpc).toHaveBeenCalledWith('finish_initial_ai_attempt', { p_id: flowId, p_uncertain: false });
   await vi.advanceTimersByTimeAsync(5000);
   expect((await result).status).toBe(503);
   expect(finalizationSignal.aborted).toBe(true);
   expect(mocks.rpc).toHaveBeenCalledWith('finish_initial_analysis_operation', { p_flow: flowId, p_operation: 'summary' });
+});
+
+const left = () => new DOMException('The visitor left', 'AbortError');
+it.each([
+  ['the visitor leaves', () => left(), true, false],
+  ['the connection to the provider is lost', () => new TypeError('Network connection lost.'), false, true],
+  ['the provider times out', () => new DOMException('Too slow', 'TimeoutError'), false, true],
+  ['the provider reports a timeout as the visitor leaves', () => Object.assign(new Error('504'), { status: 504 }), true, true],
+] as const)('when %s, the attempt is finished even after the request is gone', async (_, fail, leaves, held) => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  mocks.after.mockReset();
+  const controller = new AbortController();
+  mocks.rpc.mockImplementation((name: string) => ({ abortSignal: () => Promise.resolve({
+    data: name === 'reserve_initial_ai_attempt' ? { allowed: true, reservation_id: flowId } : true, error: null,
+  }) }));
+  const registeredFirst = vi.fn();
+  const route = withInitialAnalysis('summary', async () => {
+    await initialAIAttempt(async () => {
+      registeredFirst(mocks.after.mock.calls.length);
+      if (leaves) controller.abort(left());
+      throw fail();
+    }).catch(() => {});
+    return NextResponse.json({});
+  });
+  await route(new NextRequest('http://localhost/api/generate-summary', {
+    method: 'POST', signal: controller.signal,
+    headers: { 'x-analysis-flow': flowId, 'x-analysis-video': 'abcdefghijk' }, body: '{}',
+  }));
+  expect(mocks.rpc).toHaveBeenCalledWith('finish_initial_ai_attempt', { p_id: flowId, p_uncertain: held });
+  // Cloudflare cancels work it was not told about, so register before the provider is called.
+  expect(registeredFirst).toHaveBeenCalledWith(1);
+  await mocks.after.mock.calls[0][0];
+});
+
+it('releases an attempt the database recorded after the visitor left', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const controller = new AbortController();
+  const dispatch = vi.fn();
+  let record!: (value: unknown) => void;
+  mocks.rpc.mockImplementation((name: string) => ({ abortSignal: () => name === 'reserve_initial_ai_attempt'
+    ? new Promise(resolve => { record = resolve; }) : Promise.resolve({ data: true, error: null }) }));
+  const route = withInitialAnalysis('summary', async () => {
+    await initialAIAttempt(dispatch); return NextResponse.json({});
+  });
+  const result = route(new NextRequest('http://localhost/api/generate-summary', {
+    method: 'POST', signal: controller.signal,
+    headers: { 'x-analysis-flow': flowId, 'x-analysis-video': 'abcdefghijk' }, body: '{}',
+  }));
+  await flush(); controller.abort(); await result;
+  record({ data: { allowed: true, reservation_id: flowId }, error: null });
+  await flush();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(mocks.rpc).toHaveBeenCalledWith('finish_initial_ai_attempt', { p_id: flowId, p_uncertain: false });
 });
 
 it.each(['deadline', 'cancellation'])('stalled flow validation stops on %s before cache election or acquisition', async cause => {

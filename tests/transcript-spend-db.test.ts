@@ -29,13 +29,18 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   auth: { getUser: async () => ({ data: { user: state.user }, error: null }) },
   rpc: state.customerWrites,
 }) }));
-vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: (...args: unknown[]) => {
+function noPayments() {
+  const query: any = { maybeSingle: async () => ({ data: null, error: null }) };
+  for (const method of ['select', 'eq', 'or', 'order', 'limit']) query[method] = () => query;
+  return query;
+}
+vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ from: noPayments, rpc: (...args: unknown[]) => {
   const result = state.adminRpc(...args);
   return Object.assign(result, { abortSignal: () => result });
 } }) }));
 vi.mock('@/lib/paid-work', () => ({ assertPaidDependencies: async () => {} }));
 vi.mock('@/lib/subscription-manager', () => ({ canGenerateVideo: async () => ({ allowed: state.eligible,
-  reason: 'LIMIT_REACHED', subscription: { tier: state.tier, topupCredits: state.topup } }) }));
+  reason: 'LIMIT_REACHED', subscription: { tier: state.tier, topupCredits: state.topup }, stats: { resetAt: '2030-01-01T00:00:00Z' } }) }));
 vi.mock('@/lib/access-control', () => ({ hasUnlimitedVideoAllowance: () => state.unlimited }));
 vi.mock('@/lib/youtube-transcript-provider', () => ({ fetchYouTubeTranscript: state.direct }));
 vi.mock('@/lib/audit-logger', () => ({ AuditLogger: { logRateLimitExceeded: vi.fn() } }));

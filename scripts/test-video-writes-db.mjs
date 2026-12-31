@@ -86,6 +86,18 @@ try {
     assert.equal(ok(`SELECT suggested_questions FROM video_analyses WHERE youtube_id = '${id}'`), '["Why?"]');
   }
 
+  // Saved filler looks like highlights to the function, so the route clears it before saving real ones.
+  const clear = title => server(`UPDATE video_analyses SET topics = '[]' WHERE youtube_id = 'filler' AND topics->0->>'title' = '${title}'`);
+  ok(`INSERT INTO video_analyses(youtube_id, title, transcript, topics, created_by)
+    VALUES ('filler', 't', '[{"text":"old"}]', '[{"title":"Highlights from 00:00-05:00"}]', '${owner}')`);
+  server(save('filler', 'real', other));
+  assert.match(row('filler'), /^old\|/);
+  clear('Highlights from 00:00-05:00');
+  server(save('filler', 'real', other));
+  clear('Highlights from 00:00-05:00');
+  server(save('filler', 'late', other));
+  assert.equal(row('filler'), 'real|real');
+
   // The first save holds its transaction open while the second arrives.
   const first = start(`BEGIN; ${save('race', 'first', owner)} SELECT pg_sleep(2); COMMIT;`, 'service_role');
   await delay(1_000);

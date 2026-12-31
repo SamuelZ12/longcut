@@ -1,7 +1,6 @@
 import { errorMessage } from '../error-message';
 import { createChatAdapter } from './chat-completions';
 import { createGeminiAdapter, GeminiLocationError } from './gemini-adapter';
-import { summaryTakeawaysSchema } from '../schemas';
 import {
   availableProviders, getEffectiveProviderKey, getProviderFallbackOrder, type ProviderKey,
 } from './provider-config';
@@ -9,9 +8,19 @@ import type { ProviderGenerateParams } from './types';
 
 export type { ProviderGenerateParams } from './types';
 export {
-  availableProviders, getEffectiveProviderKey, getProviderBehavior, getProviderFallbackOrder,
-  getProviderModelDefaults, type ProviderKey,
+  availableProviders, getEffectiveProviderKey, getProviderBehavior, getProviderModelDefaults, type ProviderKey,
 } from './provider-config';
+
+export function refusesLocation(error: unknown) {
+  return error instanceof GeminiLocationError
+    || (error as { code?: string } | null)?.code === 'unsupported_country_region_territory';
+}
+
+// Cloudflare serves some visitors from Hong Kong, which OpenAI and Gemini both refuse.
+export function backupProvider(failed: ProviderKey, error: unknown, available?: ProviderKey[]) {
+  return getProviderFallbackOrder(failed, available)
+    .find(name => !refusesLocation(error) || !['openai', 'gemini'].includes(name));
+}
 
 function adapter(key: ProviderKey) {
   if (!availableProviders().includes(key)) {
@@ -35,20 +44,16 @@ export async function generateStructuredContent({
     const retryable = status && status >= 400
       ? [408, 429, 500, 502, 503, 504].includes(status)
       : /rate limit|\b(?:408|429|50[0234])\b|service unavailable|time(?:d )?out|overload/i.test(errorMessage(error));
-    const blockedRegion = error instanceof GeminiLocationError ||
-      (error as { code?: string } | null)?.code === 'unsupported_country_region_territory';
-    const blockedSummary = blockedRegion && params.zodSchema === summaryTakeawaysSchema;
-    if (provider || !(retryable || blockedSummary)) throw error;
-    // OpenAI and Gemini both refuse Hong Kong, and a summary has only two attempts.
-    const [next] = getProviderFallbackOrder(key, availableProviders())
-      .filter(name => !blockedRegion || !['openai', 'gemini'].includes(name));
+    if (provider || !(retryable || refusesLocation(error))) throw error;
+    const next = backupProvider(key, error, availableProviders());
     if (!next) throw error;
     try {
       return await adapter(next).generate({ ...params, model: undefined });
-    } catch {
+    } catch (backupError) {
       params.signal?.throwIfAborted();
       console.error(`Fallback provider ${next} failed`);
-      throw error;
+      // After a location refusal, only the backup read the request, so only its answer explains the failure.
+      throw refusesLocation(error) ? backupError : error;
     }
   }
 }

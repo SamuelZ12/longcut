@@ -35,7 +35,12 @@ const signatures: Record<string, string[]> = {
   transcript_cache_assert_owner: ['p_key', 'p_owner'], transcript_cache_finish: ['p_key', 'p_owner', 'p_payload', 'p_uncertain'],
 };
 vi.mock('@/lib/security-middleware', () => ({ withSecurity: (h: unknown) => h, SECURITY_PRESETS: { PAID: {} } }));
-vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: (...args: unknown[]) => {
+function noPayments() {
+  const query: any = { maybeSingle: async () => ({ data: null, error: null }) };
+  for (const method of ['select', 'eq', 'or', 'order', 'limit']) query[method] = () => query;
+  return query;
+}
+vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ from: noPayments, rpc: (...args: unknown[]) => {
   const result = state.rpc(...args);
   return Object.assign(result, { abortSignal: () => result });
 } }) }));
@@ -50,7 +55,7 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
 }) }));
 vi.mock('@/lib/subscription-manager', () => ({
   canGenerateVideo: async () => ({ allowed: state.eligible, reason: 'LIMIT_REACHED',
-    subscription: { tier: state.tier, topupCredits: state.topup }, stats: { totalRemaining: 3 } }),
+    subscription: { tier: state.tier, topupCredits: state.topup }, stats: { totalRemaining: 3, resetAt: '2030-01-01T00:00:00Z' } }),
   consumeVideoCreditAtomic: state.credits,
 }));
 vi.mock('@/lib/access-control', () => ({ hasUnlimitedVideoAllowance: () => state.unlimited }));
@@ -121,7 +126,7 @@ describe.skipIf(!local)('initial-analysis actual PostgreSQL admission and mocked
       : Response.json({ choices: [{ message: { content: JSON.stringify({ overview: 'Video overview', questions: ['Why?', 'How?', 'What?'] }) } }] }));
     vi.stubGlobal('fetch', state.paid);
     state.direct.mockResolvedValue(null);
-    state.topics.mockImplementation(async () => { await initialAIAttempt(async () => { state.paid('topics'); }); return { topics: [], candidates: [] }; });
+    state.topics.mockImplementation(async () => { await initialAIAttempt(async () => { state.paid('topics'); }); return { topics: [{ title: 'Highlight' }], candidates: [] }; });
     state.themes.mockImplementation(async () => { await initialAIAttempt(async () => { state.paid('themes'); }); return []; });
     state.save.mockResolvedValue({ success: true, videoId: 'saved' }); state.credits.mockResolvedValue({ success: true });
   });

@@ -3,7 +3,6 @@ import test from 'node:test';
 import type { ProviderKey } from '../ai-providers';
 
 import {
-  buildFallbackTopicTitle,
   getProviderBackedTopicModel,
   retryProviderBackedTopicGeneration,
 } from '../ai-processing';
@@ -84,13 +83,6 @@ test('retryProviderBackedTopicGeneration keeps the primary provider when it succ
   assert.deepEqual(attemptedProviders, ['minimax']);
   assert.equal(result.providerUsed, 'minimax');
   assert.deepEqual(result.result, ['usable-topic']);
-});
-
-test('buildFallbackTopicTitle(0, 270) returns Highlights from 00:00-04:30', () => {
-  assert.equal(
-    buildFallbackTopicTitle(0, 270),
-    'Highlights from 00:00-04:30'
-  );
 });
 
 test('generateStructuredContent keeps explicit provider attempts on one provider', async () => {

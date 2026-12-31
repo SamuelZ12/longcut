@@ -1,8 +1,10 @@
 import 'server-only';
 import { analysisRpc } from './supabase/analysis-rpc';
+import { lastPaidFor } from '@/lib/paid-video';
 import { requestUser } from '@/lib/request-identity';
 import { createClient } from '@/lib/supabase/server';
 import { canGenerateVideo } from '@/lib/subscription-manager';
+import { GUEST_LIMIT_MESSAGE, limitMessage } from '@/lib/limit-message';
 import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
 import { getGuestAccessState, type GuestAccessState } from '@/lib/guest-usage';
 import { dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
@@ -12,27 +14,36 @@ import { supadataNativeCacheIdentity } from '@/lib/supadata-transcript-provider'
 // No defaults and no caller-supplied numerical limits. This policy covers ONLY native transcripts.
 const TRANSCRIPT_SPEND_POLICY = 'native-v1';
 type Tier = 'guest' | 'free' | 'topup' | 'pro' | 'unlimited';
+type Refusal = { reason: string; message: string; resetAt?: string };
+// overLimit: only this video is allowed, because this person already paid for it.
 export type TranscriptEligibility =
-  | { allowed: true; tier: Tier; identifiers: string[]; guest?: GuestAccessState }
-  | { allowed: false; reason: string; requiresAuth: boolean; guest?: GuestAccessState };
+  | { allowed: true; tier: Tier; identifiers: string[]; guest?: GuestAccessState; overLimit?: Refusal }
+  | Refusal & { allowed: false; requiresAuth: boolean; guest?: GuestAccessState };
 
-/** Eligibility is read-only: never consume customer credits or mark a guest analysis used. */
-export async function transcriptEligibility(): Promise<TranscriptEligibility> {
+/**
+ * Eligibility is read-only: never consume customer credits or mark a guest analysis used.
+ * The daily and monthly spend limits still apply to a video that was already paid for.
+ */
+export async function transcriptEligibility(videoId: string): Promise<TranscriptEligibility> {
   const client = await createClient();
   const user = await requestUser(client);
   if (!user) {
     const guest = await getGuestAccessState();
     return guest.used
-      ? { allowed: false, reason: 'AUTH_REQUIRED', requiresAuth: true, guest }
+      ? { allowed: false, reason: 'AUTH_REQUIRED', requiresAuth: true, message: GUEST_LIMIT_MESSAGE, guest }
       : { allowed: true, tier: 'guest', identifiers: guest.identifiers, guest };
   }
   const identifiers = [`user:${user.id}`];
   if (hasUnlimitedVideoAllowance(user)) return { allowed: true, tier: 'unlimited', identifiers };
   const decision = await canGenerateVideo(user.id, { client });
-  if (!decision.allowed) return { allowed: false, reason: decision.reason, requiresAuth: false };
+  const overLimit = decision.allowed ? undefined : {
+    reason: decision.reason, message: limitMessage(decision),
+    resetAt: decision.reason === 'LIMIT_REACHED' ? decision.stats.resetAt : undefined,
+  };
+  if (overLimit && !await lastPaidFor(user.id, videoId)) return { allowed: false, requiresAuth: false, ...overLimit };
   const tier = decision.subscription?.tier === 'pro' ? 'pro'
     : (decision.subscription?.topupCredits ?? 0) > 0 ? 'topup' : 'free';
-  return { allowed: true, tier, identifiers };
+  return { allowed: true, tier, identifiers, overLimit };
 }
 
 const rpc = analysisRpc('transcript-spend');

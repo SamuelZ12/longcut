@@ -7,6 +7,7 @@ import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
 import sample from '@/resources/transcripts/example_1.json';
 import type { TranscriptSegment } from '@/lib/types';
 import { mergeTranscriptSegmentsIntoSentences } from '@/lib/transcript-sentence-merger';
+import { GUEST_LIMIT_MESSAGE } from '@/lib/limit-message';
 import { NO_CREDITS_USED_MESSAGE } from '@/lib/no-credits-message';
 import { fetchYouTubeTranscript } from '@/lib/youtube-transcript-provider';
 import { fetchSupadataTranscript } from '@/lib/supadata-transcript-provider';
@@ -15,7 +16,6 @@ import { setGuestCookies } from '@/lib/guest-usage';
 import { rethrowUnavailable } from '@/lib/dependency-unavailable';
 import { assertTranscriptCacheOwner, reuseTranscript } from '@/lib/transcript-cache';
 
-const signIn = 'Sign in to request another fresh transcript.';
 const failure = {
   unavailable: { status: 404, error: 'No existing captions are available for this video.' },
   dependency_failure: { status: 502, error: 'The transcript provider could not return usable captions.' },
@@ -71,19 +71,15 @@ async function handler(request: NextRequest) {
       });
     }
 
-    const eligibility = await transcriptEligibility();
+    const eligibility = await transcriptEligibility(videoId);
     function withGuest(response: NextResponse) {
       setGuestCookies(response, eligibility.guest);
       return response;
     }
     const respond = (...args: Parameters<typeof noCredits>) => withGuest(noCredits(...args));
     if (!eligibility.allowed) {
-      const { reason, requiresAuth } = eligibility;
-      const { error, status } = requiresAuth ? { error: signIn, status: 401 } : {
-        error: 'Your current video allowance or subscription does not permit fresh processing. Transcript requests do not spend a video credit.',
-        status: 403,
-      };
-      return respond({ code: 'TRANSCRIPT_ELIGIBILITY_REQUIRED', reason, requiresAuth, error }, status);
+      const { reason, requiresAuth, message, resetAt } = eligibility;
+      return respond({ code: 'TRANSCRIPT_ELIGIBILITY_REQUIRED', reason, requiresAuth, error: message, resetAt }, requiresAuth ? 401 : 403);
     }
 
     function success(source: 'youtube-direct' | 'supadata', captions: Captions) {
@@ -114,7 +110,7 @@ async function handler(request: NextRequest) {
     if (!admission.allowed) {
       const { reason, resetAt } = admission;
       if (reason === 'guest_used') return respond({
-        code: 'TRANSCRIPT_ELIGIBILITY_REQUIRED', requiresAuth: true, error: signIn,
+        code: 'TRANSCRIPT_ELIGIBILITY_REQUIRED', requiresAuth: true, error: GUEST_LIMIT_MESSAGE,
       }, 401);
       const { headers, retryAfter } = retryDetails(resetAt);
       return respond({

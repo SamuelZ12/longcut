@@ -6,8 +6,7 @@ import { errorMessage } from '@/lib/error-message';
 import { useState, useRef, useEffect, useCallback, Fragment, useMemo, useImperativeHandle, type Ref } from "react";
 import { z } from "zod";
 import { TOPIC_TITLE_LIMIT, TOPIC_DESCRIPTION_LIMIT, CHAT_HISTORY_LIMIT, chatFollowUpQuestionsSchema, citationSchema } from '@/lib/schemas';
-import { postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
-import { requestAnalysisIntent } from '@/lib/initial-analysis-client';
+import { postJson } from '@/lib/analysis-dependency-client';
 import { AbortManager, AI_GENERATION_TIMEOUT_MS, awaitWithSignal, requestDeadline, resolveWhileActive } from '@/lib/promise-utils';
 import { ChatMessage, TranscriptSegment, Topic, Citation, NoteInput, VideoInfo, TranslationRequestHandler } from "@/lib/types";
 import { SelectionActions, type ExplainSelection } from "@/components/selection-actions";
@@ -50,14 +49,11 @@ const chatApiResponseSchema = z.object({
 
 type Reply = z.infer<typeof chatApiResponseSchema>;
 
-const summaryResponseSchema = z.union([
-  z.object({ summaryContent: z.string().min(1) }),
-  z.object({ summary: z.string().min(1) }),
-]);
-
 interface AIChatProps {
   explainRef?: Ref<ExplainSelection>;
   paidFetch?: typeof fetch;
+  /** The page's own summary. Waits for one being written, and gives null if there is none. */
+  readSummary?: () => Promise<string | null>;
   transcript: TranscriptSegment[];
   topics: Topic[];
   videoId: string;
@@ -163,6 +159,7 @@ export function AIChat(props: AIChatProps) {
 function Conversation({
   explainRef,
   paidFetch = fetch,
+  readSummary,
   transcript,
   topics,
   videoId,
@@ -223,34 +220,28 @@ function Conversation({
     followUp.questions, `chat-followup-${videoId}`, selectedLanguage, onRequestTranslation,
   );
 
-  const presetReply = useCallback(async (name: Preset, signal: AbortSignal) => {
+  const topQuotes = useCallback(async (signal: AbortSignal) => {
     const video = {
       title: videoInfo?.title ?? videoTitle ?? 'Untitled video',
       author: videoInfo?.author, description: videoInfo?.description,
     };
-    const language = selectedLanguage && { targetLanguage: selectedLanguage };
-    async function request(url: string, flow?: AnalysisFlow) {
-      const response = await paidFetch(url, postJson({
-        transcript, videoInfo: video, ...(flow && { videoId }), ...language,
-      }, signal, flow));
-      if (response.ok) return response.json();
-      const data = await response.json().catch(() => ({}));
-      throw new Error(stringValue(data.error) ?? presetError[name]);
+    const response = await paidFetch('/api/top-quotes', postJson({
+      transcript, videoInfo: video, ...(selectedLanguage && { targetLanguage: selectedLanguage }),
+    }, signal));
+    const { quotesMarkdown, error } = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(stringValue(error) ?? presetError.topquotes);
+    if (typeof quotesMarkdown !== 'string' || !quotesMarkdown.trim()) {
+      throw new Error('No quotes were returned. Please try again.');
     }
+    return quotesMarkdown;
+  }, [paidFetch, selectedLanguage, transcript, videoInfo, videoTitle]);
 
-    if (name === 'topquotes') {
-      const { quotesMarkdown } = await request('/api/top-quotes');
-      if (typeof quotesMarkdown !== 'string' || !quotesMarkdown.trim()) {
-        throw new Error('No quotes were returned. Please try again.');
-      }
-      return quotesMarkdown;
-    }
-
-    const flowId = await requestAnalysisIntent(videoId, signal);
-    signal.throwIfAborted();
-    const data = summaryResponseSchema.parse(await request('/api/generate-summary', { videoId, flowId }));
-    return normalizeBracketTimestamps('summaryContent' in data ? data.summaryContent : data.summary);
-  }, [paidFetch, selectedLanguage, transcript, videoId, videoInfo, videoTitle]);
+  // Without a summary, the takeaways are an ordinary chat question. Neither needs permission for a new analysis.
+  const savedTakeaways = useCallback(async () => {
+    const summary = await readSummary?.();
+    if (!summary || !selectedLanguage || !onRequestTranslation) return summary;
+    return onRequestTranslation(summary, `chat-summary-${selectedLanguage}`, 'chat').catch(() => summary);
+  }, [readSummary, selectedLanguage, onRequestTranslation]);
 
   const send = useCallback(async (question: Question, retry?: { index: number; historyLength: number }) => {
     const { prompt, display = prompt, preset } = question;
@@ -283,8 +274,11 @@ function Conversation({
     setIsLoading(true);
     const request = requests.createController('reply', preset && AI_GENERATION_TIMEOUT_MS, new Error(timeoutMessage));
     try {
-      const answer: Reply = preset
-        ? { content: await awaitWithSignal(presetReply(preset, request.signal), request.signal) }
+      const ready = preset && await awaitWithSignal(
+        preset === 'topquotes' ? topQuotes(request.signal) : savedTakeaways(), request.signal,
+      );
+      const answer: Reply = ready
+        ? { content: normalizeBracketTimestamps(ready) }
         : await chatReply(paidFetch, JSON.stringify({
             message: prompt, transcript, topics: chatTopics, videoId,
             chatHistory: messages.slice(Math.max(0, historyLength - CHAT_HISTORY_LIMIT), historyLength)
@@ -307,7 +301,7 @@ function Conversation({
       request.abort();
       setIsLoading(false);
     }
-  }, [requests, isLoading, transcript, asked, presetReply, paidFetch, chatTopics, videoId, messages,
+  }, [requests, isLoading, transcript, asked, topQuotes, savedTakeaways, paidFetch, chatTopics, videoId, messages,
     selectedLanguage, suggestedQuestions, followUp]);
 
   const explain: ExplainSelection = ({ text }) => {

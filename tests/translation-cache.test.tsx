@@ -76,12 +76,74 @@ it('retains previously translated captions when a different lookup fails', async
   const { result } = renderHook(() => useTranslation(fetcher, track));
   await result.current.translateTranscript('es', null, vi.fn());
   const label = result.current.handleRequestTranslation('label', 'label:es', 'topic', null, 'es');
+  const failure = expect(label).rejects.toThrow('500');
   await vi.advanceTimersByTimeAsync(25);
-  expect(await label).toBe('label');
+  await failure;
   const first = result.current.handleRequestTranslation('0', 'transcript:0:es', 'transcript', null, 'es');
   await vi.advanceTimersByTimeAsync(25);
   expect(await first).toBe('es 0');
   expect(fetcher).toHaveBeenCalledTimes(6);
+});
+
+it('fails an export with untranslated lines, then asks only for those lines', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const track = Array.from({ length: 700 }, (_, start) => ({ start, duration: 1, text: String(start) }));
+  let down = true;
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const { texts } = JSON.parse(String(options?.body)) as { texts: string[] };
+    if (down && texts.includes('250')) return new Response(null, { status: 500 });
+    return Response.json({ translations: texts.map(text => down && text === '7' ? null : 'es ' + text) });
+  });
+  const { result } = renderHook(() => useTranslation(fetcher, track));
+  await expect(result.current.translateTranscript('es', null, vi.fn())).rejects.toThrow(/Try again/);
+  down = false;
+  fetcher.mockClear();
+  expect(await result.current.translateTranscript('es', null, vi.fn())).toEqual(track.map(({ text }) => 'es ' + text));
+  const sent = fetcher.mock.calls.flatMap(([, options]) => JSON.parse(String(options?.body)).texts);
+  expect(sent).toContain('7');
+  expect(sent).toContain('250');
+  expect(sent).not.toContain('8');
+});
+
+it('gives a file with stuck lines marked, once a retry translates nothing more', async () => {
+  const track = ['one', 'two', 'three'].map((text, start) => ({ start, duration: 1, text }));
+  let stuck = ['two', 'three'];
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const { texts } = JSON.parse(String(options?.body)) as { texts: string[] };
+    return Response.json({ translations: texts.map(text => stuck.includes(text) ? null : 'es ' + text) });
+  });
+  const { result } = renderHook(() => useTranslation(fetcher, track));
+  const progress = vi.fn();
+  const run = () => result.current.translateTranscript('es', null, progress);
+  await expect(run()).rejects.toThrow('2 lines could not be translated');
+  stuck = ['two'];
+  // This retry gained a line, so another may finish the rest.
+  await expect(run()).rejects.toThrow('1 line could not be translated');
+  expect(await run()).toEqual(['es one', '[Not translated] two', 'es three']);
+  expect(progress).toHaveBeenLastCalledWith(0, 1);
+  // A marked line is never kept as a translation.
+  stuck = [];
+  expect(await run()).toEqual(['es one', 'es two', 'es three']);
+});
+
+it('never gives a file when nothing was translated', async () => {
+  const track = [{ start: 0, duration: 1, text: 'one' }];
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { result } = renderHook(() => useTranslation(async () => new Response(null, { status: 500 }), track));
+  for (let i = 0; i < 3; i++) await expect(result.current.translateTranscript('es', null, vi.fn())).rejects.toThrow(/no file was made/);
+});
+
+it('shows which visible captions failed and keeps the translated ones', async () => {
+  vi.useFakeTimers();
+  const cache = new Map<string, string>();
+  const notify = vi.fn();
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ translations: ['uno', null] }));
+  const queue = new TranslationBatcher(10, 10, cache, 0, 0, notify, fetcher);
+  const results = Promise.allSettled([queue.translate('one', 'a', 'es'), queue.translate('two', 'b', 'es')]);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(await results).toMatchObject([{ status: 'fulfilled', value: 'uno' }, { status: 'rejected' }]);
+  expect([...cache]).toEqual([['a', 'uno']]);
+  expect(notify).toHaveBeenCalledOnce();
 });
 
 it('never sends a preset from the previous target language during a switch', async () => {

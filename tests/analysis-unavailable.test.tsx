@@ -441,6 +441,9 @@ it('optional persistence has its own deadline and cannot hold primary highlights
     if ((body as { suggestedQuestions?: string[] }).suggestedQuestions) persistenceSignal = options!.signal!;
     return new Promise(() => {});
   };
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/suggested-questions'
+    ? Response.json({ questions: ['What did the speaker conclude?'] }) : original(input, init));
   render(<AnalyzePage />);
   await act(async () => {});
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate highlights' })); });
@@ -982,6 +985,53 @@ it('asks for questions once highlights are saved, without the finished flow, and
     '/api/update-video-analysis', { videoId: state.videoId, suggestedQuestions: ['What did the speaker conclude?'] });
 });
 
+it.each([['Late summary', 1], [null, 0]])('the takeaways button waits for the running summary (%s)', async (summaryContent, shown) => {
+  Object.assign(state, { cacheStatus: 200, realTabs: true });
+  const running = Promise.withResolvers<Response>();
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) => input === '/api/generate-summary' ? running.promise : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Chat' }));
+  fireEvent.click(await screen.findByRole('button', { name: /key takeaways/ }));
+  await act(async () => { running.resolve(summaryContent ? Response.json({ summaryContent }) : Response.json({}, { status: 500 })); });
+  await screen.findByText(summaryContent ?? /then another moment/);
+  expect(state.paid.mock.calls.filter(([url]) => url === '/api/chat')).toHaveLength(1 - shown);
+  expect(state.requests.filter(url => url === '/api/analysis-intents')).toHaveLength(1);
+});
+
+it('generates the missing summary of a counted video when no allowance is left', async () => {
+  state.cacheStatus = 200;
+  state.cache = cached(null);
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/check-limit'
+    ? Response.json({ canGenerate: false, reason: 'LIMIT_REACHED' }) : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate missing summary' }));
+  await waitFor(() => expect(state.paid.mock.calls).toEqual([['/api/generate-summary']]));
+});
+
+it.each([
+  ['all stock', ['What evidence backs the main claim?', 'How do the key steps connect?'], []],
+  ['partly stock', ['What did the speaker conclude?', 'How do the key steps connect?'], ['What did the speaker conclude?']],
+])('shows but never saves stock questions (%s)', async (_, questions, own) => {
+  Object.assign(state, { cacheStatus: 200, user: { id: 'viewer' } });
+  const saved: unknown[] = [];
+  state.persist = async (_options, _url, body) => {
+    if (body.suggestedQuestions) saved.push(body.suggestedQuestions);
+    return Response.json({});
+  };
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/suggested-questions'
+    ? Response.json({ questions }) : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe(questions.join('|')));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  expect(saved).toEqual(own.length ? [own] : []);
+});
+
 it('reuses questions another viewer already saved', async () => {
   state.cacheStatus = 200;
   const original = vi.mocked(fetch).getMockImplementation()!;
@@ -1079,6 +1129,17 @@ it('validates the same fallback video data for summary and highlights if metadat
   expect(input.videoInfo).toMatchObject({ language: 'es', duration: 0, title: 'YouTube Video' });
   expect(videoAnalysisRequestSchema.safeParse(input).success).toBe(true);
   expect(sent('/api/generate-summary').videoInfo).toEqual(input.videoInfo);
+});
+
+it('shows how to continue when highlights are refused at the limit', async () => {
+  Object.assign(state, { cacheStatus: 200, cache: cached(), user: { id: 'viewer' } });
+  const normal = fetch;
+  vi.stubGlobal('fetch', (url: RequestInfo, init?: RequestInit) => url === '/api/video-analysis'
+    ? Response.json({ error: 'Monthly limit reached', message: 'Upgrade to Pro or wait until May 2.' }, { status: 429 })
+    : normal(url, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByText('Generate highlights'));
+  await screen.findByText('Upgrade to Pro or wait until May 2.');
 });
 
 it('does not send an authenticated denial to the guest prompt', async () => {

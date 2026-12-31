@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { createTranscriptExport, hasSpeakerMetadata, type TranscriptExportFormat, type TranscriptExportMode } from '@/lib/transcript-export';
 import type { SubscriptionSummary } from '@/lib/subscription-manager';
 import type { TranscriptSegment, Topic, VideoInfo } from '@/lib/types';
-import type { useTranslation } from './use-translation';
+import { NOT_TRANSLATED, type useTranslation } from './use-translation';
 import type { useSubscription } from './use-subscription';
 
 interface ExportOptions extends ReturnType<typeof useSubscription> {
@@ -18,10 +18,10 @@ interface ExportOptions extends ReturnType<typeof useSubscription> {
   translateTranscript: ReturnType<typeof useTranslation>['translateTranscript'];
 }
 
-function restriction({ tier, status, usage }: SubscriptionSummary) {
+// Pro includes unlimited exports, whatever is left of the video allowance.
+function restriction({ tier, status }: SubscriptionSummary) {
   if (tier !== 'pro') return 'free';
   if (!['active', 'trialing', 'past_due'].includes(status ?? '')) return 'inactive';
-  if (usage.totalRemaining <= 0) return 'exhausted';
 }
 
 const limits = {
@@ -29,10 +29,6 @@ const limits = {
   inactive: {
     tooltip: 'Reactivate your subscription to export transcripts',
     message: 'Your subscription is not active. Visit billing to reactivate and continue exporting transcripts.',
-  },
-  exhausted: {
-    tooltip: "You've hit your export limit. Purchase a top-up or wait for reset.",
-    message: "You've hit your export limit. Purchase a top-up or wait for your cycle reset.",
   },
 };
 
@@ -119,8 +115,12 @@ export function useTranscriptExport({
       setDisabled((limit && limits[limit].message) ?? null);
       if (!confirm) return setPanel('export');
       if (limit) return;
+      let left = 0;
       const translatedTranscript = exportMode === 'original' ? [] : await translateTranscript(
-        targetLanguage, videoInfo, (completed, total) => { if (!signal.aborted) setProgress({ completed, total }); }, signal,
+        targetLanguage, videoInfo, (completed, total) => {
+          left = total - completed;
+          if (!signal.aborted) setProgress({ completed, total });
+        }, signal,
       );
       signal.throwIfAborted();
       download(createTranscriptExport(transcript, {
@@ -128,7 +128,12 @@ export function useTranscriptExport({
         includeSpeakers, includeTimestamps,
         videoTitle: videoInfo?.title, videoAuthor: videoInfo?.author,
       }));
-      toast.success('Transcript export started');
+      if (left) {
+        toast.warning('Transcript export started', {
+          description: `${left} of ${transcript.length} lines could not be translated. The file marks them "${NOT_TRANSLATED}".`,
+          duration: 15000,
+        });
+      } else toast.success('Transcript export started');
       setPanel(null);
       await fetchSubscriptionStatus({ force: true });
     } catch (error) {
@@ -171,7 +176,7 @@ export function useTranscriptExport({
       ...panelProps('export'),
       format, exportMode, targetLanguage, includeSpeakers, includeTimestamps, hasSpeakerData,
       isExporting, error, disableDownloadMessage, translationProgress, onConfirm: () => runExport(true),
-      videoTitle: videoInfo?.title, willConsumeTopup: subscriptionStatus?.willConsumeTopup,
+      videoTitle: videoInfo?.title,
       onFormatChange(next: TranscriptExportFormat) {
         setFormat(next);
         if (next === 'srt') setTimestamps(true);

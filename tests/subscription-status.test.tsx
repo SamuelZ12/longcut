@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useTranscriptExport } from '@/lib/hooks/use-transcript-export';
+import { TranscriptExportDialog } from '@/components/transcript-export-dialog';
 import { useSubscription } from '@/lib/hooks/use-subscription';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-const { error, getSession } = vi.hoisted(() => ({ error: vi.fn(), getSession: vi.fn() }));
-vi.mock('sonner', () => ({ toast: { error } }));
+const { error, warning, getSession } = vi.hoisted(() => ({ error: vi.fn(), warning: vi.fn(), getSession: vi.fn() }));
+vi.mock('sonner', () => ({ toast: { error, warning, success: vi.fn() } }));
 vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ auth: { getSession } }) }));
 
 const plan = { tier: 'pro', status: 'active', usage: { totalRemaining: 3 } };
@@ -234,4 +235,39 @@ it('drops access responses, panels and progress that belong to an old export', a
   rerender('three');
   expect(result.current.dialog.open).toBe(false);
   expect(result.current.dialog.error).toBeNull();
+});
+
+it.each([0, 5])('exports for Pro with every video used, without claiming a credit (top-ups: %s)', async topups => {
+  const createObjectURL = vi.fn(() => 'blob:file');
+  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const status = { tier: 'pro', status: 'active', willConsumeTopup: topups > 0, usage: { baseRemaining: 0, totalRemaining: topups } } as any;
+  const { result } = renderHook(() => useTranscriptExport({
+    ...props, videoId: 'abcdefghijk', videoInfo: null, topics: [], isCheckingSubscription: false, subscriptionStatus: status,
+    transcript: [{ text: 'Text', start: 0, duration: 1 }], translateTranscript: vi.fn(), fetchSubscriptionStatus: async () => status,
+  }));
+  expect(result.current.exportButtonState.tooltip).toBe('Export transcript');
+  await act(async () => { await result.current.handleRequestExport(); });
+  render(<TranscriptExportDialog {...result.current.dialog} />);
+  expect(document.body.textContent).toContain('Export');
+  expect(document.body.textContent).not.toMatch(/top-up|export limit/i);
+  await act(async () => { await result.current.dialog.onConfirm(); });
+  expect(createObjectURL).toHaveBeenCalledOnce();
+});
+
+it('says how many exported lines were not translated', async () => {
+  const createObjectURL = vi.fn((_file: Blob) => 'blob:file');
+  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+  const translateTranscript = vi.fn(async (_language, _info, progress) => { progress(0, 1); return ['Hola', '[Not translated] Bye']; });
+  const { result } = renderHook(() => useTranscriptExport({
+    ...props, videoId: 'abcdefghijk', videoInfo: null, topics: [], isCheckingSubscription: false, subscriptionStatus: plan as any,
+    transcript: ['Hi', 'Bye'].map((text, start) => ({ text, start, duration: 1 })), translateTranscript, fetchSubscriptionStatus: async () => plan as any,
+  }));
+  act(() => { result.current.dialog.onExportModeChange('translated'); });
+  await act(async () => { await result.current.dialog.onConfirm(); });
+  const reader = new FileReader();
+  vi.useRealTimers();
+  await new Promise(resolve => { reader.onload = resolve; reader.readAsText(createObjectURL.mock.calls[0][0]); });
+  expect(reader.result).toContain('[Not translated] Bye');
+  expect(warning).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ description: expect.stringContaining('1 of 2 lines') }));
 });

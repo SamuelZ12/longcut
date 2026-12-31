@@ -4,8 +4,8 @@ import { quoteKey, normalizeForMatching, buildTranscriptIndex, findTextInTranscr
 import { generateAIResponse } from '@/lib/ai-client';
 import { initialAIContext } from '@/lib/initial-ai-context';
 import {
-  availableProviders, getProviderBehavior, getProviderFallbackOrder, getEffectiveProviderKey,
-  getProviderModelDefaults, type ProviderKey,
+  availableProviders, backupProvider, getProviderBehavior, getEffectiveProviderKey,
+  getProviderModelDefaults, refusesLocation, type ProviderKey,
 } from '@/lib/ai-providers';
 import { topicGenerationSchema } from '@/lib/schemas';
 import { formatMinutes, parseTimestampRange } from '@/lib/timestamp-utils';
@@ -248,18 +248,20 @@ ${transcriptWithTimestamps}
 
 async function askForList<T>(
   prompt: string, provider: ProviderKey, model: string, temperature: number, zodSchema: z.ZodArray<z.ZodType<T>>,
-  signal?: AbortSignal, parse: (text: string) => unknown = JSON.parse,
+  signal?: AbortSignal,
 ): Promise<T[]> {
   try {
     signal?.throwIfAborted();
     const response = await generateAIResponse(prompt, { provider, model, temperature, zodSchema, signal });
-    const parsed = response && parse(response);
+    const parsed = response && safeJsonParse(response);
     // A damaged final row should not discard earlier, complete selections.
     const rows = (parsed as { items?: unknown })?.items ?? parsed;
     return listOrEmpty(rows).map(row => zodSchema.element.safeParse(row))
       .filter(result => result.success).map(result => result.data);
   } catch (error) {
     signal?.throwIfAborted();
+    // Asking again with other prompts would only use up the attempts that a backup needs.
+    if (refusesLocation(error)) throw error;
     console.error('Highlight generation failed:', error);
     return [];
   }
@@ -341,28 +343,6 @@ async function highlightsFromChunks(
   return { topics: groups.flat(), candidates };
 }
 
-export function buildFallbackTopicTitle(startTime: number, endTime: number): string {
-  return `Highlights from ${formatMinutes(startTime)}-${formatMinutes(endTime)}`;
-}
-
-function localHighlights(transcript: TranscriptSegment[], options: GenerateTopicsOptions, limit: number) {
-  // Generic highlights would be misleading when the viewer requested a specific theme.
-  if (options.theme) return [];
-  const size = Math.ceil(transcript.length / limit);
-  const topics: Highlight[] = [];
-  for (let i = 0; i < transcript.length; i += size) {
-    const captions = transcript.slice(i, i + size);
-    const start = captions[0].start;
-    const end = durationOf(captions);
-    const text = captions.map(s => s.text).join(' ').slice(0, 200) + '...';
-    topics.push({
-      title: buildFallbackTopicTitle(start, end),
-      quote: { timestamp: windowLabel(start, end), text },
-    });
-  }
-  return topics.filter(allowed(options));
-}
-
 export function getProviderBackedTopicModel(
   { provider, mode, fastModel, proModel }: GenerateTopicsOptions & { provider: ProviderKey },
 ) {
@@ -383,13 +363,13 @@ export async function retryProviderBackedTopicGeneration<T>({
       return { result: await run(providerUsed), providerUsed };
     } catch (error) {
       console.warn(`Highlight generation failed with ${providerUsed}`, error);
-      return { result: undefined, providerUsed };
+      return { result: undefined, providerUsed, error };
     }
   }
-  const [fallback] = getProviderFallbackOrder(primaryProvider, availableProviderKeys);
   const first = await attempt(primaryProvider);
-  if (fallback && !isUsableResult(first.result)) return attempt(fallback);
-  return first;
+  if (isUsableResult(first.result)) return first;
+  const fallback = backupProvider(primaryProvider, first.error, availableProviderKeys);
+  return fallback ? attempt(fallback) : first;
 }
 
 async function generateHighlights(
@@ -400,7 +380,7 @@ async function generateHighlights(
   const fast = options.fastModel ?? getProviderModelDefaults(provider).fastModel;
   async function fullTranscript() {
     const prompt = buildTranscriptPrompt(transcript, options);
-    const topics = await askForList(prompt, provider, model, 0.7, topicGenerationSchema, options.signal, safeJsonParse);
+    const topics = await askForList(prompt, provider, model, 0.7, topicGenerationSchema, options.signal);
     return uniqueBy(topics.filter(allowed(options)), byQuote);
   }
 
@@ -484,7 +464,8 @@ export async function generateTopicsFromTranscript(
   });
   options.signal?.throwIfAborted();
   const modelUsed = result?.model ?? getProviderBackedTopicModel({ ...settings(providerUsed), provider: providerUsed });
-  const highlights = result?.topics.length ? result.topics : localHighlights(transcript, options, limit);
+  // Callers report an empty result. Equal slices of the video must never pass for highlights.
+  const highlights = result?.topics ?? [];
   let index: TranscriptIndex | undefined;
   const topics = highlights.slice(0, limit).map(({ title, quote }, i) => {
     index ??= buildTranscriptIndex(transcript);

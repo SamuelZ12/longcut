@@ -1,4 +1,5 @@
 import { sameCaptions } from '@/lib/topic-utils';
+import { lastPaidFor } from '@/lib/paid-video';
 import { requestUser } from '@/lib/request-identity';
 import { NextRequest, NextResponse } from 'next/server';
 import type { z } from 'zod';
@@ -11,6 +12,7 @@ import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
 import { generateTopicsFromTranscript, generateThemesFromTranscript } from '@/lib/ai-processing';
 import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
 import { canGenerateVideo, consumeVideoCreditAtomic, type GenerationDecision } from '@/lib/subscription-manager';
+import { limitMessage } from '@/lib/limit-message';
 import { NO_CREDITS_USED_MESSAGE } from '@/lib/no-credits-message';
 import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAccessState } from '@/lib/guest-usage';
 import { saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
@@ -27,16 +29,10 @@ function noCredits(payload: Record<string, unknown>, status: number) {
 function denied({ reason, stats, warning, subscription }: Pick<GenerationDecision, 'reason' | 'stats' | 'warning' | 'subscription'>) {
   const { tier } = subscription;
   const { baseLimit, totalRemaining, resetAt } = stats;
-  const messages = {
-    free: "You've used all 3 free videos this month. Upgrade to Pro for 100 videos/month ($9.99/mo).",
-    pro: 'You have used all Pro videos this period. Purchase a Top-Up (+20 videos for $2.99) or wait for your next billing cycle.',
-  };
-  const { status, error, message, requiresTopup } = reason === 'SUBSCRIPTION_INACTIVE'
-    ? {
-        status: 402, error: 'Subscription inactive', requiresTopup: false,
-        message: 'Your subscription is not active. Visit the billing portal to reactivate and continue generating videos.',
-      }
-    : { status: 429, error: 'Monthly limit reached', requiresTopup: tier === 'pro', message: messages[tier] };
+  const message = limitMessage({ reason, stats, subscription });
+  const { status, error, requiresTopup } = reason === 'SUBSCRIPTION_INACTIVE'
+    ? { status: 402, error: 'Subscription inactive', requiresTopup: false }
+    : { status: 429, error: 'Monthly limit reached', requiresTopup: tier === 'pro' };
   return NextResponse.json({
     error, message, code: reason, tier, limit: baseLimit, remaining: totalRemaining, resetAt,
     isAuthenticated: true, warning, requiresTopup,
@@ -44,18 +40,6 @@ function denied({ reason, stats, warning, subscription }: Pick<GenerationDecisio
     status,
     headers: { 'X-RateLimit-Remaining': String(Math.max(totalRemaining, 0)), 'X-RateLimit-Reset': resetAt },
   });
-}
-
-async function countedThisPeriod(
-  client: Awaited<ReturnType<typeof createClient>>, userId: string, videoId: string,
-  id: string, { periodStart, periodEnd }: GenerationDecision['stats'],
-) {
-  const ids = [`youtube_id.eq.${videoId}`, id && `video_id.eq.${id}`];
-  const { data } = await required('generation-history', () => client.from('video_generations')
-    .select('id').eq('user_id', userId).eq('counted_toward_limit', true)
-    .gte('created_at', periodStart.toISOString()).lte('created_at', periodEnd.toISOString())
-    .or(ids.filter(Boolean).join(',')).limit(1).maybeSingle());
-  return !!data;
 }
 
 const captionConflict = () => noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
@@ -132,17 +116,19 @@ async function handler(req: NextRequest) {
     let charge: GenerationDecision | undefined;
     if (user && !hasUnlimitedVideoAllowance(user)) {
       const decision = await canGenerateVideo(user.id, { client });
-      const counted = cached && await countedThisPeriod(client, user.id, videoId, cached.id, decision.stats);
-      if (!counted) {
-        if (!decision.allowed) return denied(decision);
-        charge = decision;
-      }
+      // Recording a new video's credit repeats this check within the period.
+      const replacesFiller = !!row?.filler;
+      const paid = cached || replacesFiller || !decision.allowed ? await lastPaidFor(user.id, videoId, row?.id) : null;
+      // Past the limit, a paid video can get what it is missing, but not a second set of highlights.
+      const redo = input.forceRegenerate && hasSavedHighlights(row?.topics);
+      if (!decision.allowed && (!paid || redo)) return denied(decision);
+      if (decision.allowed && (!paid || (paid < decision.stats.periodStart && !replacesFiller))) charge = decision;
     }
 
     async function recordUsage(videoAnalysisId: string) {
       if (!charge || !user) return;
       const credit = await consumeVideoCreditAtomic({
-        userId: user.id, youtubeId: videoId, client, statsSnapshot: charge.stats, videoAnalysisId,
+        userId: user.id, youtubeId: videoId, statsSnapshot: charge.stats, videoAnalysisId,
       });
       if (credit.limitReached) return denied({
         ...charge, reason: 'LIMIT_REACHED', stats: { ...charge.stats, totalRemaining: 0 },
@@ -168,7 +154,11 @@ async function handler(req: NextRequest) {
 
     const { topics, candidates, modelUsed } = await generate(input, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
+    if (!topics.length) return noCredits({
+      error: "We couldn't create highlight reels for this video. Nothing was saved. Wait a few minutes, then try again.",
+    }, 502);
     const saved = await saveVideoAnalysisWithRetry({
+      fillerTitle: row?.filler,
       youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
       author: videoInfo.author || null, duration: videoInfo.duration, thumbnailUrl: videoInfo.thumbnail || null,
       transcript, topics, modelUsed, language: unfinished?.language || videoInfo.language || null,

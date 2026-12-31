@@ -26,6 +26,7 @@ import { useTranscriptExport } from "@/lib/hooks/use-transcript-export";
 
 import { buildVideoSlug, extractVideoId } from "@/lib/utils";
 import { getLanguageName } from "@/lib/language-utils";
+import { GUEST_LIMIT_MESSAGE } from "@/lib/limit-message";
 import { NO_CREDITS_USED_MESSAGE } from "@/lib/no-credits-message";
 import { useElapsedTimer } from "@/lib/hooks/use-elapsed-timer";
 import { Loader2 } from "lucide-react";
@@ -37,13 +38,11 @@ import { useAuth } from "@/contexts/auth-context";
 import { AbortManager, awaitWithSignal, AI_GENERATION_TIMEOUT_MS } from "@/lib/promise-utils";
 import { csrfFetch } from "@/lib/csrf-client";
 import { toast } from "sonner";
-import { buildSuggestedQuestionFallbacks, questionList } from "@/lib/suggested-question-fallback";
+import { buildSuggestedQuestionFallbacks, questionList, withoutStockQuestions } from "@/lib/suggested-question-fallback";
 import { DependencyUnavailableError, SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/dependency-unavailable';
 import { ServiceUnavailable } from '@/components/service-unavailable';
 import { fetchAnalysisDependency, hasSavedAnalysis, fetchSavedAnalysis, postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
 
-const GUEST_LIMIT_MESSAGE = "You've used your free preview. Create a free account for 3 videos/month.";
-const AUTH_LIMIT_MESSAGE = "You've used all 3 free videos this month. Upgrade to Pro for 100 videos/month.";
 
 type PageState = 'opening' | 'cached' | 'fetching' | 'ready';
 type AuthModalTrigger = 'manual' | 'save-note';
@@ -82,7 +81,8 @@ function normalizeErrorMessage(message: unknown, fallback: string) {
 }
 
 function buildApiErrorMessage(data: Record<string, unknown> | null, fallback: string) {
-  const details = [trimmed(data?.error), trimmed(data?.details)].filter(Boolean).join(': ');
+  // The message says how to continue. The error is only its heading.
+  const details = trimmed(data?.message) || [trimmed(data?.error), trimmed(data?.details)].filter(Boolean).join(': ');
   const message = normalizeErrorMessage(details, fallback);
   const credits = trimmed(data?.creditsMessage) || (!!data?.noCreditsUsed && NO_CREDITS_USED_MESSAGE);
   if (!credits || message.toLowerCase().includes(credits.toLowerCase())) return message;
@@ -184,6 +184,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
   const activeInitialization = useRef<AbortController | null>(null);
   const paidWorkBlocked = useRef(false);
   const highlightHandoff = useRef<string | null>(null);
+  const pendingSummary = useRef<Promise<string | null>>(undefined);
   const [needsAnalysisIntent, setNeedsAnalysisIntent] = useState(false);
   const stopPaidWork = useCallback(() => {
     paidWorkBlocked.current = true;
@@ -214,6 +215,10 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       throw new DependencyUnavailableError('analysis-update');
     }
   }, [stopPaidWork]);
+  const readSummary = useCallback(async () => {
+    const text = typeof summary === 'string' ? summary : summary?.content;
+    return text || await pendingSummary.current || null;
+  }, [summary]);
   const cachedHighlights = useRef<Highlights | null>(null);
 
   const [playAllIndex, setPlayAllIndex] = useState<number | null>(null);
@@ -334,6 +339,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       if (!id) throw new Error('Invalid YouTube URL');
       const submitted = takeAnalysisIntent(id);
       highlightHandoff.current = submitted;
+      pendingSummary.current = undefined;
       paidWorkBlocked.current = false;
       storeCurrentVideoForAuth(id);
       handleLanguageChange(null);
@@ -380,26 +386,24 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       const flow = { videoId: id, flowId: submitted || await requestAnalysisIntent(id, signal) };
       signal.throwIfAborted();
       highlightHandoff.current = flow.flowId;
-      const eligibility = await fetchAnalysisDependency('/api/check-limit', { signal });
-      const decision = await eligibility.json();
-      signal.throwIfAborted();
-      if (!decision.canGenerate) {
-        if (cached) return;
-        throw new Error(decision.requiresAuth ? GUEST_LIMIT_MESSAGE : AUTH_LIMIT_MESSAGE);
-      }
+      // This only proves the billing data can be read. The server applies the allowance to each request.
+      await fetchAnalysisDependency('/api/check-limit', { signal });
 
       function startSummary(captions: TranscriptSegment[], info?: VideoInfo | null) {
         setVideo(previous => ({ ...previous, summary: null }));
-        manager.background('takeaways', AI_GENERATION_TIMEOUT_MS, async signal => {
+        let text: string | null = null;
+        const work = manager.background('takeaways', AI_GENERATION_TIMEOUT_MS, async signal => {
           const response = await paidFetch('/api/generate-summary', postJson({
             transcript: captions, videoInfo: info, videoId: id, targetLanguage: info?.language,
           }, signal, flow));
           if (!response.ok) return;
           const { summaryContent } = await response.json();
           signal.throwIfAborted();
-          setVideo(previous => ({ ...previous, summary: summaryContent ?? null }));
+          text = summaryContent || null;
+          setVideo(previous => ({ ...previous, summary: text }));
           if (cached) await persistAnalysisUpdate({ videoId: id, summary: summaryContent }, signal);
         });
+        pendingSummary.current = work.then(() => text);
       }
 
       if (cached) return startSummary(cached.transcript, cached.videoInfo);
@@ -538,10 +542,12 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
   // The update needs the saved row.
   useEffect(() => {
     if (!userId || !highlightsSaved || !video.questions) return;
+    const suggestedQuestions = withoutStockQuestions(video.questions);
+    if (!suggestedQuestions.length) return;
     const manager = abortManager.current;
     const key = 'persist-suggested-questions';
     manager.background(key, 10_000, async signal => {
-      await persistAnalysisUpdate({ videoId, suggestedQuestions: video.questions }, signal);
+      await persistAnalysisUpdate({ videoId, suggestedQuestions }, signal);
     });
     return () => manager.cleanup(key);
   }, [userId, highlightsSaved, video.questions, videoId, persistAnalysisUpdate]);
@@ -865,6 +871,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
               >
                 <RightColumnTabs
                   paidFetch={paidFetch}
+                  readSummary={readSummary}
                   paidWorkUnavailable={error === SERVICE_UNAVAILABLE_MESSAGE}
                   transcript={transcript}
                   selectedTopic={selectedTopic}

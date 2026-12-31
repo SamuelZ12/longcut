@@ -11,6 +11,20 @@ export function sameCaptions(active: TranscriptSegment[], saved: TranscriptSegme
     text === saved[i]?.text && start === Number(saved[i].start) && duration === Number(saved[i].duration));
 }
 
+// When no model returned highlights, placeholders were saved instead: "Highlights from 00:05-09:09" until 2026-12-31,
+// and "Part 1" or "Full Video" until April 2026. A later video can really have parts.
+const firstRealParts = Date.parse('2026-04-02');
+
+export function isFillerTitle(title: unknown, createdAt: string | null | undefined) {
+  if (typeof title !== 'string') return false;
+  return /^Highlights from \d+:\d{2}-\d+:\d{2}$/.test(title)
+    || (/^(?:Part \d+|Full Video)$/.test(title) && Date.parse(createdAt ?? '') < firstRealParts);
+}
+
+export function isFiller(topics: unknown, createdAt: string | null | undefined) {
+  return Array.isArray(topics) && topics.length > 0 && topics.every(topic => isFillerTitle(topic?.title, createdAt));
+}
+
 function finiteNumber(value: unknown) {
   if (typeof value === 'string' && value.trim()) value = Number(value);
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;

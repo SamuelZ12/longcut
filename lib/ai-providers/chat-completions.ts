@@ -160,8 +160,8 @@ const formats: Record<ChatProvider, Format> = {
           if (typeof reply?.answer === 'string') return JSON.stringify(reply);
           throw parsed.error;
         }
-        const value = JSON.parse(text);
-        return JSON.stringify(schema.parse(value));
+        // MiniMax can wrap its JSON in a code fence or a sentence, although the prompt forbids it.
+        return JSON.stringify(schema.parse(safeJsonParse(text)));
       } catch (error) {
         if (schema === chatResponseSchema && error instanceof SyntaxError) return text;
         throw new Error(`MiniMax structured output validation failed: ${errorMessage(error)}`);

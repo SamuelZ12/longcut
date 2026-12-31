@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, Loader2, Sparkles } from "lucide-react";
+import { Download, Loader2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -68,7 +68,7 @@ export function TranscriptExportDialog({
   open, onOpenChange, format, onFormatChange, exportMode, onExportModeChange,
   targetLanguage, onTargetLanguageChange, includeSpeakers, onIncludeSpeakersChange,
   includeTimestamps, onIncludeTimestampsChange, onConfirm, isExporting, error,
-  disableDownloadMessage, hasSpeakerData, willConsumeTopup, videoTitle, translationProgress,
+  disableDownloadMessage, hasSpeakerData, videoTitle, translationProgress,
 }: ReturnType<typeof useTranscriptExport>["dialog"]) {
   const disableTimestampToggle = format === "srt";
   const title = videoTitle ? `Export ${videoTitle}` : "Export transcript";
@@ -191,16 +191,6 @@ export function TranscriptExportDialog({
               />
             </div>
           </div>
-
-          {willConsumeTopup && (
-            <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
-              <Sparkles className="mt-0.5 h-4 w-4" />
-              <p>
-                This export will use one of your Pro top-up credits. You can grab more anytime in{" "}
-                <span className="font-medium">Settings → Billing</span>.
-              </p>
-            </div>
-          )}
 
           {error && (
             <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-600">

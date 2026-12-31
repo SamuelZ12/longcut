@@ -9,7 +9,12 @@ const state = vi.hoisted(() => ({
   failRpc: '', lostAck: '', fastPoll: false, clockOffset: 0,
 }));
 vi.mock('@/lib/security-middleware', () => ({ withSecurity: (handler: unknown) => handler, SECURITY_PRESETS: { PAID: {} } }));
-vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: (...args: unknown[]) => {
+function noPayments() {
+  const query: any = { maybeSingle: async () => ({ data: null, error: null }) };
+  for (const method of ['select', 'eq', 'or', 'order', 'limit']) query[method] = () => query;
+  return query;
+}
+vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ from: noPayments, rpc: (...args: unknown[]) => {
   const result = state.rpc(...args);
   return Object.assign(result, { abortSignal: () => result });
 } }) }));
@@ -17,7 +22,8 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   auth: { getUser: async () => ({ data: { user: state.user }, error: state.authError }) }, from: state.tableAccess,
 }) }));
 vi.mock('@/lib/subscription-manager', () => ({
-  canGenerateVideo: async () => ({ allowed: state.eligible, reason: 'LIMIT_REACHED', subscription: { tier: 'free', topupCredits: 0 } }),
+  canGenerateVideo: async () => ({ allowed: state.eligible, reason: 'LIMIT_REACHED', subscription: { tier: 'free', topupCredits: 0 },
+    stats: { resetAt: '2030-01-01T00:00:00Z' } }),
   consumeVideoCreditAtomic: state.credits,
 }));
 vi.mock('@/lib/access-control', () => ({ hasUnlimitedVideoAllowance: () => false }));
