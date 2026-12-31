@@ -99,6 +99,21 @@ for (const [first, host] of [['openai', 'api.openai.com'], ['gemini', 'generativ
     expect(hosts().filter(name => name === host)).toHaveLength(1);
   });
 
+  it(`fails only the line MiniMax refuses when ${first} refuses the location`, async () => {
+    vi.stubEnv('AI_PROVIDER', first);
+    send.mockImplementation(async (url, init) => {
+      if (String(url).includes('openai')) return refusals.openai();
+      if (String(url).includes('google')) return refusals.gemini();
+      const prompt = String(JSON.parse(String(init?.body)).messages.at(-1).content);
+      if (prompt.includes('line 20')) return Response.json({ base_resp: { status_code: 1026, status_msg: 'input new_sensitive' } });
+      const rows = [...prompt.matchAll(/\[INPUT_(\d+)\]\n(.*)\n\[\/INPUT_\1\]/g)];
+      return Response.json({ choices: [{ message: { content: rows.map(([, i, text]) => `[OUTPUT_${i}]es ${text}[/OUTPUT_${i}]`).join('') } }] });
+    });
+    const texts = Array.from({ length: 35 }, (_, i) => `line ${i}`);
+    const { data } = await ask(translate, { texts, targetLanguage: 'es' });
+    expect(data.translations).toEqual(texts.map((text, i) => i === 20 ? null : `es ${text}`));
+  });
+
   it(`gets translations and themes from MiniMax when ${first} refuses the location`, async () => {
     vi.stubEnv('AI_PROVIDER', first);
     answer = ['<think>Two lines.</think>\n[OUTPUT_0]\nHola\n[/OUTPUT_0]\n[OUTPUT_1]\nAdiós\n[/OUTPUT_1]'];
