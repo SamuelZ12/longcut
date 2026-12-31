@@ -1,6 +1,6 @@
 import { dateValue } from '@/lib/fields';
 import 'server-only';
-import { after, NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { apiError, retryDetails, unavailableResponse } from '@/lib/api-error';
 import { checked } from './supabase/result';
 import { analysisRpc } from '@/lib/supabase/analysis-rpc';
@@ -9,6 +9,7 @@ import { GUEST_LIMIT_MESSAGE } from '@/lib/limit-message';
 import { transcriptEligibility } from '@/lib/transcript-spend';
 import { setGuestCookies } from '@/lib/guest-usage';
 import { DependencyUnavailableError, dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
+import { settleAfterDeparture } from '@/lib/after-departure';
 import { awaitWithSignal } from '@/lib/promise-utils';
 import { isUuidV4 } from '@/lib/request-identity';
 import { isFiller, sameCaptions } from '@/lib/topic-utils';
@@ -76,13 +77,6 @@ export async function createInitialAnalysisFlow(videoId: unknown, signal?: Abort
 function requireValidFlow(valid: unknown) {
   if (valid === false) throw new IntentError(409, 'ANALYSIS_INTENT_REQUIRED', 'This analysis request expired or was already used. Start a new analysis.');
   requireAcknowledgement('initial-analysis-response', valid);
-}
-
-// Cloudflare drops a request's work once its visitor leaves. Keep it alive long enough to settle its attempts.
-function settleAfterDeparture(work: Promise<unknown>) {
-  try {
-    after(work.catch(() => {}));
-  } catch { /* Outside a Next.js request, nothing cuts the work short. */ }
 }
 
 function operation<T>(flow: AnalysisFlow, name: Operation, work: () => Promise<T>): Promise<T> {

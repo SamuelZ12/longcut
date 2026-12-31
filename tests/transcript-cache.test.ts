@@ -173,13 +173,42 @@ describe('reuseTranscript deadlines and cancellation', () => {
     expect(named('finish')).toHaveLength(1);
   });
 
-  it.each([false, true])('cancelled leader has independent 5s finish cleanup (possibly dispatched=%s)', async dispatched => {
+  it('finishes and shares paid captions after their viewer leaves', async () => {
+    installRpc(call => ({ data: call.name.endsWith('acquire') ? leader : true }));
+    const controller = new AbortController();
+    let signal: AbortSignal | undefined;
+    const runFresh = vi.fn(async (work?: AbortSignal) => {
+      await assertTranscriptCacheOwner(true);
+      signal = work;
+      return new Promise<NextResponse>(resolve => { setTimeout(() => resolve(NextResponse.json(payload())), 5000); });
+    });
+    observe(reuseTranscript(request({}, controller.signal), runFresh));
+    await flush(); controller.abort(); await flush();
+    expect(signal?.aborted).toBe(false);
+    expect(named('finish')).toHaveLength(0);
+    await advance(5000);
+    expect(named('finish')[0].args).toMatchObject({ p_payload: { transcript: payload().transcript }, p_uncertain: false });
+    expect(runFresh).toHaveBeenCalledOnce();
+  });
+
+  it('still holds paid captions whose outcome stays unknown after their viewer leaves', async () => {
+    installRpc(call => ({ data: call.name.endsWith('acquire') ? leader : true }));
+    const controller = new AbortController();
+    const result = observe(reuseTranscript(request({}, controller.signal), async () => {
+      await assertTranscriptCacheOwner(true);
+      return new Promise<NextResponse>(() => {});
+    }));
+    await flush(); controller.abort(); await advance(45_000);
+    expect(named('finish')[0].args).toMatchObject({ p_payload: null, p_uncertain: true });
+    unavailable(result);
+  });
+
+  it('cancelled leader has independent 5s finish cleanup before dispatch', async () => {
     installRpc(call => ({ data: call.name.endsWith('acquire') ? leader : true,
       delay: call.name.endsWith('finish') ? Infinity : 0 }));
     const controller = new AbortController();
     let ready = false;
     const runFresh = vi.fn(async () => {
-      if (dispatched) await assertTranscriptCacheOwner(true);
       ready = true;
       return new Promise<NextResponse>(() => {});
     });
@@ -187,9 +216,9 @@ describe('reuseTranscript deadlines and cancellation', () => {
     await flush(); expect(ready).toBe(true);
     controller.abort(); await flush();
     const finish = named('finish')[0];
-    expect(finish.args).toMatchObject({ p_owner: owner, p_payload: null, p_uncertain: dispatched });
+    expect(finish.args).toMatchObject({ p_owner: owner, p_payload: null, p_uncertain: false });
     expect(finish.signal?.aborted).toBe(false);
-    expect(named('assert_owner')).toHaveLength(dispatched ? 1 : 0);
+    expect(named('assert_owner')).toHaveLength(0);
     await advance(4999); expect(result.settled).toBe(false);
     await advance(1); unavailable(result);
     expect(finish.aborted! - finish.started).toBe(5000);
