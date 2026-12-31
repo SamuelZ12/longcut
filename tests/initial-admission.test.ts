@@ -57,3 +57,15 @@ it.each([null, undefined, 'false', {}, false])('requires an explicit boolean fro
   }
   expect(work).not.toHaveBeenCalled();
 });
+
+it.each([[500, false], [503, false], [429, false], [408, true], [504, true], [undefined, true]])(
+  'lets a backup model run after an unbilled error reply (status %s, uncertain %s)', async (status, uncertain) => {
+    rpc.mockImplementation(async name => name === 'reserve_initial_ai_attempt' ? { allowed: true, reservation_id: next } : true);
+    const handler = withInitialAnalysis('summary', async () => {
+      await initialAIAttempt(async () => { throw Object.assign(new Error('private'), { status }); }).catch(() => {});
+      return NextResponse.json({});
+    });
+    expect((await handler(request())).status).toBe(200);
+    expect(rpc).toHaveBeenCalledWith('finish_initial_ai_attempt', { p_id: next, p_uncertain: uncertain });
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private');
+  });

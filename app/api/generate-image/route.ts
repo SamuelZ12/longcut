@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/error-message';
 import { formatCount } from '@/lib/utils';
 import { requestUser } from '@/lib/request-identity';
 import { NextRequest, NextResponse } from 'next/server';
@@ -64,7 +65,8 @@ async function generateImage(input: ImageRequest, apiKey: string, signal: AbortS
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelUsed}:generateContent`;
   signal.throwIfAborted();
   const response = await fetch(endpoint, {
-    method: 'POST', signal, redirect: 'error',
+    // Workers reject redirect: 'error'. An unfollowed redirect fails the response.ok check.
+    method: 'POST', signal, redirect: 'manual',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: buildPrompt(input) }] }],
@@ -139,6 +141,7 @@ async function handler(req: NextRequest) {
     });
   } catch (error) {
     rethrowUnavailable(error);
+    console.error('Image generation failed:', errorMessage(error));
     return apiError(500, 'Failed to generate image');
   }
 }
