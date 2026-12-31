@@ -2,13 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { checked } from '@/lib/supabase/result';
 import { requestFields, apiError, unavailableResponse } from '@/lib/api-error';
 import { withUser, type Viewer, SECURITY_PRESETS } from '@/lib/security-middleware';
-import { captionLanguageSchema } from '@/lib/validation';
 import { findVideoId, findVideoLink } from '@/lib/video-cache';
 import { saveVideoWithoutHighlights } from '@/lib/video-save-utils';
 
 async function handler(req: NextRequest, { user, supabase }: Viewer) {
   try {
-    const { videoId, captionLanguage } = await requestFields(req);
+    const { videoId } = await requestFields(req);
     if (typeof videoId !== 'string' || !videoId) return apiError(400, 'Video ID is required');
     let id = await findVideoId(supabase, videoId);
 
@@ -24,7 +23,7 @@ async function handler(req: NextRequest, { user, supabase }: Viewer) {
 
     // A guest can sign in while reading a video that has no highlights yet.
     if (!id && /^[\w-]{11}$/.test(videoId)) {
-      id = await saveVideoWithoutHighlights(videoId, captionLanguageSchema.safeParse(captionLanguage).data);
+      id = await saveVideoWithoutHighlights(videoId);
     }
     if (!id) return apiError(404, 'Video could not be saved');
     const videoDbId = id;

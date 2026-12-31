@@ -78,7 +78,7 @@ it('saves a video without highlights when its guest signs in', async () => {
   const response = await link({ videoId: 'abcdefghijk', captionLanguage: 'es' });
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ videoDbId: 'new-row' });
-  expect(mocks.saveVideo).toHaveBeenCalledWith('abcdefghijk', 'es');
+  expect(mocks.saveVideo).toHaveBeenCalledWith('abcdefghijk'); // Its default captions, whatever this person was reading.
   mocks.saveVideo.mockReset();
   writes.length = 0;
   expect((await link({ videoId: 'not a video' })).status).toBe(404);

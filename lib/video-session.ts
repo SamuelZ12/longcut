@@ -29,14 +29,17 @@ export function rememberReturn(videoId?: string | null) {
 
 type KeptSummary = { summary: string; receipt: string };
 
+// A saved video can open in another language than the one its reader had chosen.
+const summaryKey = (videoId: string, language?: string | null) => `summary:${videoId}:${language ?? ''}`;
+
 /** A summary written before its video was saved would be lost when sign-in leaves the page. */
-export function keepSummary(videoId: string, kept: KeptSummary) {
-  try { sessionStorage.setItem(`summary:${videoId}`, JSON.stringify(kept)); }
+export function keepSummary(videoId: string, language: string | null | undefined, kept: KeptSummary) {
+  try { sessionStorage.setItem(summaryKey(videoId, language), JSON.stringify(kept)); }
   catch { /* It can be written again. */ }
 }
 
-export function keptSummary(videoId: string): KeptSummary | null {
-  try { return JSON.parse(sessionStorage.getItem(`summary:${videoId}`) ?? 'null'); }
+export function keptSummary(videoId: string, language?: string | null): KeptSummary | null {
+  try { return JSON.parse(sessionStorage.getItem(summaryKey(videoId, language)) ?? 'null'); }
   catch { return null; }
 }
 

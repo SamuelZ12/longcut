@@ -1258,3 +1258,24 @@ it('keeps the conversation through one 503, and Try again lets it go on', async 
   // Chat was already trying the second question again.
   await waitFor(() => expect(screen.getAllByText('An answer')).toHaveLength(2), { timeout: 6000 });
 });
+
+it.each([['fr', 0], ['en', 1]])('shows a kept summary only with captions in its language (video opens in %s)', async (language, shown) => {
+  sessionStorage.setItem('analysis-intent:abcdefghijk', 'authorized');
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/transcript'
+    ? Response.json({ transcript, language: 'en' }) : original(input, options));
+  Object.assign(state, { cacheStatus: 200 });
+  render(<AnalyzePage />);
+  await waitFor(() => expect(state.paid).toHaveBeenCalledWith('/api/generate-summary'));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  cleanup();
+  // Sign-in left the page. The video it saved opens now.
+  const updates: any[] = [];
+  Object.assign(state, { persist: async (_options: unknown, _url: string, body: any) => { updates.push(body); return Response.json({}); },
+    cache: { ...cached(null), topics: null, videoInfo: { ...cached().videoInfo, language } } });
+  render(<AnalyzePage />);
+  await screen.findByText('Transcript workspace');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(updates).toHaveLength(shown);
+  expect(screen.queryAllByRole('button', { name: 'Generate missing summary' })).toHaveLength(1 - shown);
+});

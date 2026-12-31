@@ -30,7 +30,7 @@ async function check(response: Response) {
   throw new NoteError(refusals[response.status] ?? (explained || 'Something went wrong. Please try again.'), { cause: response.status });
 }
 
-export async function saveNote(payload: NoteInput & { youtubeId: string; videoId?: string; expectedUserId?: string; captionLanguage?: string }): Promise<Note> {
+export async function saveNote(payload: NoteInput & { youtubeId: string; videoId?: string; expectedUserId?: string }): Promise<Note> {
   const response = await csrfFetch.post('/api/notes', {
     ...payload, sourceId: payload.sourceId ?? undefined, metadata: payload.metadata ?? undefined,
   });

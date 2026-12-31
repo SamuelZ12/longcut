@@ -80,6 +80,11 @@ it('uses captions already fetched for the page before asking YouTube again', asy
   expect(mocks.captions).not.toHaveBeenCalled();
   expect(saved('video_analyses')[0].values.transcript).toMatchObject([{ text: 'On screen.' }]);
 });
+it('saves the default captions, not the language its first reader chose', async () => {
+  expect((await save({ captionLanguage: 'es' })).status).toBe(201);
+  expect(mocks.captions.mock.calls[0].slice(0, 2)).toEqual([youtubeId, undefined]);
+  expect(mocks.rpc).toHaveBeenCalledWith('transcript_cache_read', { p_key: expect.stringContaining('null') });
+});
 it('leaves a saved video alone', async () => {
   mocks.rows.push({ id: 'theirs', youtube_id: youtubeId });
   expect((await save()).status).toBe(201);

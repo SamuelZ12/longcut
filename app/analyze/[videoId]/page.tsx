@@ -110,7 +110,7 @@ async function readCache(url: string, signal: AbortSignal): Promise<CachedVideo 
 // A new profile or its saved video can take a moment to become available.
 const linkRetries: Record<number, number[]> = { 404: [1000, 2000, 3000], 503: [2000, 4000] };
 
-function linkAfterSignIn(id: string, captionLanguage: () => string | undefined, onLinked: (videoDbId: string) => void) {
+function linkAfterSignIn(id: string, onLinked: (videoDbId: string) => void) {
   const controller = new AbortController();
   const { signal } = controller;
   let timer = setTimeout(link, 1500);
@@ -118,7 +118,7 @@ function linkAfterSignIn(id: string, captionLanguage: () => string | undefined, 
   async function link(attempt = 0) {
     try {
       signal.throwIfAborted();
-      const response = await csrfFetch.post('/api/link-video', { videoId: id, captionLanguage: captionLanguage() }, { signal });
+      const response = await csrfFetch.post('/api/link-video', { videoId: id }, { signal });
       if (response.ok) {
         const { alreadyLinked, videoDbId } = await response.json();
         signal.throwIfAborted();
@@ -305,14 +305,11 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     setVideo(previous => previous.saved ? previous : { ...previous, videoDbId, saved: true });
   }, []);
   const noteActions = useVideoNotes({
-    videoId, videoDbId, userId, captionLanguage: requestedLanguage,
-    requestSignIn: promptSignInForNotes, onVideoSaved: rememberSavedVideo,
+    videoId, videoDbId, userId, requestSignIn: promptSignInForNotes, onVideoSaved: rememberSavedVideo,
   });
-  const shownLanguage = useRef(requestedLanguage);
-  shownLanguage.current = requestedLanguage;
   useEffect(() => {
     if (userId && videoId && (shareReady || pendingVideo() === videoId)) {
-      return linkAfterSignIn(videoId, () => shownLanguage.current, rememberSavedVideo);
+      return linkAfterSignIn(videoId, rememberSavedVideo);
     }
   }, [userId, videoId, shareReady, rememberSavedVideo]);
 
@@ -351,7 +348,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       const { summaryContent, receipt } = await response.json();
       signal.throwIfAborted();
       text = summaryContent || null;
-      if (receipt) keepSummary(flow.videoId, { summary: summaryContent, receipt });
+      if (receipt) keepSummary(flow.videoId, info?.language, { summary: summaryContent, receipt });
       setVideo(previous => ({ ...previous, summary: text, summaryReceipt: receipt }));
     });
     pendingSummary.current = work.then(() => text);
@@ -411,7 +408,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         setVideoDuration(Math.max(0, Number(cached.videoInfo?.duration) || 0));
         if (Array.isArray(cached.topics) && cached.topics.length) cachedHighlights.current = cached;
         if (cached.summary) return;
-        const kept = keptSummary(id);
+        const kept = keptSummary(id, cached.videoInfo?.language);
         if (kept) return setVideo(previous => ({ ...previous, summary: kept.summary, summaryReceipt: kept.receipt }));
       } else if (row?.videoDbId) {
         // Replacing captions does not change the row that owns the notes.

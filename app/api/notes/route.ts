@@ -39,7 +39,7 @@ export const POST = noteRoute('save note', async (req, { supabase, user }) => {
   let videoId = await resolveVideoId(supabase, note);
   if (!videoId) {
     // The first note on a new video saves the video too.
-    videoId = await saveVideoWithoutHighlights(note.youtubeId, note.captionLanguage);
+    videoId = await saveVideoWithoutHighlights(note.youtubeId);
     if (!videoId) return apiError(502, "LongCut couldn't save this video, and a note needs its video. Try again in a few minutes.");
     checked(await linkVideo(supabase, user.id, videoId));
   }

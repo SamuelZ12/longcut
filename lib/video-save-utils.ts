@@ -32,21 +32,21 @@ async function clearFiller(youtubeId: string, title: string) {
     .eq('youtube_id', youtubeId).eq('topics->0->>title', title));
 }
 
-async function freeCaptions(videoId: string, language?: string) {
-  const captions = await fetchYouTubeTranscript(videoId, language, undefined, AbortSignal.timeout(15_000));
+async function freeCaptions(videoId: string) {
+  const captions = await fetchYouTubeTranscript(videoId, undefined, undefined, AbortSignal.timeout(15_000));
   return captions && { ...captions, transcript: mergeTranscriptSegmentsIntoSentences(captions.segments) };
 }
 
 /**
- * Saves a video that has no highlights yet, so notes and libraries can point to it. A caller chooses only the video
- * and the caption language: everyone reads this row, so its captions and title come from this server.
+ * Saves a video that has no highlights yet, so notes and libraries can point to it. A caller chooses only the video:
+ * everyone reads this row, so its captions are the default ones, and they and the title come from this server.
  * It has no owner, charges nobody, and null topics keep it out of the sitemap, public pages and samples.
  */
-export async function saveVideoWithoutHighlights(videoId: string, language?: string) {
+export async function saveVideoWithoutHighlights(videoId: string) {
   try {
     const limit = await checkRateLimit('save-video', RATE_LIMITS.AUTH_GENERATION);
     if (!limit.allowed) return;
-    const captions = await recentCaptions(videoId, language).catch(() => null) ?? await freeCaptions(videoId, language);
+    const captions = await recentCaptions(videoId).catch(() => null) ?? await freeCaptions(videoId);
     if (!captions?.transcript.length) return;
     const { title, author, thumbnail } = await fetchYouTubeVideoInfo(videoId,
       (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }));

@@ -3,9 +3,9 @@ import { toast } from 'sonner';
 import { fetchNotes, saveNote, deleteNote, NoteError } from '@/lib/notes-client';
 import type { Note, NoteInput } from '@/lib/types';
 
-export function useVideoNotes({ videoId, videoDbId, userId, captionLanguage, requestSignIn, onVideoSaved }: {
+export function useVideoNotes({ videoId, videoDbId, userId, requestSignIn, onVideoSaved }: {
   videoId: string | null; videoDbId?: string | null; userId?: string;
-  captionLanguage?: string; requestSignIn: () => void;
+  requestSignIn: () => void;
   /** The first note on a new video also saves the video. */
   onVideoSaved?: (videoDbId: string) => void;
 }) {
@@ -58,9 +58,7 @@ export function useVideoNotes({ videoId, videoDbId, userId, captionLanguage, req
 
   const onSaveNote = useCallback(async (note: NoteInput, onSaved?: () => void) => {
     if (!videoId || !userId) return requestSignIn();
-    const request = saveNote({
-      ...note, expectedUserId: userId, youtubeId: videoId, videoId: videoDbId ?? undefined, captionLanguage,
-    });
+    const request = saveNote({ ...note, expectedUserId: userId, youtubeId: videoId, videoId: videoDbId ?? undefined });
     return changeNote('save', request, (note, changes) => {
       changes.add(note.id);
       setNotes(previous => [note, ...previous.filter(row => row.id !== note.id)]);
@@ -68,7 +66,7 @@ export function useVideoNotes({ videoId, videoDbId, userId, captionLanguage, req
       onSaved?.();
       toast.success('Note saved');
     });
-  }, [videoId, videoDbId, userId, captionLanguage, requestSignIn, onVideoSaved, changeNote]);
+  }, [videoId, videoDbId, userId, requestSignIn, onVideoSaved, changeNote]);
 
   function onDeleteNote(id: string) {
     return changeNote('delete', deleteNote(id), (_, changes) => {
