@@ -35,6 +35,14 @@ test('themed requests never substitute generic highlights for missing matches', 
   expect(ask.mock.calls[0][0]).toContain('Weather');
 });
 
+test.each(['[]', 'not JSON', null])('never invents highlights when no model returns any (%s)', async reply => {
+  ask.mockReset();
+  if (reply === null) ask.mockRejectedValue(new Error('All providers are down'));
+  else ask.mockResolvedValue(reply);
+  const result = await generateTopicsFromTranscript(captions, { provider: 'gemini', includeCandidatePool: true });
+  expect(result).toMatchObject({ topics: [], candidates: [] });
+});
+
 test('theme suggestions keep distinct concepts first and defer related terms', async () => {
   ask.mockReset().mockResolvedValue('Options\n- Apples\n- Apple harvest\n- apples\n- Pears\n- Something with four words\n- Winter');
   expect(await generateThemesFromTranscript(captions)).toEqual(['Apples', 'Pears', 'Winter', 'Apple harvest']);

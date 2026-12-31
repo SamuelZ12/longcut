@@ -11,6 +11,15 @@ export function sameCaptions(active: TranscriptSegment[], saved: TranscriptSegme
     text === saved[i]?.text && start === Number(saved[i].start) && duration === Number(saved[i].duration));
 }
 
+// Until 2026-12-31, equal slices of a video were saved as its highlights when no model returned any.
+export function isFillerTitle(title: unknown) {
+  return typeof title === 'string' && /^(?:Highlights from \d+:\d{2}-\d+:\d{2}|Part \d+)$/.test(title);
+}
+
+export function isFiller(topics: unknown) {
+  return Array.isArray(topics) && topics.length > 0 && topics.every(topic => isFillerTitle(topic?.title));
+}
+
 function finiteNumber(value: unknown) {
   if (typeof value === 'string' && value.trim()) value = Number(value);
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;

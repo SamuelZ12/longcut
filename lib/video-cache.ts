@@ -3,6 +3,7 @@ import { checked } from './supabase/result';
 import { buildVideoSlug, workspacePath } from './utils';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ensureMergedFormat } from './transcript-sentence-merger';
+import { isFiller } from './topic-utils';
 import type { Topic, TranscriptSegment } from './types';
 
 interface AnalysisRow {
@@ -25,11 +26,15 @@ interface AnalysisRow {
   created_by: string | null;
 }
 
+type SavedAnalysis = AnalysisRow & { filler?: string };
+
 // Only a successful empty lookup is a miss. Never start generation on a read failure.
 export async function findAnalysis(client: SupabaseClient, value: string, column: 'youtube_id' | 'slug' = 'youtube_id') {
   const result = await client.from('video_analyses').select('*').eq(column, value).maybeSingle<AnalysisRow>();
   if (column === 'slug' && result.error?.code === '42703') return null;
-  return checked(result, 'video-cache').data;
+  const row: SavedAnalysis | null = checked(result, 'video-cache').data;
+  // Filler counts as no highlights, so every reader offers to generate real ones.
+  return row?.topics && isFiller(row.topics) ? { ...row, topics: [], filler: row.topics[0].title } : row;
 }
 
 export function cachedAnalysis(row: AnalysisRow) {
@@ -119,7 +124,7 @@ export async function libraryVideos(client: SupabaseClient, userId: string) {
     const slug = buildVideoSlug(title, youtube_id, video.slug);
     return {
       id, title, author, duration, accessedAt: accessed_at, favorite: is_favorite,
-      youtubeId: youtube_id, thumbnail: thumbnail_url, topicCount: topics?.length,
+      youtubeId: youtube_id, thumbnail: thumbnail_url, topicCount: isFiller(topics) ? 0 : topics?.length,
       href: workspacePath(youtube_id, slug),
     };
   });

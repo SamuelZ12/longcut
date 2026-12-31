@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { apiError } from '@/lib/api-error';
 import { checked } from '@/lib/supabase/result';
+import { isFillerTitle } from '@/lib/topic-utils';
 import { createClient } from "@/lib/supabase/server";
 import { withSecurity, SECURITY_PRESETS } from "@/lib/security-middleware";
 
@@ -19,10 +20,10 @@ async function handler() {
       const start = attempt < 6 ? Math.floor(Math.random() * count) : 0;
       const size = attempt < 6 ? 5 : 40;
       const { data } = checked(await client.from("video_analyses")
-        .select("youtube_id,title,author,duration,thumbnail_url,slug,language")
+        .select("youtube_id,title,author,duration,thumbnail_url,slug,language,highlight:topics->0->>title")
         .not("topics", "is", null).neq("title", SAMPLE_TITLE).order("created_at", { ascending: false })
         .range(start, Math.min(count, start + size) - 1));
-      const video = data?.find(({ language }) => !language || /^en(?:-|$)/.test(language));
+      const video = data?.find(({ language, highlight }) => !isFillerTitle(highlight) && (!language || /^en(?:-|$)/.test(language)));
       if (!video) continue;
       const { youtube_id, title, author, duration, thumbnail_url, slug } = video;
       return NextResponse.json({

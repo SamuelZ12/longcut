@@ -15,12 +15,21 @@ interface VideoAnalysisParams {
   userId?: string | null;
   language?: string | null;
   availableLanguages?: unknown;
+  fillerTitle?: string;
+}
+
+// The save function keeps another account's highlights, and saved filler looks like highlights to it.
+// The title check leaves the row alone if someone else saved real ones first.
+async function clearFiller(youtubeId: string, title: string) {
+  checked(await createServiceRoleClient().from('video_analyses').update({ topics: [] })
+    .eq('youtube_id', youtubeId).eq('topics->0->>title', title));
 }
 
 // A just-created account may have to wait for its profile before the foreign key can resolve.
 export async function saveVideoAnalysisWithRetry(params: VideoAnalysisParams) {
   for (let attempt = 1; ; attempt++) {
     try {
+      if (params.fillerTitle) await clearFiller(params.youtubeId, params.fillerTitle);
       const { data } = checked(await createServiceRoleClient().rpc('insert_video_analysis_server', {
         p_youtube_id: params.youtubeId,
         p_title: params.title,

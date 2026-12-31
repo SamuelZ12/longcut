@@ -13,6 +13,7 @@ async function handler(request: NextRequest) {
     const { topics, candidates } = await generateTopicsFromTranscript(transcript, {
       videoInfo, includeCandidatePool, excludeTopicKeys: new Set(excludeTopicKeys), mode, language,
     });
+    if (!topics.length) return apiError(502, "We couldn't create highlight reels for this video. Wait a few minutes, then try again.");
     return NextResponse.json({ topics, topicCandidates: includeCandidatePool ? candidates ?? [] : undefined });
   } catch (error) {
     console.error('Error generating topics:', error);

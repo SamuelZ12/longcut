@@ -168,7 +168,11 @@ async function handler(req: NextRequest) {
 
     const { topics, candidates, modelUsed } = await generate(input, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
+    if (!topics.length) return noCredits({
+      error: "We couldn't create highlight reels for this video. Nothing was saved. Wait a few minutes, then try again.",
+    }, 502);
     const saved = await saveVideoAnalysisWithRetry({
+      fillerTitle: row?.filler,
       youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
       author: videoInfo.author || null, duration: videoInfo.duration, thumbnailUrl: videoInfo.thumbnail || null,
       transcript, topics, modelUsed, language: unfinished?.language || videoInfo.language || null,

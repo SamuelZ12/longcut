@@ -36,6 +36,11 @@ it('passes the grid only card fields and retains valid saved slugs', async () =>
   }]);
 });
 
+it('counts saved filler as no highlights', async () => {
+  const video = { ...saved.video, topics: [{ title: 'Highlights from 00:00-05:00' }, { title: 'Highlights from 05:00-10:00' }] };
+  expect((await libraryVideos(client([{ ...saved, video }]), 'viewer'))[0].topicCount).toBe(0);
+});
+
 it('handles two saves of the same video when both lookups saw a missing link', async () => {
   const links = new Set<string>();
   let lookups = 0;

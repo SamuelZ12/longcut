@@ -10,6 +10,7 @@ import { setGuestCookies } from '@/lib/guest-usage';
 import { DependencyUnavailableError, dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
 import { awaitWithSignal } from '@/lib/promise-utils';
 import { isUuidV4 } from '@/lib/request-identity';
+import { isFiller } from '@/lib/topic-utils';
 import { extractVideoId } from '@/lib/utils';
 import { assertInitialAIAdmission, initialAIContext, type AnalysisFlow } from '@/lib/initial-ai-context';
 
@@ -174,7 +175,7 @@ export function initialThemeDiscovery<T>(work: () => Promise<T>): Promise<T> {
 }
 
 export function hasSavedHighlights(topics: unknown) {
-  return Array.isArray(topics) && topics.some(topic => topic && typeof topic === 'object' && !Array.isArray(topic));
+  return Array.isArray(topics) && !isFiller(topics) && topics.some(topic => topic && typeof topic === 'object' && !Array.isArray(topic));
 }
 
 // The saved row can change between admission and generation.

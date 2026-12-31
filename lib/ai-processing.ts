@@ -341,28 +341,6 @@ async function highlightsFromChunks(
   return { topics: groups.flat(), candidates };
 }
 
-export function buildFallbackTopicTitle(startTime: number, endTime: number): string {
-  return `Highlights from ${formatMinutes(startTime)}-${formatMinutes(endTime)}`;
-}
-
-function localHighlights(transcript: TranscriptSegment[], options: GenerateTopicsOptions, limit: number) {
-  // Generic highlights would be misleading when the viewer requested a specific theme.
-  if (options.theme) return [];
-  const size = Math.ceil(transcript.length / limit);
-  const topics: Highlight[] = [];
-  for (let i = 0; i < transcript.length; i += size) {
-    const captions = transcript.slice(i, i + size);
-    const start = captions[0].start;
-    const end = durationOf(captions);
-    const text = captions.map(s => s.text).join(' ').slice(0, 200) + '...';
-    topics.push({
-      title: buildFallbackTopicTitle(start, end),
-      quote: { timestamp: windowLabel(start, end), text },
-    });
-  }
-  return topics.filter(allowed(options));
-}
-
 export function getProviderBackedTopicModel(
   { provider, mode, fastModel, proModel }: GenerateTopicsOptions & { provider: ProviderKey },
 ) {
@@ -484,7 +462,8 @@ export async function generateTopicsFromTranscript(
   });
   options.signal?.throwIfAborted();
   const modelUsed = result?.model ?? getProviderBackedTopicModel({ ...settings(providerUsed), provider: providerUsed });
-  const highlights = result?.topics.length ? result.topics : localHighlights(transcript, options, limit);
+  // Callers report an empty result. Equal slices of the video must never pass for highlights.
+  const highlights = result?.topics ?? [];
   let index: TranscriptIndex | undefined;
   const topics = highlights.slice(0, limit).map(({ title, quote }, i) => {
     index ??= buildTranscriptIndex(transcript);

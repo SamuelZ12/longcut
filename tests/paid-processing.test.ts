@@ -51,6 +51,14 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   },
 }) }));
 vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
+  from: (table: string) => ({ update: (values: unknown) => {
+    const filters: unknown[] = [];
+    const query: any = {
+      eq: (...filter: unknown[]) => { filters.push(filter); return query; },
+      then: (resolve: any) => { state.rpc(`update ${table}`, { values, filters }); resolve({ data: null, error: state.saveError }); },
+    };
+    return query;
+  } }),
   rpc: (name: string, args: any) => {
     const result = (async () => {
     state.rpc(name, args);
@@ -126,7 +134,7 @@ beforeEach(() => {
     imageBalance: null, quotaLost: false, creditError: null, user: null, authError: null, historyFailure: '', throwConnection: false, guestUsed: false });
   vi.clearAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  state.topics.mockResolvedValue({ topics: [], candidates: [], modelUsed: 'test' });
+  state.topics.mockResolvedValue({ topics: [{ title: 'A highlight' }], candidates: [], modelUsed: 'test' });
   state.themes.mockResolvedValue([]);
   state.text.mockResolvedValue({ content: '{"takeaways":[]}' });
   state.upstream.mockImplementation(async () => Response.json({ content: [{ text: 'A useful insight.', offset: 0, duration: 10 }] }));
@@ -893,6 +901,58 @@ it('generates and saves the first highlights of a saved transcript, then reuses 
   state.cache = { ...state.cache, topics };
   expect((await analysis(request('video-analysis'))).status).toBe(200);
   expect(state.topics).toHaveBeenCalledOnce();
+});
+
+const spent = () => state.rpc.mock.calls.map(([name]) => name)
+  .filter(name => /^(insert_video|consume_|update )/.test(name));
+
+it.each(['free', 'guest'])('saves and charges nothing when no model returns highlights (%s)', async kind => {
+  if (kind === 'free') state.user = { id: 'user-1' };
+  state.topics.mockResolvedValue({ topics: [], candidates: [], modelUsed: 'test' });
+  const response = await analysis(request('video-analysis'));
+  expect(response.status).toBe(502);
+  expect(await response.json()).toMatchObject({ error: expect.stringMatching(/try again/), noCreditsUsed: true });
+  expect(spent()).toEqual([]);
+  expect(state.rpc).not.toHaveBeenCalledWith('guest_usage_server', expect.objectContaining({ p_record: true }));
+  expect(state.themes).not.toHaveBeenCalled();
+  expect((await topics(request('generate-topics'))).status).toBe(502);
+});
+
+describe.each([
+  ['current', ['Highlights from 00:05-09:09', 'Highlights from 09:09-125:40']], ['older', ['Part 1', 'Part 2']],
+])('filler highlights saved in the %s format', (_, titles) => {
+  beforeEach(() => {
+    state.cache = { id: 'saved', youtube_id: payload.videoId, title: 'Test', transcript: payload.transcript,
+      topics: titles.map(title => ({ title, segments: [{ startSegmentIdx: 0, endSegmentIdx: 0 }] })) };
+  });
+  it('are not shown on the video or its public page', async () => {
+    expect(await (await cache(request('check-video-cache'))).json()).toMatchObject({ status: 'found', topics: [] });
+    const html = renderToStaticMarkup(await VideoPage({ params: Promise.resolve({ slug: 'test-abcdefghijk' }) }));
+    expect(html).not.toContain(titles[0]);
+    expect(html).toContain('A useful insight.');
+  });
+  it('do not authorize other AI work', async () => {
+    const response = await questions(new NextRequest('http://localhost/api/suggested-questions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    }));
+    expect(response.status).toBe(409);
+    noPaidCalls();
+  });
+  it('are replaced by real ones, which count as usual', async () => {
+    state.user = { id: 'user-1' };
+    expect((await analysis(request('video-analysis'))).status).toBe(200);
+    expect(state.topics).toHaveBeenCalledOnce();
+    expect(spent()).toEqual(['update video_analyses', 'insert_video_analysis_server', 'consume_video_credit_atomically']);
+    // Only while the row still holds the filler this request read.
+    expect(state.rpc).toHaveBeenCalledWith('update video_analyses', { values: { topics: [] },
+      filters: [['youtube_id', payload.videoId], ['topics->0->>title', titles[0]]] });
+  });
+});
+
+it('keeps real highlights that merely mention a range', async () => {
+  state.cache = { id: 'saved', title: 'Test', transcript: payload.transcript,
+    topics: [{ title: 'Highlights from 00:05-09:09' }, { title: 'Why it failed' }] };
+  expect((await (await cache(request('check-video-cache'))).json()).topics).toHaveLength(2);
 });
 
 it.each([

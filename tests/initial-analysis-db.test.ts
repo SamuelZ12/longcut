@@ -121,7 +121,7 @@ describe.skipIf(!local)('initial-analysis actual PostgreSQL admission and mocked
       : Response.json({ choices: [{ message: { content: JSON.stringify({ overview: 'Video overview', questions: ['Why?', 'How?', 'What?'] }) } }] }));
     vi.stubGlobal('fetch', state.paid);
     state.direct.mockResolvedValue(null);
-    state.topics.mockImplementation(async () => { await initialAIAttempt(async () => { state.paid('topics'); }); return { topics: [], candidates: [] }; });
+    state.topics.mockImplementation(async () => { await initialAIAttempt(async () => { state.paid('topics'); }); return { topics: [{ title: 'Highlight' }], candidates: [] }; });
     state.themes.mockImplementation(async () => { await initialAIAttempt(async () => { state.paid('themes'); }); return []; });
     state.save.mockResolvedValue({ success: true, videoId: 'saved' }); state.credits.mockResolvedValue({ success: true });
   });
