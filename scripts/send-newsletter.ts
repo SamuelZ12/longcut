@@ -23,7 +23,7 @@ async function sendNewsletter() {
   const profiles: Profile[] = [];
   const batchSize = 1000;
   for (let from = 0; ; from += batchSize) {
-    const { data, error } = await supabase.from('profiles').select('id, email')
+    const { data, error } = await supabase.from('profiles').select('email, unsubscribe_token')
       .eq('newsletter_subscribed', true).not('email', 'is', null)
       .order('id').range(from, from + batchSize - 1).overrideTypes<Profile[], { merge: false }>();
     if (error) {

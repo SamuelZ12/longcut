@@ -9,10 +9,9 @@ async function sendTestNewsletter() {
   console.log('Sending test newsletter...');
 
   const testEmail = 'zhangsamuel12@gmail.com';
-  const testUserId = 'test-user-id'; // Dummy ID for unsubscribe link
 
   try {
-    const result = await sendEmail(monthlyUpdate({ id: testUserId, email: testEmail }));
+    const result = await sendEmail(monthlyUpdate({ email: testEmail, unsubscribe_token: 'test' }));
     console.log(`✓ Test email sent successfully to ${testEmail}`);
     console.log(`Message ID: ${result.id}`);
   } catch (error) {
