@@ -4,17 +4,18 @@ import { chunks, type TranslationContext } from './shared';
 
 let temperature: number | undefined;
 
+// A null marks a text that was not translated. Never pass off the original as its translation.
 export async function translateBatch(texts: string[], language: string, context?: TranslationContext, signal?: AbortSignal) {
   temperature ??= process.env.TRANSLATION_LLM_TEMPERATURE ? parseFloat(process.env.TRANSLATION_LLM_TEMPERATURE) : 0.3;
   // Each of the route's six workers should have only one model call in flight.
-  const results: string[] = [];
+  const results: (string | null)[] = [];
   for (const group of chunks(texts, 35)) results.push(...await translate(group, language, context, signal));
   return results;
 }
 
 async function translate(
   texts: string[], targetLanguage: string, context?: TranslationContext, signal?: AbortSignal, attempt = 1,
-): Promise<string[]> {
+): Promise<(string | null)[]> {
   signal?.throwIfAborted();
   const scenario = context?.scenario ?? 'general';
   try {
@@ -24,21 +25,21 @@ async function translate(
     });
     signal?.throwIfAborted();
     const { values, count } = parse(reply, texts.length);
-    if (count) {
-      // Unnumbered text cannot be aligned across a missing or extra line.
-      if (values.length !== texts.length) return texts;
-      const missing = values.flatMap((value, index) => value === null ? [index] : []);
-      if (attempt < 3 && count / texts.length < 0.9 && missing.length && missing.length <= 10) {
+    // Unnumbered text cannot be aligned across a missing or extra line.
+    if (count && values.length === texts.length) {
+      const missing = values.flatMap((value, index) => value === null && texts[index].trim() ? [index] : []);
+      if (attempt < 3 && missing.length) {
         const recovered = await translate(missing.map(i => texts[i]), targetLanguage, context, signal, attempt + 1);
         recovered.forEach((value, i) => { values[missing[i]] = value; });
       }
-      return values.map((value, i) => value || texts[i]);
+      // The model may leave out a line of filler words. Keep the original there.
+      return values.map((value, i) => value === '' || !texts[i].trim() ? texts[i] : value);
     }
   } catch {
     signal?.throwIfAborted();
     console.error('[LLM Translation] Failed to translate batch', { attempt, textCount: texts.length });
   }
-  if (attempt === 3) return texts;
+  if (attempt === 3) return texts.map(() => null);
   await new Promise(resolve => setTimeout(resolve, 500 * attempt));
   return translate(texts, targetLanguage, context, signal, attempt + 1);
 }

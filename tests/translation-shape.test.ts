@@ -6,24 +6,37 @@ vi.mock('@/lib/ai-client', () => ({ generateAIResponse: vi.fn() }));
 const model = vi.mocked(generateAIResponse);
 beforeEach(() => { model.mockReset(); });
 
-it('keeps every original slot for unnumbered responses with an ambiguous count', async () => {
+async function translated(texts: string[]) {
+  vi.useFakeTimers();
+  try {
+    const result = translateBatch(texts, 'es');
+    await vi.runAllTimersAsync();
+    return await result;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+it('asks again for an unnumbered reply with an ambiguous count, then reports every line as failed', async () => {
   model.mockResolvedValueOnce('uno<<<TRANSLATION>>>tres').mockResolvedValueOnce('uno<<<TRANSLATION>>>dos<<<TRANSLATION>>>tres');
-  expect(await translateBatch(['one', 'two', 'three'], 'es')).toEqual(['one', 'two', 'three']);
-  expect(await translateBatch(['one', 'two'], 'es')).toEqual(['one', 'two']);
+  expect(await translated(['one', 'two', 'three'])).toEqual(['uno', 'dos', 'tres']);
   expect(model).toHaveBeenCalledTimes(2);
+  model.mockReset().mockResolvedValue('uno<<<TRANSLATION>>>tres');
+  expect(await translated(['one', 'two', 'three'])).toEqual([null, null, null]);
+  expect(model).toHaveBeenCalledTimes(3);
 });
 
-it('keeps the first slot of the next 35-line chunk aligned after a short response', async () => {
+it('keeps the next 35-line chunk aligned when the first one fails', async () => {
   const texts = Array.from({ length: 36 }, (_, index) => 'row ' + index);
-  model.mockResolvedValueOnce('short reply').mockResolvedValueOnce('[OUTPUT_0]última[/OUTPUT_0]');
-  expect(await translateBatch(texts, 'es')).toEqual([...texts.slice(0, 35), 'última']);
-  expect(model).toHaveBeenCalledTimes(2);
+  model.mockImplementation(async prompt => prompt.includes('row 35') ? '[OUTPUT_0]última[/OUTPUT_0]' : 'short reply');
+  expect(await translated(texts)).toEqual([...Array(35).fill(null), 'última']);
+  expect(model).toHaveBeenCalledTimes(4);
 });
 
-it('never counts a repeated number as the missing line or returns a null translation', async () => {
-  model.mockResolvedValue('[OUTPUT_0]uno[/OUTPUT_0][OUTPUT_0]uno[/OUTPUT_0]');
-  expect(await translateBatch(['one', 'two'], 'es')).toEqual(['uno', 'two']);
-  expect(model).toHaveBeenCalledOnce();
+it('reports a line as failed when no attempt translates it', async () => {
+  model.mockResolvedValueOnce('[OUTPUT_0]uno[/OUTPUT_0][OUTPUT_0]uno[/OUTPUT_0]').mockRejectedValue(new Error('Offline'));
+  expect(await translated(['one', 'two', ' '])).toEqual(['uno', null, ' ']);
+  expect(model).toHaveBeenCalledTimes(3);
 });
 
 it('requests only missing indexed lines and respects an intentionally empty output', async () => {

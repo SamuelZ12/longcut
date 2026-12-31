@@ -21,7 +21,7 @@ const rateLimited = (error: unknown) => /429|rate limit/.test(String(error));
 
 export async function fetchTranslations(
   paidFetch: typeof fetch, texts: string[], targetLanguage: string, context?: TranslationContext, retries = 0, signal?: AbortSignal,
-): Promise<string[]> {
+): Promise<(string | null)[]> {
   const body = JSON.stringify({ texts, targetLanguage, context });
   for (let attempt = 0; ; attempt++) {
     try {
@@ -113,19 +113,27 @@ export class TranslationBatcher {
     try {
       const values = await fetchTranslations(this.paidFetch, texts, language, requests[0].context, this.retries, signal);
       signal.throwIfAborted();
-      const byText = new Map(texts.map((text, i) => [text, values[i] || text]));
+      const byText = new Map(texts.map((text, i) => [text, values[i]]));
+      const failed = new Error('Some texts were not translated');
       for (const request of requests) {
-        const value = byText.get(request.text)!;
-        this.cache.set(request.cacheKey, value);
-        request.resolve(value);
+        const value = byText.get(request.text);
+        if (typeof value === 'string') {
+          this.cache.set(request.cacheKey, value);
+          request.resolve(value);
+        } else request.reject(failed);
       }
+      if (values.some(value => typeof value !== 'string')) this.onError?.(failed, false);
     } catch (error) {
       // Once paid work is blocked, even groups already removed from the queue must stop.
       if (error instanceof DependencyUnavailableError) {
         this.blocked = error;
         for (const request of [...requests, ...this.queue.splice(0)]) request.reject(error);
       } else {
-        for (const request of requests) request.resolve(request.text);
+        // A language change is not a failure, so the texts it cancels stay as they are.
+        for (const request of requests) {
+          if (signal.aborted) request.resolve(request.text);
+          else request.reject(error as Error);
+        }
       }
       if (!signal.aborted) this.onError?.(error as Error, rateLimited(error));
     }

@@ -73,24 +73,34 @@ export function useTranslation(paidFetch: typeof fetch = fetch, source?: Transcr
     // Report only the outstanding captions. Export can run in parallel with the visible rows.
     if (!missing.length) return output;
     let completed = 0;
+    let failed = false;
     progress(completed, missing.length);
     const details = context('transcript', info);
     await mapTranslationBatches(missing, async group => {
+      // Let requests in progress finish, but start no more.
+      if (failed) return;
       try {
         const translated = await fetchTranslations(paidFetch, group.map(row => row.text), language, details, 3, signal);
         signal?.throwIfAborted();
-        group.forEach(({ index, key, text }, i) => {
-          output[index] = translated[i] ?? text;
-          track.cache.set(key, output[index]);
+        group.forEach(({ index, key }, i) => {
+          const text = translated[i];
+          if (typeof text !== 'string') {
+            failed = true;
+            return;
+          }
+          output[index] = text;
+          track.cache.set(key, text);
+          completed++;
         });
       } catch (error) {
         signal?.throwIfAborted();
         rethrowUnavailable(error);
         console.error('[Bulk Translation] Chunk error:', error);
+        failed = true;
       }
-      completed += group.length;
       progress(completed, missing.length);
     });
+    if (failed) throw new Error('Some lines could not be translated, so no file was made. Try again: finished lines are kept.');
     return output;
   }
 
