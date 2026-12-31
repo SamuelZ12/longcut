@@ -165,7 +165,6 @@ export default function Home() {
                     fill
                     sizes="100px"
                     className="object-cover"
-                    priority
                   />
                 </div>
               </div>
