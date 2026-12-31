@@ -1,5 +1,6 @@
 import type Stripe from 'stripe';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { createServiceRoleClient } from './supabase/admin';
 import { required } from './supabase/result';
 import type { ProfilesUpdate, SubscriptionStatus, SubscriptionTier } from '@/lib/supabase/types';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
@@ -171,7 +172,7 @@ export async function canGenerateImage(userId: string, options: AccountOptions) 
 }
 
 interface CreditOptions {
-  client: DatabaseClient;
+  /** Always the signed-in user's own ID. */
   userId: string;
   youtubeId: string;
   statsSnapshot: Pick<GenerationDecision['stats'], 'tier' | 'periodStart' | 'periodEnd'>;
@@ -179,10 +180,10 @@ interface CreditOptions {
 }
 
 // The RPC locks the profile and checks the allowance again before recording a credit.
-async function consumeCredit(kind: Allowance, { client, userId, youtubeId, statsSnapshot, videoAnalysisId }: CreditOptions) {
+async function consumeCredit(kind: Allowance, { userId, youtubeId, statsSnapshot, videoAnalysisId }: CreditOptions) {
   const { tier, periodStart, periodEnd } = statsSnapshot;
   const { limits, credit } = allowances[kind];
-  const { data } = await required(credit, () => client.rpc(`consume_${kind}_credit_atomically`, {
+  const { data } = await required(credit, () => createServiceRoleClient().rpc(`consume_${kind}_credit_atomically`, {
     p_user_id: userId,
     p_youtube_id: youtubeId,
     ...(kind === 'video' && { p_identifier: `user:${userId}` }),

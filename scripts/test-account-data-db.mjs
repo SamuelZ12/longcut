@@ -10,6 +10,7 @@ const files = {
   deletion: '20270101110000_account_deletion.sql',
   token: '20270101120000_unsubscribe_token.sql',
   creator: '20270101130000_video_creator_column.sql',
+  credits: '20270102100000_server_only_credit_functions.sql',
 };
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -132,6 +133,42 @@ try {
     for (const role of ['anon', 'authenticated']) assert.equal(sql(`${as(role)} SELECT count(*) FROM (SELECT ${columns} FROM video_analyses) v`), '1');
     assert.equal(sql(`${as('service_role')} SELECT created_by FROM video_analyses`), A);
     refused(`${viewer} UPDATE video_analyses SET title = 'x'`, /permission denied/);
+  });
+
+  // The code before and after this change calls the same functions, as the user and as the server.
+  const period = "now() - interval '1 day', now() + interval '1 day'";
+  const record = (who, user, video) => {
+    sql(`${who} SELECT consume_video_credit_atomically('${user}', '${video}', 'user:x', 'free', 100, ${period})`);
+    sql(`${who} SELECT consume_image_credit_atomically('${user}', '${video}', 'free', 100, ${period})`);
+    for (const table of ['video_generations', 'image_generations']) {
+      assert.equal(sql(`SELECT count(*) FROM ${table} WHERE user_id = '${user}' AND youtube_id = '${video}' AND counted_toward_limit`), '1');
+    }
+  };
+  check('credits: the old and new code both work before the migration', () => {
+    record(viewer, A, 'old-code');
+    record(as('service_role'), B, 'new-code');
+  });
+  apply('credits');
+  check('credits: only the server can record one after the migration', () => {
+    for (const [role, id] of [['anon', undefined], ['authenticated', A]]) {
+      refused(`${as(role, id)} SELECT consume_video_credit_atomically('${A}', 'client', 'user:x', 'free', 100, ${period})`, /permission denied/);
+      refused(`${as(role, id)} SELECT consume_image_credit_atomically('${A}', 'client', 'free', 100, ${period})`, /permission denied/);
+    }
+    record(as('service_role'), A, 'after');
+  });
+  check('credits: people still read their own usage, and nobody else\'s', () => {
+    for (const name of ['get_usage_breakdown', 'get_image_usage_breakdown']) {
+      assert.match(sql(`${viewer} SELECT counted FROM ${name}('${A}', ${period})`), /^[1-9]/);
+      refused(`${viewer} SELECT * FROM ${name}('${B}', ${period})`, /Not allowed to read usage/);
+      refused(`${as('anon')} SELECT * FROM ${name}('${B}', ${period})`, /permission denied/);
+    }
+  });
+  check('credits: the rollback lets the old code work again', () => {
+    for (let i = 0; i < 2; i++) sql(rollback('credits'));
+    record(viewer, A, 'rolled-back');
+    refused(`${viewer} SELECT consume_video_credit_atomically('${B}', 'x', 'user:x', 'free', 100, ${period})`, /Not allowed to use credits/);
+    apply('credits');
+    refused(`${viewer} SELECT consume_video_credit_atomically('${A}', 'x', 'user:x', 'free', 100, ${period})`, /permission denied/);
   });
 
   check('an account that created a video can be deleted; its video and audit rows stay', () => {
