@@ -6,12 +6,23 @@ import { apiError, requestFields, unavailableResponse } from '@/lib/api-error';
 import { z } from 'zod';
 import { withUser, type Viewer, SECURITY_PRESETS } from '@/lib/security-middleware';
 import { billingOrigin, getStripeClient, isStripeError, portalUrl, STRIPE_PRICE_IDS, verifiedCustomer } from '@/lib/stripe-client';
+import { createServiceRoleClient } from '@/lib/supabase/admin';
+import { planLapsed, updateSubscription } from '@/lib/subscription-manager';
 import { formatValidationError } from '@/lib/validation';
 
 const checkout = z.object({
   priceType: z.enum(['subscription', 'subscription_annual', 'topup']),
   currency: z.enum(['usd', 'cny']).default('usd'),
 });
+
+// We heard nothing from Stripe after this plan's period ended, so ask whether it is still running.
+async function lapsedPlanEnded(planId: string, userId: string) {
+  const stripe = getStripeClient();
+  const plan = await stripe.subscriptions.retrieve(planId);
+  if (plan.status === 'canceled' || plan.status === 'incomplete_expired') return true;
+  await updateSubscription(createServiceRoleClient(), userId, plan, stripe);
+  return false;
+}
 
 async function customerFor({ user, supabase }: Viewer, email: string, customerId: string | null) {
   const stripe = getStripeClient();
@@ -42,7 +53,7 @@ async function handler(req: NextRequest, viewer: Viewer) {
   const { user, supabase } = viewer;
   try {
     const { data: profile } = await required('billing-customer', () => supabase.from('profiles')
-      .select('email, subscription_tier, subscription_status, stripe_customer_id, stripe_subscription_id')
+      .select('email, subscription_tier, subscription_status, stripe_customer_id, stripe_subscription_id, subscription_current_period_end')
       .eq('id', user.id).maybeSingle());
     if (!profile) return apiError(404, 'User profile not found');
     const email = user.email || profile.email;
@@ -52,7 +63,8 @@ async function handler(req: NextRequest, viewer: Viewer) {
     if (!parsed.success) return apiError(400, 'Validation failed', formatValidationError(parsed.error));
     const { priceType, currency } = parsed.data;
     // A scheduled cancellation can be resumed. Never open a second renewing plan.
-    if (priceType !== 'topup' && profile.stripe_subscription_id && profile.subscription_status !== 'canceled') {
+    if (priceType !== 'topup' && profile.stripe_subscription_id && profile.subscription_status !== 'canceled' &&
+        !(planLapsed(profile) && await lapsedPlanEnded(profile.stripe_subscription_id, user.id))) {
       const url = await portalUrl(getStripeClient(), profile.stripe_customer_id, user.id);
       if (!url) return apiError(500, 'Unable to process payment setup');
       return NextResponse.json({ url });

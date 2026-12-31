@@ -25,16 +25,30 @@ const allowances = {
 type Allowance = keyof typeof allowances;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CYCLE_MS = 30 * DAY_MS;
+// Stripe retries a failed webhook for up to three days. The rest is time to notice and resend it.
+const RENEWAL_GRACE_MS = 7 * DAY_MS;
+const paying: SubscriptionStatus[] = ['active', 'trialing', 'past_due'];
 
 function asDate(value?: string | null) {
   return value ? new Date(value) : null;
 }
 
-export async function getUserSubscriptionStatus(userId: string, { client }: AccountOptions) {
-  const { data: profile } = await required('subscription', () => client.from('profiles')
-    .select('full_name, created_at, subscription_tier, subscription_status, stripe_customer_id, subscription_current_period_start, subscription_current_period_end, cancel_at_period_end, topup_credits')
+// Every renewal moves the period end, even when the card fails. A Stripe plan still showing an old
+// one after the grace period ended without us hearing about it. Manual grants have no Stripe plan.
+export function planLapsed(profile: ProfilesUpdate | null, now = new Date()) {
+  const end = asDate(profile?.subscription_current_period_end);
+  const status = profile?.subscription_status;
+  return profile?.subscription_tier === 'pro' && !!profile.stripe_subscription_id && !!end &&
+    (!status || paying.includes(status)) && now.getTime() > end.getTime() + RENEWAL_GRACE_MS;
+}
+
+export async function getUserSubscriptionStatus(userId: string, { client, now }: AccountOptions) {
+  const { data } = await required('subscription', () => client.from('profiles')
+    .select('full_name, created_at, subscription_tier, subscription_status, stripe_customer_id, stripe_subscription_id, subscription_current_period_start, subscription_current_period_end, cancel_at_period_end, topup_credits')
     .eq('id', userId)
     .maybeSingle<ProfilesUpdate>());
+
+  const profile = planLapsed(data, now) ? { ...data, ...endedPlan } : data;
 
   // Profiles are optional. A failed read must never grant a default allowance.
   return {
@@ -78,7 +92,7 @@ function billingPeriod(subscription: Subscription, now: Date) {
 }
 
 async function allowance(kind: Allowance, userId: string, { client, now = new Date() }: AccountOptions) {
-  const subscription = await getUserSubscriptionStatus(userId, { client });
+  const subscription = await getUserSubscriptionStatus(userId, { client, now });
   const { tier, status } = subscription;
   const { periodStart, periodEnd } = billingPeriod(subscription, now);
   const { limits, usage, rpc } = allowances[kind];
@@ -97,7 +111,7 @@ async function allowance(kind: Allowance, userId: string, { client, now = new Da
   }
   const baseRemaining = Math.max(0, baseLimit - counted);
   const stats = { tier, baseLimit, counted, baseRemaining, periodStart, periodEnd, resetAt };
-  const inactive = tier === 'pro' && status && !['active', 'trialing', 'past_due'].includes(status);
+  const inactive = tier === 'pro' && status && !paying.includes(status);
   return { subscription, stats, cached, inactive };
 }
 

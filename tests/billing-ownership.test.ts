@@ -5,7 +5,7 @@ import { POST as checkout } from '@/app/api/stripe/create-checkout-session/route
 import { POST as portal } from '@/app/api/stripe/create-portal-session/route';
 
 const service = vi.hoisted(() => ({
-  customer: vi.fn(), create: vi.fn(), session: vi.fn(), transport: vi.fn<typeof fetch>(),
+  plan: vi.fn(), customer: vi.fn(), create: vi.fn(), session: vi.fn(), transport: vi.fn<typeof fetch>(),
 }));
 let supabase: SupabaseClient;
 vi.mock('@/lib/security-middleware', () => ({
@@ -20,8 +20,10 @@ vi.mock('@/lib/stripe-client', async original => ({
     customers: { retrieve: service.customer, create: service.create },
     billingPortal: { sessions: { create: service.session } },
     checkout: { sessions: { create: service.session } },
+    subscriptions: { retrieve: service.plan },
   })),
 }));
+vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => supabase }));
 const profile = { id: 'viewer', stripe_customer_id: 'customer' };
 const request = (headers: HeadersInit = {}) => new NextRequest('http://localhost/api/billing', {
   method: 'POST', headers, body: JSON.stringify({ priceType: 'subscription' }),
@@ -138,4 +140,25 @@ it('uses the portal rather than selling two overlapping plans during a scheduled
   }));
   expect((await checkout(request())).status).toBe(200);
   expect(service.session).toHaveBeenCalledExactlyOnceWith({ customer: 'customer', return_url: 'https://app.example.invalid/settings' });
+});
+
+it.each([
+  ['canceled', 'subscription'], ['incomplete_expired', 'subscription'], ['active', undefined], ['past_due', undefined],
+] as const)('asks Stripe about a plan it went quiet on: %s', async (status, mode) => {
+  const plan = { id: 'quiet', status, customer: 'customer', metadata: { userId: 'viewer' }, cancel_at_period_end: false,
+    current_period_start: 1_900_000_000, current_period_end: 1_930_000_000 };
+  service.plan.mockResolvedValue(plan);
+  const writes: Record<string, unknown>[] = [];
+  service.transport.mockImplementation(async (_url, init) => {
+    if (init?.method !== 'PATCH') return Response.json({
+      ...profile, stripe_subscription_id: 'quiet', subscription_tier: 'pro', subscription_status: 'active',
+      subscription_current_period_end: '2026-01-04T00:00:00Z',
+    });
+    writes.push(JSON.parse(String(init.body)));
+    return Response.json([], { headers: { 'content-range': '*/1' } });
+  });
+  expect((await checkout(request())).status).toBe(200);
+  // An ended plan can be bought again. A running one opens the portal, and an active one gets its dates back.
+  expect(service.session.mock.calls[0][0].mode).toBe(mode);
+  expect(writes.map(write => write.subscription_tier)).toEqual(status === 'active' ? ['pro'] : []);
 });

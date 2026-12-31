@@ -40,7 +40,8 @@ let conflict = false;
 let currentPlan: string | null;
 let scheduled = false;
 let failure: boolean;
-let duplicateEvent: boolean;
+const recorded = new Set<string>();
+let losses: string[];
 let paidIntent: boolean;
 const grants = vi.fn();
 let lostReply = false;
@@ -56,7 +57,8 @@ beforeEach(() => {
   conflict = false;
   currentPlan = 'plan';
   failure = false;
-  duplicateEvent = false;
+  recorded.clear();
+  losses = [];
   paidIntent = false;
   lostReply = false;
   mock.retrieve.mockResolvedValue(session);
@@ -66,7 +68,15 @@ beforeEach(() => {
   const transport: typeof fetch = async (input, options) => {
     const path = new URL(String(input)).pathname.split('/').pop();
     records.push(options?.method + ' ' + path);
-    if (path === 'stripe_events' && duplicateEvent) return Response.json({ code: '23505' }, { status: 409 });
+    if (path === 'stripe_events') {
+      const id = JSON.parse(String(options?.body ?? '{}')).event_id;
+      const fault = losses.includes(options?.method + ' ' + path);
+      if (fault && options?.method === 'DELETE') return Response.json({ code: '57P03' }, { status: 503 });
+      if (recorded.has(id)) return Response.json({ code: '23505' }, { status: 409 });
+      if (id) recorded.add(id);
+      else recorded.clear();
+      if (fault) return new Response('Bad gateway', { status: 502 });
+    }
     if (path === 'apply_topup_purchase') {
       const applied = !paidIntent;
       if (applied) grants(JSON.parse(String(options?.body)));
@@ -111,27 +121,62 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-it('verifies the signature before reserving the event and does not release another worker’s reservation', async () => {
+it('verifies the signature before touching the database', async () => {
   expect((await webhook(request(''))).status).toBe(400);
   mock.verify.mockRejectedValueOnce(new Error('invalid signature'));
   expect((await webhook(request())).status).toBe(400);
   expect(records).toEqual([]);
-  duplicateEvent = true;
-  expect((await webhook(request())).status).toBe(200);
-  expect(records).toEqual(['POST stripe_events']);
-  expect(mock.log).not.toHaveBeenCalled();
 });
 
-it('keeps the event reservation after a successful profile update', async () => {
+it('records an event only after applying it, and a repeat changes nothing', async () => {
   expect((await webhook(request())).status).toBe(200);
-  expect(records).toEqual(['POST stripe_events', 'PATCH profiles']);
+  expect(records).toEqual(['PATCH profiles', 'POST stripe_events']);
   expect(mock.log).toHaveBeenCalledOnce();
+  expect((await webhook(request())).status).toBe(200);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+});
+
+const ended = { id: 'ended', type: 'customer.subscription.deleted', data: { object: { ...subscription, status: 'canceled' } } };
+
+it('applies a cancellation on retry after an outage that failed everything', async () => {
+  mock.verify.mockResolvedValue(ended);
+  failure = true;
+  losses = ['DELETE stripe_events'];
+  expect((await webhook(request())).status).toBe(500);
+  failure = false;
+  losses = [];
+  expect((await webhook(request())).status).toBe(200);
+  expect(writes[0]).toMatchObject({ subscription_tier: 'free', stripe_subscription_id: null });
+});
+
+it('never drops a cancellation because the reply to one database write was lost', async () => {
+  mock.verify.mockResolvedValue(ended);
+  losses = ['POST stripe_events'];
+  const first = await webhook(request());
+  losses = [];
+  if (!first.ok) expect((await webhook(request())).status).toBe(200);
+  expect(writes[0]).toMatchObject({ subscription_tier: 'free', stripe_subscription_id: null });
+});
+
+it('applies a cancellation that an earlier version only marked as seen', async () => {
+  mock.verify.mockResolvedValue(ended);
+  recorded.add('ended');
+  expect((await webhook(request())).status).toBe(200);
+  expect(writes[0]).toMatchObject({ subscription_tier: 'free' });
+});
+
+it('a cancellation that arrives again cannot touch the plan bought since', async () => {
+  currentPlan = 'replacement';
+  mock.verify.mockResolvedValue(ended);
+  for (let i = 0; i < 2; i++) expect((await webhook(request())).status).toBe(200);
+  expect(writes).toEqual([]);
 });
 
 it('allows a webhook retry when the profile does not exist yet', async () => {
   profileCount = 0;
   expect((await webhook(request())).status).toBe(500);
-  expect(records).toEqual(['POST stripe_events', 'PATCH profiles', 'GET profiles', 'DELETE stripe_events']);
+  expect(records).toEqual(['PATCH profiles', 'GET profiles']);
   expect(mock.log).not.toHaveBeenCalled();
 });
 
@@ -239,11 +284,11 @@ it('a standalone invoice cannot change a plan for the same customer', async () =
   expect(mock.log).not.toHaveBeenCalled();
 });
 
-it('releases an invoice event for retry if the database rejects it', async () => {
+it('asks Stripe to retry an invoice event if the database rejects it', async () => {
   failure = true;
   mock.verify.mockResolvedValueOnce({ id: 'invoice', type: 'invoice.payment_failed', data: { object: { subscription: 'plan' } } });
   expect((await webhook(request())).status).toBe(500);
-  expect(records.at(-1)).toBe('DELETE stripe_events');
+  expect(recorded.size).toBe(0);
   expect(mock.log).not.toHaveBeenCalled();
 });
 
@@ -328,13 +373,12 @@ it('a lost purchase response never triggers a balance rewrite or duplicate grant
   expect(records).toEqual(['POST apply_topup_purchase', 'POST apply_topup_purchase']);
 });
 
-it('delivers a settled top-up after an abandoned webhook reservation', async () => {
-  duplicateEvent = true;
+it('delivers a settled top-up that was already marked as seen', async () => {
+  recorded.add('interrupted');
   mock.verify.mockResolvedValue({ id: 'interrupted', type: 'checkout.session.async_payment_succeeded', data: { object: topup } });
   for (let attempt = 0; attempt < 2; attempt++) expect((await webhook(request())).status).toBe(200);
   expect(grants).toHaveBeenCalledOnce();
   expect(mock.log).toHaveBeenCalledOnce();
-  expect(records).not.toContain('DELETE stripe_events');
 });
 
 it('distinguishes bad checkout input, unknown sessions and invalid grant data', async () => {
@@ -378,11 +422,11 @@ it.each(['customer.subscription.updated', 'invoice.payment_succeeded', 'invoice.
   },
 );
 
-it('releases the webhook if it cannot read current plan status', async () => {
+it('asks Stripe to retry if it cannot read current plan status', async () => {
   mock.subscription.mockRejectedValueOnce(new Error('unavailable'));
   expect((await webhook(request())).status).toBe(500);
   expect(writes).toEqual([]);
-  expect(records.at(-1)).toBe('DELETE stripe_events');
+  expect(recorded.size).toBe(0);
 });
 
 it.each([true, false])('honors a legacy replacement only while the matched cancellation remains scheduled (%s)', async canceling => {
