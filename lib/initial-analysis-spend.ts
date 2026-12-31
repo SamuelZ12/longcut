@@ -1,6 +1,6 @@
 import { dateValue } from '@/lib/fields';
 import 'server-only';
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 import { apiError, retryDetails, unavailableResponse } from '@/lib/api-error';
 import { checked } from './supabase/result';
 import { analysisRpc } from '@/lib/supabase/analysis-rpc';
@@ -8,6 +8,7 @@ import { createClient } from '@/lib/supabase/server';
 import { transcriptEligibility } from '@/lib/transcript-spend';
 import { setGuestCookies } from '@/lib/guest-usage';
 import { DependencyUnavailableError, dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
+import { awaitWithSignal } from '@/lib/promise-utils';
 import { isUuidV4 } from '@/lib/request-identity';
 import { extractVideoId } from '@/lib/utils';
 import { assertInitialAIAdmission, initialAIContext, type AnalysisFlow } from '@/lib/initial-ai-context';
@@ -63,7 +64,20 @@ function requireValidFlow(valid: unknown) {
   requireAcknowledgement('initial-analysis-response', valid);
 }
 
-async function operation<T>(flow: AnalysisFlow, name: Operation, work: () => Promise<T>): Promise<T> {
+// Cloudflare drops a request's work once its visitor leaves. Keep it alive long enough to settle its attempts.
+function settleAfterDeparture(work: Promise<unknown>) {
+  try {
+    after(work.catch(() => {}));
+  } catch { /* Outside a Next.js request, nothing cuts the work short. */ }
+}
+
+function operation<T>(flow: AnalysisFlow, name: Operation, work: () => Promise<T>): Promise<T> {
+  const running = runOperation(flow, name, work);
+  settleAfterDeparture(running);
+  return running;
+}
+
+async function runOperation<T>(flow: AnalysisFlow, name: Operation, work: () => Promise<T>): Promise<T> {
   requireValidFlow(await rpc('claim_initial_analysis_operation', { p_flow: flow.id, p_video: flow.videoId,
     p_identifiers: flow.identity.identifiers, p_operation: name, p_tier: flow.identity.tier }, flow.signal));
   let admissionFailure: unknown;
@@ -71,9 +85,25 @@ async function operation<T>(flow: AnalysisFlow, name: Operation, work: () => Pro
     if (admissionFailure) throw admissionFailure;
   }
 
+  async function finish(id: string, uncertain: boolean) {
+    const done = await rpc('finish_initial_ai_attempt', { p_id: id, p_uncertain: uncertain });
+    requireAcknowledgement('initial-analysis-transition', done);
+  }
+
   async function reserve() {
     assertHealthy();
-    const result = await rpc('reserve_initial_ai_attempt', { p_flow: flow.id, p_operation: name }, flow.signal) as Record<string, unknown> | null;
+    flow.signal.throwIfAborted();
+    // The database can record this attempt after the visitor leaves, so the call has only its own deadline.
+    const reply = rpc('reserve_initial_ai_attempt', { p_flow: flow.id, p_operation: name });
+    const result = await awaitWithSignal(reply, flow.signal).catch(error => {
+      if (!flow.signal.aborted) throw error;
+      // Nothing was sent to a provider. Release the attempt instead of holding the video.
+      settleAfterDeparture(reply.then(late => {
+        const id = (late as Record<string, unknown> | null)?.reservation_id;
+        return isUuidV4(id) ? finish(id, false) : undefined;
+      }));
+      throw dependencyUnavailable('initial-analysis-spend', error);
+    }) as Record<string, unknown> | null;
     if (result?.allowed === false) {
       if (!['flow', 'operation', 'budget', 'concurrency', 'cooldown'].includes(String(result.reason))) {
         throw dependencyUnavailable('initial-analysis-response');
@@ -106,7 +136,10 @@ async function operation<T>(flow: AnalysisFlow, name: Operation, work: () => Pro
       const status = (error as { status?: unknown } | null)?.status;
       // After a refusal, a 500 or a 503, a backup model may run: Google does not bill those, and elsewhere the risk is one
       // duplicate request. After a timeout or a lost connection, the work was probably done and billed.
-      uncertain = started && (typeof status !== 'number' || status < 400 || status === 408 || (status > 500 && status !== 503));
+      // When the visitor left, a reload may repeat the request: it still counts against the daily limits.
+      uncertain = started && (typeof status === 'number'
+        ? status < 400 || status === 408 || (status > 500 && status !== 503)
+        : !flow.signal.aborted);
       if (started) console.error('AI attempt failed', {
         operation: name, status: typeof status === 'number' ? status : null, uncertain, error: (error as Error | null)?.name,
       });
@@ -114,8 +147,7 @@ async function operation<T>(flow: AnalysisFlow, name: Operation, work: () => Pro
     } finally {
       // Finalization has its own deadline, even after the caller has left.
       try {
-        const done = await rpc('finish_initial_ai_attempt', { p_id: reservation, p_uncertain: uncertain });
-        requireAcknowledgement('initial-analysis-transition', done);
+        await finish(reservation, uncertain);
       } catch (error) {
         admissionFailure = error;
         throw error;
