@@ -11,6 +11,7 @@ function UnsubscribeContent() {
   const token = searchParams.get('token');
   const [status, setStatus] = useState<'loading' | 'success' | 'signin' | 'error'>('loading');
   const [signingIn, setSigningIn] = useState(false);
+  const [signIns, setSignIns] = useState(0);
 
   useEffect(() => {
     if (!token && !userId) {
@@ -40,7 +41,8 @@ function UnsubscribeContent() {
     };
 
     unsubscribe();
-  }, [token, userId]);
+    // An older link works once its account is signed in, so signing in asks again.
+  }, [token, userId, signIns]);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-zinc-900 px-4">
@@ -90,7 +92,7 @@ function UnsubscribeContent() {
               >
                 Sign in
               </button>
-              <AuthModal open={signingIn} onOpenChange={setSigningIn} />
+              <AuthModal open={signingIn} onOpenChange={setSigningIn} onSuccess={() => setSignIns(count => count + 1)} />
             </>
           )}
 
