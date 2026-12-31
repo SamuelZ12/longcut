@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AuthRetryableFetchError } from '@supabase/supabase-js';
 import { AuthProvider, useAuth } from '@/contexts/auth-context';
 
 const notifyError = vi.hoisted(() => vi.fn());
@@ -99,4 +100,18 @@ it('leaves the browser session available for retry if server revocation fails', 
   expect(success.status).toBe(200);
   expect(success.headers.get('set-cookie')).toContain('sb-session=');
   expect(success.headers.get('set-cookie')).not.toContain('unrelated');
+});
+
+it.each([
+  ['ended', new Error('Invalid Refresh Token'), true],
+  ['could not be checked offline', new AuthRetryableFetchError('Failed to fetch', 0), false],
+])('signs out on return only when the login is really over (%s)', async (_, error, ended) => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  auth.getSession.mockResolvedValue({ data: { session: null }, error });
+  const { result } = renderHook(useAuth, { wrapper: AuthProvider });
+  await act(async () => notify('INITIAL_SESSION', session));
+  tab('hidden');
+  vi.advanceTimersByTime(30_001);
+  await act(async () => tab('visible'));
+  expect(result.current.user === null).toBe(ended);
 });
