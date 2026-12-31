@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // A separate stylesheet competes with the scripts, and nothing shows until it arrives.
+  experimental: { inlineCss: true },
   eslint: {
     // Avoid ESLint patch incompatibility failures during CI/production builds
     ignoreDuringBuilds: true,
