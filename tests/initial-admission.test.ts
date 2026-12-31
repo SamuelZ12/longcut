@@ -67,7 +67,9 @@ it.each([[500, false], [503, false], [429, false], [408, true], [502, true], [50
     });
     expect((await handler(request())).status).toBe(200);
     expect(rpc).toHaveBeenCalledWith('finish_initial_ai_attempt', { p_id: next, p_uncertain: uncertain });
-    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private');
+    expect(vi.mocked(console.error).mock.calls).toEqual([
+      ['AI attempt failed', { operation: 'summary', status: status ?? null, uncertain, error: 'Error' }],
+    ]);
   });
 
 it('runs the backup model after the first one is overloaded', async () => {
