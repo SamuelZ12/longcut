@@ -649,14 +649,15 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
 
   // A summary finished before the video was saved is saved now.
   useEffect(() => {
-    if (!saved || !summaryReceipt) return;
+    // A failed save stops paid work, and highlights may still be on their way.
+    if (!saved || !summaryReceipt || isGeneratingHighlights) return;
     const controller = new AbortController();
     persistAnalysisUpdate({ videoId, summary, receipt: summaryReceipt }, controller.signal).then(({ ok }) => {
       if (ok) setVideo(previous => ({ ...previous, summaryReceipt: undefined }));
     }).catch(() => {});
     return () => controller.abort();
-    // A placeholder title refuses the receipt. Highlights replace it, so try once more after them.
-  }, [summary, summaryReceipt, saved, shareReady, videoId, persistAnalysisUpdate]);
+    // A placeholder title refuses the receipt. Highlights replace it, so this runs once more after them.
+  }, [summary, summaryReceipt, saved, isGeneratingHighlights, videoId, persistAnalysisUpdate]);
 
   async function handleThemeSelect(label: string | null) {
     if (!videoId) return;

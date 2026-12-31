@@ -1314,3 +1314,31 @@ it('sends the caption receipt with the summary and highlight requests', async ()
     expect(JSON.parse(String(init?.body)).videoInfo.captionReceipt).toBe('signed');
   }
 });
+
+it('saves a kept summary only after highlights being written, which a failed save would stop', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const updates: unknown[] = [];
+  Object.assign(state, { cacheStatus: 200, persist: async (_options: unknown, _url: string, body: unknown) => { updates.push(body); return Response.json({}, { status: 500 }); } });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: () => void;
+  let highlights: AbortSignal | null | undefined;
+  vi.mocked(fetch).mockImplementation(async (input, options) => {
+    if (input === '/api/link-video') return Response.json({ success: true, videoDbId: 'row' });
+    if (input === '/api/video-analysis') {
+      highlights = options?.signal;
+      await new Promise<void>(resolve => { finish = resolve; });
+    }
+    return original(input, options);
+  });
+  const view = render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  state.user = { id: 'viewer' };
+  view.rerender(<AnalyzePage />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(highlights?.aborted).toBe(false);
+  expect(updates).toEqual([]);
+  await act(async () => { finish(); await vi.advanceTimersByTimeAsync(100); });
+  expect(updates).toHaveLength(1);
+  vi.useRealTimers();
+});
