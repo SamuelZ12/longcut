@@ -22,6 +22,7 @@ export interface ProfilesRow {
   topic_generation_mode: 'smart' | 'fast' | null;
   topup_credits: number | null;
   newsletter_subscribed: boolean | null;
+  unsubscribe_token: string;
   created_at: string | null;
   updated_at: string | null;
 }

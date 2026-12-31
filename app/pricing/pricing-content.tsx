@@ -14,7 +14,6 @@ interface PricingContentProps {
   ownerId: string | null
   tier: SubscriptionTier | 'anonymous'
   status: SubscriptionStatus
-  cancelAtPeriodEnd: boolean
 }
 
 const basic = {
@@ -71,12 +70,12 @@ function Plan({ header, features, children }: {
   )
 }
 
-export default function PricingContent({ ownerId, tier, status, cancelAtPeriodEnd }: PricingContentProps) {
+export default function PricingContent({ ownerId, tier, status }: PricingContentProps) {
   const router = useRouter()
   const [annual, setAnnual] = useState(true)
   const { pending, run, blocked } = useBillingAction('Unable to start checkout', 'Unable to open billing portal', ownerId)
   const signedIn = tier !== 'anonymous'
-  const manage = tier === 'pro' && status !== 'canceled' && !cancelAtPeriodEnd
+  const manage = tier === 'pro' && status !== 'canceled'
   const plan = annual ? annualPlan : monthlyPlan
   const action = manage
     ? { product: 'portal' as const, label: status === 'past_due' ? 'Update payment method' : 'Manage billing' }

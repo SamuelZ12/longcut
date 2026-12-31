@@ -3,14 +3,17 @@
 import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import { AuthModal } from '@/components/auth-modal';
 
 function UnsubscribeContent() {
   const searchParams = useSearchParams();
   const userId = searchParams.get('uid');
-  const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
+  const token = searchParams.get('token');
+  const [status, setStatus] = useState<'loading' | 'success' | 'signin' | 'error'>('loading');
+  const [signingIn, setSigningIn] = useState(false);
 
   useEffect(() => {
-    if (!userId) {
+    if (!token && !userId) {
       setStatus('error');
       return;
     }
@@ -22,13 +25,13 @@ function UnsubscribeContent() {
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ userId }),
+          body: JSON.stringify(token ? { token } : { userId }),
         });
 
         if (response.ok) {
           setStatus('success');
         } else {
-          setStatus('error');
+          setStatus(response.status === 403 ? 'signin' : 'error');
         }
       } catch (error) {
         console.error('Failed to unsubscribe:', error);
@@ -37,7 +40,7 @@ function UnsubscribeContent() {
     };
 
     unsubscribe();
-  }, [userId]);
+  }, [token, userId]);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-zinc-900 px-4">
@@ -66,6 +69,28 @@ function UnsubscribeContent() {
               >
                 Return to Home
               </Link>
+            </>
+          )}
+
+          {status === 'signin' && (
+            <>
+              <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-4">
+                Sign in to unsubscribe
+              </h2>
+              <p className="text-gray-600 dark:text-gray-300 mb-8">
+                This link is from an older email, so we need to check it&apos;s you. Sign in to the account
+                that received it. If you use Google, open the link again once you&apos;re signed in. Or write to{' '}
+                <a href="mailto:zara@longcut.ai" className="text-indigo-600 hover:text-indigo-500 font-medium">zara@longcut.ai</a>{' '}
+                and we&apos;ll do it for you.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSigningIn(true)}
+                className="inline-flex items-center justify-center px-5 py-3 border border-transparent text-base font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+              >
+                Sign in
+              </button>
+              <AuthModal open={signingIn} onOpenChange={setSigningIn} />
             </>
           )}
 

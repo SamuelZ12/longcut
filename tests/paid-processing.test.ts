@@ -51,6 +51,10 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   },
 }) }));
 vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
+  from: () => {
+    const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: null, error: null }) };
+    return query;
+  },
   rpc: (name: string, args: any) => {
     const result = (async () => {
     state.rpc(name, args);

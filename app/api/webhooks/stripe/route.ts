@@ -19,28 +19,21 @@ export async function POST(req: NextRequest) {
 
   const client = createServiceRoleClient();
   const stripe = getStripeClient();
-  let locked: string | undefined;
   try {
     const body = await req.text();
     const signature = req.headers.get('stripe-signature');
     if (!signature) return apiError(400, 'Missing signature');
     const event = await stripe.webhooks.constructEventAsync(body, signature, secret);
+    // Apply every delivery, including repeats. Skipping an event that was only marked as seen
+    // lost cancellations for good. Repeats are safe: each handler reads the plan's current
+    // state from Stripe or matches one exact plan or payment.
+    await dispatch(event, client, stripe);
+    // A record of what was applied. Nothing depends on it, so it can't fail the delivery.
     const { error } = await client.from('stripe_events').insert({ event_id: event.id });
-    if (error && error.code !== '23505') throw error;
-    if (!error) locked = event.id;
-    // A worker can disappear after inserting the event but before granting a
-    // purchase. The payment receipt is the authoritative deduplication key.
-    const purchase = (event.type === 'checkout.session.async_payment_succeeded' ||
-      event.type === 'checkout.session.completed') && event.data.object.mode === 'payment';
-    if (locked || purchase) await dispatch(event, client, stripe);
+    if (error && error.code !== '23505') console.error('Failed to record Stripe event:', error);
     return NextResponse.json({ received: true });
   } catch (error) {
     console.error('Error processing webhook:', error);
-    // Only the worker that inserted the event may release it for retry.
-    if (locked) {
-      const { error: failure } = await client.from('stripe_events').delete().eq('event_id', locked);
-      if (failure) console.error('Failed to release Stripe event lock:', failure);
-    }
     if (error instanceof Error && error.message.includes('signature')) {
       return apiError(400, 'Invalid signature');
     }
@@ -89,7 +82,11 @@ async function patchCurrent(client: SupabaseClient, plan: Stripe.Subscription, v
 }
 
 async function checkout(session: Stripe.Checkout.Session, client: SupabaseClient, stripe: Stripe) {
-  if (session.mode === 'payment') return processTopupCheckout(session, client);
+  if (session.mode === 'payment') {
+    // Alipay and WeChat Pay can settle after checkout, before a retry of this event arrives.
+    const current = session.payment_status === 'unpaid' ? await stripe.checkout.sessions.retrieve(session.id) : session;
+    return processTopupCheckout(current, client);
+  }
   const userId = session.metadata?.userId;
   const subscription = await checkoutPlan(stripe, session);
   if (!userId || !subscription) return;

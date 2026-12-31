@@ -152,3 +152,35 @@ it('keeps monthly allowances for legacy replacements on a long trial', async () 
   const { summary } = await getSubscriptionSummary('a', options);
   expect(summary.period).toEqual({ start: '2026-04-04T00:00:00.000Z', end: '2026-05-04T00:00:00.000Z' });
 });
+
+const ended = (fields: Record<string, unknown> = {}) => ({
+  subscription_tier: 'pro', subscription_status: 'active', stripe_subscription_id: 'plan', created_at: '2026-01-01',
+  subscription_current_period_start: '2025-03-20', subscription_current_period_end: '2026-03-20', ...fields,
+});
+
+it.each(['active', 'trialing', 'past_due'])('ends a Stripe plan left %s a week after its period, if no renewal arrived', async status => {
+  const options = account(ended({ subscription_status: status }), 3);
+  for (const check of [canGenerateImage, canGenerateVideo]) {
+    expect(await check('a', options)).toMatchObject({ allowed: false, reason: 'LIMIT_REACHED', stats: { tier: 'free' } });
+  }
+  expect((await getSubscriptionSummary('a', options)).summary).toMatchObject({
+    tier: 'free', status: null, nextBillingDate: null, canPurchaseTopup: false, usage: { baseLimit: 3 },
+  });
+  // Bought credits are still theirs.
+  expect((await canGenerateVideo('a', account(ended({ topup_credits: 2 }), 3))).allowed).toBe(true);
+});
+
+it('keeps Pro through all three days of Stripe retries, and longer', async () => {
+  const options = account(ended({ subscription_current_period_end: '2026-04-01' }), 0);
+  for (const day of ['04', '05', '08']) {
+    const decision = await canGenerateVideo('a', { ...options, now: new Date(`2026-04-${day}T00:00:00Z`) });
+    expect(decision).toMatchObject({ allowed: true, stats: { tier: 'pro' } });
+  }
+  expect((await canGenerateVideo('a', { ...options, now: new Date('2026-04-08T00:00:01Z') })).stats.tier).toBe('free');
+});
+
+it('leaves manual grants and plans without a known end alone', async () => {
+  for (const fields of [{ stripe_subscription_id: null }, { subscription_current_period_end: null }]) {
+    expect((await canGenerateVideo('a', account(ended(fields), 0))).stats.tier).toBe('pro');
+  }
+});
