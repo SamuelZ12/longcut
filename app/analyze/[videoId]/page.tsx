@@ -26,6 +26,7 @@ import { useTranscriptExport } from "@/lib/hooks/use-transcript-export";
 
 import { buildVideoSlug, extractVideoId } from "@/lib/utils";
 import { getLanguageName } from "@/lib/language-utils";
+import { GUEST_LIMIT_MESSAGE } from "@/lib/limit-message";
 import { NO_CREDITS_USED_MESSAGE } from "@/lib/no-credits-message";
 import { useElapsedTimer } from "@/lib/hooks/use-elapsed-timer";
 import { Loader2 } from "lucide-react";
@@ -42,7 +43,6 @@ import { DependencyUnavailableError, SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/d
 import { ServiceUnavailable } from '@/components/service-unavailable';
 import { fetchAnalysisDependency, hasSavedAnalysis, fetchSavedAnalysis, postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
 
-const GUEST_LIMIT_MESSAGE = "You've used your free preview. Create a free account for 3 videos/month.";
 
 type PageState = 'opening' | 'cached' | 'fetching' | 'ready';
 type AuthModalTrigger = 'manual' | 'save-note';
@@ -81,7 +81,8 @@ function normalizeErrorMessage(message: unknown, fallback: string) {
 }
 
 function buildApiErrorMessage(data: Record<string, unknown> | null, fallback: string) {
-  const details = [trimmed(data?.error), trimmed(data?.details)].filter(Boolean).join(': ');
+  // The message says how to continue. The error is only its heading.
+  const details = trimmed(data?.message) || [trimmed(data?.error), trimmed(data?.details)].filter(Boolean).join(': ');
   const message = normalizeErrorMessage(details, fallback);
   const credits = trimmed(data?.creditsMessage) || (!!data?.noCreditsUsed && NO_CREDITS_USED_MESSAGE);
   if (!credits || message.toLowerCase().includes(credits.toLowerCase())) return message;

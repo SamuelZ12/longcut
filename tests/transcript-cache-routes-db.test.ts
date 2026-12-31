@@ -17,9 +17,11 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   auth: { getUser: async () => ({ data: { user: state.user }, error: state.authError }) }, from: state.tableAccess,
 }) }));
 vi.mock('@/lib/subscription-manager', () => ({
-  canGenerateVideo: async () => ({ allowed: state.eligible, reason: 'LIMIT_REACHED', subscription: { tier: 'free', topupCredits: 0 } }),
+  canGenerateVideo: async () => ({ allowed: state.eligible, reason: 'LIMIT_REACHED', subscription: { tier: 'free', topupCredits: 0 },
+    stats: { resetAt: '2030-01-01T00:00:00Z' } }),
   consumeVideoCreditAtomic: state.credits,
 }));
+vi.mock('@/lib/paid-video', () => ({ lastPaidFor: async () => null }));
 vi.mock('@/lib/access-control', () => ({ hasUnlimitedVideoAllowance: () => false }));
 vi.mock('@/lib/guest-usage', () => ({
   getGuestAccessState: async () => ({ used: state.used, token: '00000000-0000-4000-8000-000000000001',

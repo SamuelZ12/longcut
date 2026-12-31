@@ -5,6 +5,7 @@ import { apiError, retryDetails, unavailableResponse } from '@/lib/api-error';
 import { checked } from './supabase/result';
 import { analysisRpc } from '@/lib/supabase/analysis-rpc';
 import { createClient } from '@/lib/supabase/server';
+import { GUEST_LIMIT_MESSAGE } from '@/lib/limit-message';
 import { transcriptEligibility } from '@/lib/transcript-spend';
 import { setGuestCookies } from '@/lib/guest-usage';
 import { DependencyUnavailableError, dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
@@ -21,7 +22,7 @@ class IntentError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly resetAt?: string) { super(message); }
 }
 
-const signInRequired = () => new IntentError(401, 'ANALYSIS_ELIGIBILITY_REQUIRED', 'Sign in to analyze this video.');
+const signInRequired = () => new IntentError(401, 'ANALYSIS_ELIGIBILITY_REQUIRED', GUEST_LIMIT_MESSAGE);
 const missingIntent = () => new IntentError(409, 'ANALYSIS_INTENT_REQUIRED', 'Choose Analyze video to start generation.');
 
 export function initialAnalysisErrorResponse(error: unknown): NextResponse | null {
@@ -44,7 +45,7 @@ async function eligible(videoId: string): Promise<AnalysisFlow['identity']> {
   const identity = await transcriptEligibility(videoId);
   if (identity.allowed) return identity;
   if (identity.requiresAuth) throw signInRequired();
-  throw new IntentError(403, 'ANALYSIS_ELIGIBILITY_REQUIRED', 'Your current video allowance does not permit analysis.');
+  throw new IntentError(403, 'ANALYSIS_ELIGIBILITY_REQUIRED', identity.message, identity.resetAt);
 }
 
 export async function createInitialAnalysisFlow(videoId: unknown, signal?: AbortSignal): Promise<NextResponse> {

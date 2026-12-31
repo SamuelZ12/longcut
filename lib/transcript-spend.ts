@@ -4,6 +4,7 @@ import { lastPaidFor } from '@/lib/paid-video';
 import { requestUser } from '@/lib/request-identity';
 import { createClient } from '@/lib/supabase/server';
 import { canGenerateVideo } from '@/lib/subscription-manager';
+import { GUEST_LIMIT_MESSAGE, limitMessage } from '@/lib/limit-message';
 import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
 import { getGuestAccessState, type GuestAccessState } from '@/lib/guest-usage';
 import { dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
@@ -15,7 +16,7 @@ const TRANSCRIPT_SPEND_POLICY = 'native-v1';
 type Tier = 'guest' | 'free' | 'topup' | 'pro' | 'unlimited';
 export type TranscriptEligibility =
   | { allowed: true; tier: Tier; identifiers: string[]; guest?: GuestAccessState }
-  | { allowed: false; reason: string; requiresAuth: boolean; guest?: GuestAccessState };
+  | { allowed: false; reason: string; requiresAuth: boolean; message: string; resetAt?: string; guest?: GuestAccessState };
 
 /**
  * Eligibility is read-only: never consume customer credits or mark a guest analysis used.
@@ -27,13 +28,16 @@ export async function transcriptEligibility(videoId: string): Promise<Transcript
   if (!user) {
     const guest = await getGuestAccessState();
     return guest.used
-      ? { allowed: false, reason: 'AUTH_REQUIRED', requiresAuth: true, guest }
+      ? { allowed: false, reason: 'AUTH_REQUIRED', requiresAuth: true, message: GUEST_LIMIT_MESSAGE, guest }
       : { allowed: true, tier: 'guest', identifiers: guest.identifiers, guest };
   }
   const identifiers = [`user:${user.id}`];
   if (hasUnlimitedVideoAllowance(user)) return { allowed: true, tier: 'unlimited', identifiers };
   const decision = await canGenerateVideo(user.id, { client });
-  if (!decision.allowed && !await lastPaidFor(client, user.id, videoId)) return { allowed: false, reason: decision.reason, requiresAuth: false };
+  if (!decision.allowed && !await lastPaidFor(client, user.id, videoId)) return {
+    allowed: false, reason: decision.reason, requiresAuth: false, message: limitMessage(decision),
+    resetAt: decision.reason === 'LIMIT_REACHED' ? decision.stats.resetAt : undefined,
+  };
   const tier = decision.subscription?.tier === 'pro' ? 'pro'
     : (decision.subscription?.topupCredits ?? 0) > 0 ? 'topup' : 'free';
   return { allowed: true, tier, identifiers };

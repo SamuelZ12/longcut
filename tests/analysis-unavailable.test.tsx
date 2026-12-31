@@ -1107,6 +1107,17 @@ it('validates the same fallback video data for summary and highlights if metadat
   expect(sent('/api/generate-summary').videoInfo).toEqual(input.videoInfo);
 });
 
+it('shows how to continue when highlights are refused at the limit', async () => {
+  Object.assign(state, { cacheStatus: 200, cache: cached(), user: { id: 'viewer' } });
+  const normal = fetch;
+  vi.stubGlobal('fetch', (url: RequestInfo, init?: RequestInit) => url === '/api/video-analysis'
+    ? Response.json({ error: 'Monthly limit reached', message: 'Upgrade to Pro or wait until May 2.' }, { status: 429 })
+    : normal(url, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByText('Generate highlights'));
+  await screen.findByText('Upgrade to Pro or wait until May 2.');
+});
+
 it('does not send an authenticated denial to the guest prompt', async () => {
   state.cacheStatus = 200;
   state.cache = cached();

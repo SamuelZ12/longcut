@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server';
 const state = vi.hoisted(() => ({
   counted: false as boolean | string, used: 0, cache: null as any, cacheError: null as any, targetedCacheError: null as any,
   limiterError: null as any, limiterAllowed: true, guestError: null as any,
-  profileError: null as any, usageError: null as any, saveError: null as any,
+  profileError: null as any, profile: null as any, usageError: null as any, saveError: null as any,
   imageBalance: null as number | null, quotaLost: false, creditError: null as any, user: null as any, authError: null as any,
   historyFailure: '' as string, throwConnection: false, guestUsed: false,
   link: vi.fn(), upstream: vi.fn(), topics: vi.fn(), themes: vi.fn(), text: vi.fn(), rpc: vi.fn(),
@@ -31,11 +31,11 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
       if (table === 'video_generations' && state.historyFailure === 'reject') throw new Error('offline');
       if (table === 'video_generations' && state.historyFailure === 'resolve') return { error: failure, data: null };
       if (table === 'video_generations') return { data: state.counted ? { created_at: typeof state.counted === 'string' ? state.counted : new Date().toISOString() } : null, error: null };
-      if (table === 'profiles') return { data: { id: 'user-1', subscription_tier: state.imageBalance === null ? 'free' : 'pro', topup_credits: 0 }, error: state.profileError };
+      if (table === 'profiles') return { data: state.profile ?? { id: 'user-1', subscription_tier: state.imageBalance === null ? 'free' : 'pro', topup_credits: 0 }, error: state.profileError };
       return { data: null, error: null };
     };
     const query: any = { then: (resolve: any, reject: any) => Promise.resolve().then(result).then(resolve, reject) };
-    for (const method of ['select', 'eq', 'or', 'order', 'limit']) query[method] = () => query;
+    for (const method of ['select', 'eq', 'gte', 'lte', 'or', 'order', 'limit']) query[method] = () => query;
     query.upsert = (...args: unknown[]) => { state.link(...args); return query; };
     query.maybeSingle = query.single = () => { single = true; return query; };
     return query;
@@ -109,6 +109,7 @@ import { POST as chat } from '@/app/api/chat/route';
 import { POST as image } from '@/app/api/generate-image/route';
 import { POST as enhance } from '@/app/api/notes/enhance/route';
 import { POST as translate } from '@/app/api/translate/route';
+import { POST as intent } from '@/app/api/analysis-intents/route';
 import VideoPage, { generateMetadata } from '@/app/v/[slug]/page';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -130,7 +131,7 @@ const noPaidCalls = () => {
 };
 beforeEach(() => {
   Object.assign(state, { counted: false, used: 0, cache: null, cacheError: null, targetedCacheError: null, limiterError: null,
-    limiterAllowed: true, guestError: null, profileError: null, usageError: null, saveError: null,
+    limiterAllowed: true, guestError: null, profileError: null, profile: null, usageError: null, saveError: null,
     imageBalance: null, quotaLost: false, creditError: null, user: null, authError: null, historyFailure: '', throwConnection: false, guestUsed: false });
   vi.clearAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -916,6 +917,36 @@ it.each(['free', 'guest'])('saves and charges nothing when no model returns high
   expect(state.rpc).not.toHaveBeenCalledWith('guest_usage_server', expect.objectContaining({ p_record: true }));
   expect(state.themes).not.toHaveBeenCalled();
   expect((await topics(request('generate-topics'))).status).toBe(502);
+});
+
+describe('limit messages', () => {
+  const day = 86_400_000;
+  const reset = new Date(Date.now() + 29 * day);
+  const pro = { subscription_tier: 'pro', subscription_status: 'active',
+    subscription_current_period_start: new Date(Date.now() - day).toISOString(), subscription_current_period_end: reset.toISOString() };
+  const date = reset.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+  it.each([
+    ['a free account', { subscription_tier: 'free', created_at: new Date(reset.getTime() - 30 * day).toISOString() }, 3, /Upgrade to Pro/, true],
+    ['Pro', pro, 100, /Top-Up/, true],
+    ['an unpaid plan', { ...pro, subscription_status: 'incomplete' }, 0, /billing portal/, false],
+  ])('tell %s how to continue and when the allowance resets', async (_, profile, used, action, resets) => {
+    Object.assign(state, { user: { id: 'user-1' }, profile, used });
+    const started = await (await intent(request('analysis-intents'))).json();
+    const highlights = await (await analysis(request('video-analysis'))).json();
+    const captions = await (await transcript(request('transcript'))).json();
+    for (const text of [started.error, highlights.error, captions.error]) {
+      expect(text).toMatch(action);
+      expect(text.includes(date)).toBe(resets);
+    }
+    expect(started.resetAt).toBe(resets ? reset.toISOString() : undefined);
+    noPaidCalls();
+  });
+  it('invite a guest to create an account', async () => {
+    state.guestUsed = true;
+    const response = await intent(request('analysis-intents'));
+    expect(response.status).toBe(401);
+    expect((await response.json()).error).toMatch(/Create a free account/);
+  });
 });
 
 describe('a video this person already paid for, with no allowance left', () => {

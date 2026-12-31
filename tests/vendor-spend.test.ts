@@ -17,6 +17,7 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
 }) }));
 vi.mock('@/lib/subscription-manager', () => ({ canGenerateVideo: async () => ({
   allowed: state.allowed, reason: 'LIMIT_REACHED', subscription: { tier: state.tier, topupCredits: state.topup },
+  stats: { resetAt: '2030-01-01T00:00:00Z' },
 }) }));
 vi.mock('@/lib/paid-video', () => ({ lastPaidFor: async () => null }));
 vi.mock('@/lib/access-control', () => ({ hasUnlimitedVideoAllowance: () => state.unlimited }));

@@ -12,6 +12,7 @@ import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
 import { generateTopicsFromTranscript, generateThemesFromTranscript } from '@/lib/ai-processing';
 import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
 import { canGenerateVideo, consumeVideoCreditAtomic, type GenerationDecision } from '@/lib/subscription-manager';
+import { limitMessage } from '@/lib/limit-message';
 import { NO_CREDITS_USED_MESSAGE } from '@/lib/no-credits-message';
 import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAccessState } from '@/lib/guest-usage';
 import { saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
@@ -28,16 +29,10 @@ function noCredits(payload: Record<string, unknown>, status: number) {
 function denied({ reason, stats, warning, subscription }: Pick<GenerationDecision, 'reason' | 'stats' | 'warning' | 'subscription'>) {
   const { tier } = subscription;
   const { baseLimit, totalRemaining, resetAt } = stats;
-  const messages = {
-    free: "You've used all 3 free videos this month. Upgrade to Pro for 100 videos/month ($9.99/mo).",
-    pro: 'You have used all Pro videos this period. Purchase a Top-Up (+20 videos for $2.99) or wait for your next billing cycle.',
-  };
-  const { status, error, message, requiresTopup } = reason === 'SUBSCRIPTION_INACTIVE'
-    ? {
-        status: 402, error: 'Subscription inactive', requiresTopup: false,
-        message: 'Your subscription is not active. Visit the billing portal to reactivate and continue generating videos.',
-      }
-    : { status: 429, error: 'Monthly limit reached', requiresTopup: tier === 'pro', message: messages[tier] };
+  const message = limitMessage({ reason, stats, subscription });
+  const { status, error, requiresTopup } = reason === 'SUBSCRIPTION_INACTIVE'
+    ? { status: 402, error: 'Subscription inactive', requiresTopup: false }
+    : { status: 429, error: 'Monthly limit reached', requiresTopup: tier === 'pro' };
   return NextResponse.json({
     error, message, code: reason, tier, limit: baseLimit, remaining: totalRemaining, resetAt,
     isAuthenticated: true, warning, requiresTopup,
