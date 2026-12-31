@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { stringValue } from '@/lib/fields';
 import { hasCaptions } from '@/lib/validation';
 import { apiError } from '@/lib/api-error';
 import { TranscriptSegment, VideoInfo } from '@/lib/types';
@@ -37,12 +38,14 @@ ${transcriptBlock}
 
 async function handler(request: NextRequest) {
   try {
-    const { transcript, videoInfo, targetLanguage } = await request.json();
+    const body = await request.json();
+    const { transcript, videoInfo } = body;
     if (!hasCaptions(transcript)) return apiError(400, 'Valid transcript is required');
     if (!videoInfo || typeof videoInfo !== 'object') return apiError(400, 'Video information is required');
 
-    const language = responseLanguage(targetLanguage, 'title', 'quote');
-    const prompt = buildTopQuotesPrompt(transcript, videoInfo).replace('</task>', `${language}</task>`);
+    const [title, author, description] = [videoInfo.title, videoInfo.author, videoInfo.description].map(stringValue);
+    const language = responseLanguage(stringValue(body.targetLanguage), 'title', 'quote');
+    const prompt = buildTopQuotesPrompt(transcript, { title, author, description }).replace('</task>', `${language}</task>`);
     const response = await generateAIResponse(prompt, { signal: request.signal, zodSchema: topQuotesSchema, temperature: 0.4 });
     const quotes = topQuotesSchema.parse(JSON.parse(response));
     const quotesMarkdown = quotes.map(({ title, quote, timestamp }, index) =>

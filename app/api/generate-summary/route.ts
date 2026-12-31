@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { stringValue } from '@/lib/fields';
 import { hasCaptions } from '@/lib/validation';
 import { apiError } from '@/lib/api-error';
 import { withInitialAnalysis } from '@/lib/initial-analysis-spend';
@@ -49,12 +50,14 @@ function takeaways(raw: string) {
 
 async function handler(request: NextRequest) {
   try {
-    const { transcript, videoInfo, targetLanguage } = await request.json();
+    const body = await request.json();
+    const { transcript, videoInfo } = body;
     if (!hasCaptions(transcript)) return apiError(400, 'Valid transcript is required');
-    if (!videoInfo?.title) return apiError(400, 'Video information is required');
+    if (!stringValue(videoInfo?.title)) return apiError(400, 'Video information is required');
 
     // Everything in the prompt must also be in the source below, or a browser could steer a shared summary.
-    const { title, author } = videoInfo;
+    // Only text counts: a list prints like its text, but does not compare like it.
+    const [title, author, targetLanguage] = [videoInfo.title, videoInfo.author, body.targetLanguage].map(stringValue);
     const language = responseLanguage(targetLanguage, 'label', 'insight');
     const prompt = buildTakeawaysPrompt({ transcript, videoInfo: { title, author } }).replace('</task>', `${language}</task>`);
     const raw = await generateAIResponse(prompt, {

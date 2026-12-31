@@ -38,6 +38,11 @@ export async function sharedVideo(videoId: string, captions: TranscriptSegment[]
   return video && usesCaptions(video, captions) ? video : null;
 }
 
+function sameBytes(a: string, b: string) {
+  const [first, second] = [Buffer.from(a), Buffer.from(b)];
+  return first.length === second.length && timingSafeEqual(first, second);
+}
+
 function receipt(videoId: string, { title, author, language, captions }: PromptSource, summary: string) {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!key) return;
@@ -71,7 +76,7 @@ export async function redeemSummary(videoId: string, summary: string, claimed: s
   if (!video) return 'missing';
   const valid = savedCaptions(video).some(captions => {
     const expected = receipt(videoId, { ...video, captions }, summary);
-    return expected?.length === claimed.length && timingSafeEqual(Buffer.from(expected), Buffer.from(claimed));
+    return !!expected && sameBytes(expected, claimed);
   });
   if (!valid) return 'refused';
   await fillMissing(video.id, 'summary', summary);

@@ -1,4 +1,4 @@
-import { trimmed } from '@/lib/fields';
+import { stringValue, trimmed } from '@/lib/fields';
 import { NextRequest, NextResponse } from 'next/server';
 import { hasCaptions } from '@/lib/validation';
 import { apiError } from '@/lib/api-error';
@@ -14,15 +14,17 @@ import { fillMissing, sharedVideo } from '@/lib/shared-analysis';
 async function handler(request: NextRequest) {
   try {
     const body = await request.json();
-    const { transcript, count, exclude, lastQuestion, targetLanguage, videoId } = body;
-    let { topics, videoTitle, language } = body;
+    const { transcript, count, exclude, lastQuestion, videoId } = body;
+    const targetLanguage = stringValue(body.targetLanguage);
+    let { topics } = body;
+    let [videoTitle, language] = [body.videoTitle, body.language].map(stringValue);
     if (!hasCaptions(transcript)) return apiError(400, 'Valid transcript is required');
 
     // The first questions about a saved video are kept for every viewer, so they are made from the saved video alone.
     const general = !targetLanguage && !lastQuestion && !questionList(exclude).length && typeof videoId === 'string';
     const saved = general ? await sharedVideo(videoId, transcript).catch(() => null) : null;
     const shared = saved && hasSavedHighlights(saved.topics) ? saved : null;
-    if (shared) ({ topics, title: videoTitle, language } = shared);
+    if (shared) [topics, videoTitle, language] = [shared.topics, shared.title, shared.language ?? undefined];
 
     const requestedCount = typeof count === 'number' ? Math.min(5, Math.max(1, Math.round(count))) : 3;
     const uniqueExclude = [...new Set(questionList(exclude))];
