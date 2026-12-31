@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { errorMessage } from '@/lib/error-message'
+import { requestPasswordReset } from '@/lib/password-reset'
 import { rememberRedirect } from '@/lib/video-session'
 import { resolveAppUrl } from '@/lib/utils'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -77,7 +78,7 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
   const attempt = useRef(0)
   useEffect(() => () => { attempt.current++ }, [open])
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState(false)
+  const [sent, setSent] = useState<'signup' | 'reset' | null>(null)
   const [isInApp, setIsInApp] = useState(false)
   const { title, description, benefits } = dialogs[trigger]
 
@@ -88,7 +89,7 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
 
   function resetForm() {
     setLoading(false)
-    setSuccess(false)
+    setSent(null)
     setPassword('')
     setError(null)
   }
@@ -96,6 +97,18 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
   async function handleCopyLink() {
     await navigator.clipboard.writeText(window.location.href)
     toast.success('Link copied! Paste it in Chrome, Safari, or Firefox.')
+  }
+
+  async function resetPassword() {
+    if (!email.trim()) return setError('Enter your email above, then choose "Forgot password?" again.')
+    const id = ++attempt.current
+    setLoading(true)
+    setError(null)
+    const failure = await requestPasswordReset(email).then(() => null, cause => errorMessage(cause, 'Could not send the email'))
+    if (attempt.current !== id) return
+    setLoading(false)
+    if (failure) setError(failure)
+    else setSent('reset')
   }
 
   async function authenticate(method: 'google' | typeof forms[number]['id']) {
@@ -122,7 +135,7 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
     }
     if (attempt.current !== id) return
     setLoading(false)
-    if (confirmEmail) return setSuccess(true)
+    if (confirmEmail) return setSent('signup')
     if (error) {
       setError(error.message)
       if (method === 'signin') toast.error(error.message)
@@ -137,7 +150,7 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
     }
   }
 
-  if (success) {
+  if (sent) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent onOpenAutoFocus={resetForm} className="sm:max-w-md">
@@ -146,14 +159,35 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
               <CheckCircle className="h-5 w-5 text-green-500" />
               Check your email
             </DialogTitle>
+            {/* Both messages are the same whether or not the address has an account. */}
             <DialogDescription className="pt-2">
-              We&apos;ve sent you a confirmation link to <strong>{email}</strong>.
-              Please check your email and click the link to activate your account.
+              {sent === 'signup' ? (
+                <>
+                  If <strong>{email}</strong> is new to LongCut, we&apos;ve sent it a link to activate your account.
+                  If it already has an account, no email will arrive. Sign in instead, or reset your password.
+                </>
+              ) : (
+                <>
+                  If there&apos;s a LongCut account for <strong>{email}</strong>, a link to choose a new password is on
+                  its way. If nothing arrives in a few minutes, check your spam folder or try again.
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
+          {error && (
+            <Alert variant="destructive">
+              <AlertCircle className="h-4 w-4" />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
           <Button onClick={() => onOpenChange(false)} className="w-full">
             Got it
           </Button>
+          {sent === 'signup' && (
+            <Button variant="outline" onClick={resetPassword} disabled={loading} className="w-full">
+              <BusyLabel busy={loading} label="Sending...">Reset my password</BusyLabel>
+            </Button>
+          )}
         </DialogContent>
       </Dialog>
     )
@@ -270,6 +304,13 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
                     disabled={loading}
                   />
                 </div>
+
+                {id === 'signin' && (
+                  <button type="button" onClick={resetPassword} disabled={loading}
+                    className="text-sm text-muted-foreground underline-offset-4 hover:underline disabled:opacity-50">
+                    Forgot password?
+                  </button>
+                )}
 
                 {error && (
                   <Alert variant="destructive">
