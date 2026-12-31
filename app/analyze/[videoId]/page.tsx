@@ -513,11 +513,16 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
   }
 
   // The analysis flow closes with highlights. The saved video authorizes this request instead.
-  function startQuestions() {
+  function startQuestions(topics: Topic[], saved: string[]) {
     if (video.storedQuestions?.length || video.questions?.length) return;
+    // Another viewer can finish the same video first.
+    if (saved.length) {
+      setVideo(previous => ({ ...previous, storedQuestions: saved }));
+      return;
+    }
     abortManager.current.background('suggested-questions', 60_000, async signal => {
       const request = paidFetch('/api/suggested-questions', postJson({
-        videoId, transcript, topics: [], videoTitle: videoInfo?.title, language: videoInfo?.language,
+        videoId, transcript, topics: topics.map(({ title }) => ({ title })), videoTitle: videoInfo?.title, language: videoInfo?.language,
       }, signal));
       const response = await awaitWithSignal(request, signal);
       const data = response.ok && await awaitWithSignal(response.json(), signal).catch(() => null);
@@ -587,7 +592,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       if (result.cached && !sameCaptions(transcript, result.transcript)) {
         throw new Error(failure);
       }
-      startQuestions();
+      startQuestions(Array.isArray(result.topics) ? result.topics : [], questionList(result.suggestedQuestions));
       showHighlights(result);
       setVideo(previous => ({ ...previous, highlightsSaved: true }));
       abortManager.current.background('confirm-share-ready', 60_000, async signal => {

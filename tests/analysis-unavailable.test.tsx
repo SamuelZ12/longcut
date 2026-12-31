@@ -967,9 +967,11 @@ it('asks for questions once highlights are saved, without the finished flow, and
   fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
   expect(asked).toBeUndefined();
-  await act(async () => highlights.resolve(Response.json({ cached: false, topics: [], videoDbId: 'saved' })));
+  await act(async () => highlights.resolve(Response.json({
+    cached: false, topics: [{ id: 'topic-0', title: 'Conclusion', duration: 0, segments: [] }], videoDbId: 'saved',
+  })));
   expect(new Headers(asked?.headers).has('x-analysis-flow')).toBe(false);
-  expect(JSON.parse(String(asked?.body)).videoId).toBe(state.videoId);
+  expect(JSON.parse(String(asked?.body))).toMatchObject({ videoId: state.videoId, topics: [{ title: 'Conclusion' }] });
   await act(async () => questions.resolve(Response.json({ questions: ['What did the speaker conclude?'] })));
   await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('What did the speaker conclude?'));
   expect(save).not.toHaveBeenCalled();
@@ -978,6 +980,20 @@ it('asks for questions once highlights are saved, without the finished flow, and
   await waitFor(() => expect(save).toHaveBeenCalled());
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.any(AbortSignal) }),
     '/api/update-video-analysis', { videoId: state.videoId, suggestedQuestions: ['What did the speaker conclude?'] });
+});
+
+it('reuses questions another viewer already saved', async () => {
+  state.cacheStatus = 200;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/video-analysis'
+    ? Response.json({ cached: true, transcript, topics: [{ id: 'topic-0', title: 'Conclusion', duration: 0, segments: [] }],
+      videoDbId: 'saved', suggestedQuestions: ['Saved question?'] })
+    : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('Saved question?'));
+  expect(state.paid).not.toHaveBeenCalledWith('/api/suggested-questions');
 });
 
 it.each([['en', 'English'], ['fr', 'French']])('retains the requested %s track after an acquisition failure', async (code, name) => {
