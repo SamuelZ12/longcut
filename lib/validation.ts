@@ -109,7 +109,7 @@ export const toggleFavoriteRequestSchema = z.object({
 });
 
 /** The caption track on screen, when the viewer chose one. */
-const captionLanguageSchema = z.string().regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/).max(40);
+export const captionLanguageSchema = z.string().regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/).max(40);
 
 const noteSourceSchema = z.enum(['chat', 'takeaways', 'transcript', 'custom']);
 

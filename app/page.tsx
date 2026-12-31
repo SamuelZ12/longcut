@@ -182,6 +182,7 @@ export default function Home() {
         onOpenChange={open => { if (!open) setLogin(null); }}
         trigger={login?.trigger ?? "generation-limit"}
         currentVideoId={login?.videoId}
+        onSuccess={() => { if (login?.videoId) router.push(analysisUrl(login.videoId)); }}
       />
     </>
   );

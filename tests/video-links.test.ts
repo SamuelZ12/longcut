@@ -1,10 +1,19 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { NextRequest } from 'next/server';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { GET as callback } from '@/app/auth/callback/route';
 import { POST as save } from '@/app/api/link-video/route';
 import { POST as verify } from '@/app/api/verify-video-link/route';
 import { POST as favorite } from '@/app/api/toggle-favorite/route';
 
+const mocks = vi.hoisted(() => ({ saveVideo: vi.fn(), exchange: vi.fn(), cookie: undefined as string | undefined }));
+vi.mock('@/lib/video-save-utils', () => ({ saveVideoWithoutHighlights: mocks.saveVideo }));
+vi.mock('next/headers', () => ({ cookies: async () => ({ get: () => mocks.cookie && { value: mocks.cookie } }) }));
+vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
+  auth: { exchangeCodeForSession: mocks.exchange, getUser: async () => ({ data: { user: { id: 'viewer' } } }) },
+  from: (table: string) => supabase.from(table),
+}) }));
+afterEach(() => { mocks.cookie = undefined; });
 let supabase: SupabaseClient;
 vi.mock('@/lib/security-middleware', () => ({
   SECURITY_PRESETS: {},
@@ -60,4 +69,45 @@ it('does not apply a queued favorite to a different account', async () => {
   }));
   expect(response.status).toBe(409);
   expect(writes).toEqual([]);
+});
+
+it('saves a video without highlights when its guest signs in', async () => {
+  const writes = fixture('missing video_analyses');
+  mocks.saveVideo.mockResolvedValue('new-row');
+  const link = (body: object) => save(new NextRequest('http://localhost/api/link-video', { method: 'POST', body: JSON.stringify(body) }));
+  const response = await link({ videoId: 'abcdefghijk', captionLanguage: 'es' });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ videoDbId: 'new-row' });
+  expect(mocks.saveVideo).toHaveBeenCalledWith('abcdefghijk', 'es');
+  mocks.saveVideo.mockReset();
+  writes.length = 0;
+  expect((await link({ videoId: 'not a video' })).status).toBe(404);
+  expect((await link({ videoId: 'abcdefghijk' })).status).toBe(404); // YouTube refused.
+  expect(writes).toEqual([]);
+});
+
+const signIn = () => callback(new Request('http://localhost:3000/auth/callback?code=ok'));
+it.each(['', 'missing video_analyses'])('returns from Google to the video, already in the library (%s)', async state => {
+  const writes = fixture(state);
+  mocks.cookie = 'abcdefghijk';
+  mocks.exchange.mockResolvedValue({ error: null });
+  mocks.saveVideo.mockResolvedValue('new-row');
+  const response = await signIn();
+  expect(new URL(response.headers.get('location')!).pathname).toBe('/analyze/abcdefghijk');
+  expect(response.headers.get('set-cookie')).toMatch(/return_video=;/);
+  expect(mocks.saveVideo).toHaveBeenCalledTimes(state ? 1 : 0);
+  expect(writes).toEqual(['POST user_videos']);
+});
+it.each([undefined, '//evil.example', '../settings'])('returns home when no video is remembered (%s)', async value => {
+  fixture('');
+  mocks.cookie = value;
+  mocks.exchange.mockResolvedValue({ error: null });
+  expect(new URL((await signIn()).headers.get('location')!).pathname).toBe('/');
+});
+it('still opens the video when saving it fails', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  fixture('GET video_analyses');
+  mocks.cookie = 'abcdefghijk';
+  mocks.exchange.mockResolvedValue({ error: null });
+  expect((await signIn()).headers.get('location')).toMatch(/analyze.abcdefghijk$/);
 });

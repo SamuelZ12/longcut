@@ -110,3 +110,48 @@ it('ignores signup completion after closing and reopening the dialog', async () 
   expect(onSuccess).not.toHaveBeenCalled();
   expect(onOpenChange).not.toHaveBeenCalled();
 });
+
+async function signIn(button = 'Sign In') {
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'viewer@example.invalid' } });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test-only' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: button })); });
+}
+
+it('keeps the page and its unsaved video after an email sign-in', async () => {
+  const done = vi.fn();
+  signInWithPassword.mockResolvedValue({ data: { session: {} }, error: null });
+  render(<AuthModal open currentVideoId="abcdefghijk" onOpenChange={done} />);
+  await signIn();
+  expect(done).toHaveBeenCalledWith(false);
+  // A reload would lose the captions and chat.
+  expect(navigation.router.refresh).toHaveBeenCalledOnce();
+});
+
+it('remembers the video for a sign-in that leaves the page, and forgets it for one from another page', async () => {
+  signInWithOAuth.mockResolvedValue({ data: {}, error: null });
+  const google = async (videoId?: string) => {
+    render(<AuthModal open currentVideoId={videoId} onOpenChange={vi.fn()} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' })); });
+    cleanup();
+    return document.cookie;
+  };
+  expect(await google('abcdefghijk')).toContain('return_video=abcdefghijk');
+  expect(await google()).not.toContain('return_video=abcdefghijk');
+  // The header's own Sign In button is not told which video is open.
+  sessionStorage.setItem('pendingVideoId', 'abcdefghijk');
+  window.history.replaceState(null, '', '/v/a-title-abcdefghijk');
+  expect(await google()).toContain('return_video=abcdefghijk');
+  window.history.replaceState(null, '', '/');
+  expect(await google()).not.toContain('return_video=abcdefghijk');
+});
+
+it('opens the video of a guest who was sent home to sign in', async () => {
+  sessionStorage.setItem('pendingVideoId', 'abcdefghijk');
+  navigation.search = new URLSearchParams('auth=limit');
+  signInWithPassword.mockResolvedValue({ data: { session: {} }, error: null });
+  const { default: Home } = await import('@/app/page');
+  render(<Home />);
+  await screen.findByRole('button', { name: 'Sign In' });
+  await signIn();
+  expect(navigation.router.push).toHaveBeenCalledWith('/analyze/abcdefghijk');
+});

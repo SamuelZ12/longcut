@@ -4,7 +4,7 @@ import { dateValue, listOrEmpty, trimmed } from '@/lib/fields';
 import { errorMessage } from '@/lib/error-message';
 import { getFallbackVideoInfo } from '@/lib/video-info-provider';
 import { useState, useRef, useEffect, useCallback } from "react";
-import { authErrorText, pendingVideo, rememberRedirect } from '@/lib/video-session';
+import { authErrorText, keepSummary, keptSummary, pendingVideo, rememberRedirect } from '@/lib/video-session';
 import { requestAnalysisIntent, takeAnalysisIntent } from '@/lib/initial-analysis-client';
 import { RightColumnTabs } from "@/components/right-column-tabs";
 import { YouTubePlayer, type YouTubePlayerHandle } from "@/components/youtube-player";
@@ -110,7 +110,7 @@ async function readCache(url: string, signal: AbortSignal): Promise<CachedVideo 
 // A new profile or its saved video can take a moment to become available.
 const linkRetries: Record<number, number[]> = { 404: [1000, 2000, 3000], 503: [2000, 4000] };
 
-function linkAfterSignIn(id: string) {
+function linkAfterSignIn(id: string, captionLanguage: () => string | undefined, onLinked: (videoDbId: string) => void) {
   const controller = new AbortController();
   const { signal } = controller;
   let timer = setTimeout(link, 1500);
@@ -118,11 +118,12 @@ function linkAfterSignIn(id: string) {
   async function link(attempt = 0) {
     try {
       signal.throwIfAborted();
-      const response = await csrfFetch.post('/api/link-video', { videoId: id }, { signal });
+      const response = await csrfFetch.post('/api/link-video', { videoId: id, captionLanguage: captionLanguage() }, { signal });
       if (response.ok) {
-        const { alreadyLinked } = await response.json();
+        const { alreadyLinked, videoDbId } = await response.json();
         signal.throwIfAborted();
         if (!alreadyLinked) toast.success('Video saved to your library!');
+        if (videoDbId) onLinked(videoDbId);
         if (pendingVideo() === id) sessionStorage.removeItem('pendingVideoId');
         return;
       }
@@ -306,9 +307,13 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     videoId, videoDbId, userId, captionLanguage: requestedLanguage,
     requestSignIn: promptSignInForNotes, onVideoSaved: rememberSavedVideo,
   });
+  const shownLanguage = useRef(requestedLanguage);
+  shownLanguage.current = requestedLanguage;
   useEffect(() => {
-    if (userId && videoId && (shareReady || pendingVideo() === videoId)) return linkAfterSignIn(videoId);
-  }, [userId, videoId, shareReady]);
+    if (userId && videoId && (shareReady || pendingVideo() === videoId)) {
+      return linkAfterSignIn(videoId, () => shownLanguage.current, rememberSavedVideo);
+    }
+  }, [userId, videoId, shareReady, rememberSavedVideo]);
 
   useEffect(() => {
     const currentAbortManager = abortManager.current;
@@ -333,6 +338,23 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       { scroll: false }
     );
   }, [authErrorParam, router, routeVideoId, searchParams]);
+
+  const startSummary = useCallback((flow: AnalysisFlow, captions: TranscriptSegment[], info?: VideoInfo | null) => {
+    setVideo(previous => ({ ...previous, summary: null }));
+    let text: string | null = null;
+    const work = abortManager.current.background('takeaways', AI_GENERATION_TIMEOUT_MS, async signal => {
+      const response = await paidFetch('/api/generate-summary', postJson({
+        transcript: captions, videoInfo: info, videoId: flow.videoId, targetLanguage: info?.language,
+      }, signal, flow));
+      if (!response.ok) return;
+      const { summaryContent, receipt } = await response.json();
+      signal.throwIfAborted();
+      text = summaryContent || null;
+      if (receipt) keepSummary(flow.videoId, { summary: summaryContent, receipt });
+      setVideo(previous => ({ ...previous, summary: text, summaryReceipt: receipt }));
+    });
+    pendingSummary.current = work.then(() => text);
+  }, [paidFetch]);
 
   const processVideo = useCallback(async (intentional = false, preferredLanguage?: string) => {
     const manager = abortManager.current;
@@ -383,6 +405,8 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         setVideoDuration(Math.max(0, Number(cached.videoInfo?.duration) || 0));
         if (Array.isArray(cached.topics) && cached.topics.length) cachedHighlights.current = cached;
         if (cached.summary) return;
+        const kept = keptSummary(id);
+        if (kept) return setVideo(previous => ({ ...previous, summary: kept.summary, summaryReceipt: kept.receipt }));
       } else if (row?.videoDbId) {
         // Replacing captions does not change the row that owns the notes.
         setVideo(previous => ({ ...previous, videoDbId: row.videoDbId }));
@@ -398,23 +422,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       // This only proves the billing data can be read. The server applies the allowance to each request.
       await fetchAnalysisDependency('/api/check-limit', { signal });
 
-      function startSummary(captions: TranscriptSegment[], info?: VideoInfo | null) {
-        setVideo(previous => ({ ...previous, summary: null }));
-        let text: string | null = null;
-        const work = manager.background('takeaways', AI_GENERATION_TIMEOUT_MS, async signal => {
-          const response = await paidFetch('/api/generate-summary', postJson({
-            transcript: captions, videoInfo: info, videoId: id, targetLanguage: info?.language,
-          }, signal, flow));
-          if (!response.ok) return;
-          const { summaryContent, receipt } = await response.json();
-          signal.throwIfAborted();
-          text = summaryContent || null;
-          setVideo(previous => ({ ...previous, summary: text, summaryReceipt: receipt }));
-        });
-        pendingSummary.current = work.then(() => text);
-      }
-
-      if (cached) return startSummary(cached.transcript, cached.videoInfo);
+      if (cached) return startSummary(flow, cached.transcript, cached.videoInfo);
 
       setPageState('fetching');
       const [response, metadata] = await Promise.all([
@@ -457,7 +465,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       setVideo(previous => ({ ...previous, videoInfo: info }));
       setVideoDuration(Math.max(0, Number(info.duration) || 0));
 
-      startSummary(captions, info);
+      startSummary(flow, captions, info);
     } catch (error) {
       if (activeInitialization.current !== controller) return;
       if (signal.aborted && signal.reason?.name !== 'TimeoutError') return;
@@ -470,7 +478,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         setPageState('ready');
       }
     }
-  }, [normalizedUrl, forceRegenerate, storeCurrentVideoForAuth, handleLanguageChange, paidFetch]);
+  }, [normalizedUrl, forceRegenerate, storeCurrentVideoForAuth, handleLanguageChange, paidFetch, startSummary]);
 
   const initialized = useRef(false);
   useEffect(() => {

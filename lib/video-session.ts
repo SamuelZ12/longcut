@@ -1,5 +1,7 @@
 // Browsers can block storage even on a first-party page. Optional redirect
 // context may be lost, but it must never prevent sign-in or reading a saved video.
+export const RETURN_COOKIE = 'return_video';
+
 type RedirectKey = 'pendingVideoId' | 'limitRedirectMessage';
 
 export function rememberRedirect(key: RedirectKey, value: string) {
@@ -9,6 +11,32 @@ export function rememberRedirect(key: RedirectKey, value: string) {
 
 export function pendingVideo() {
   try { return sessionStorage.getItem('pendingVideoId'); }
+  catch { return null; }
+}
+
+/**
+ * Google and emailed links come back through the server, perhaps in another tab, so a cookie names the video to reopen.
+ * Every attempt sets it again: signing in from the home page must not reopen a video from an earlier attempt.
+ */
+export function rememberReturn(videoId?: string | null) {
+  const pending = pendingVideo();
+  // The Sign In button in the header does not know which video is on screen.
+  const id = videoId || (pending && window.location.pathname.endsWith(pending) ? pending : '');
+  const secure = window.location.protocol === 'https:' ? '; secure' : '';
+  try { document.cookie = `${RETURN_COOKIE}=${id}; path=/; samesite=lax; max-age=${id ? 24 * 60 * 60 : 0}${secure}`; }
+  catch { /* Sign-in then ends on the home page. */ }
+}
+
+type KeptSummary = { summary: string; receipt: string };
+
+/** A summary written before its video was saved would be lost when sign-in leaves the page. */
+export function keepSummary(videoId: string, kept: KeptSummary) {
+  try { sessionStorage.setItem(`summary:${videoId}`, JSON.stringify(kept)); }
+  catch { /* It can be written again. */ }
+}
+
+export function keptSummary(videoId: string): KeptSummary | null {
+  try { return JSON.parse(sessionStorage.getItem(`summary:${videoId}`) ?? 'null'); }
   catch { return null; }
 }
 

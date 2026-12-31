@@ -1165,3 +1165,32 @@ it.each([[754, 754], [undefined, 10]])('uses the length found with the captions,
   const request = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/video-analysis')!;
   expect(JSON.parse(String(request[1]?.body)).videoInfo.duration).toBe(expected);
 });
+
+it('keeps captions and the summary when a guest signs in before making highlights', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const updates: any[] = [];
+  Object.assign(state, { cacheStatus: 200, persist: async (_options: unknown, _url: string, body: any) => { updates.push(body); return Response.json({}); } });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/link-video'
+    ? Response.json({ success: true, videoDbId: 'row' }) : original(input, options));
+  const view = render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  await screen.findByText('Transcript workspace');
+  state.user = { id: 'viewer' };
+  view.rerender(<AnalyzePage />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByText('Transcript workspace')).toBeTruthy();
+  const summary = { videoId: state.videoId, summary: 'Summary', receipt: 'receipt' };
+  expect(updates).toEqual([summary]);
+
+  // Google leaves the page. The saved video then opens with the same summary, without another AI request.
+  cleanup();
+  vi.useRealTimers();
+  state.paid.mockClear();
+  updates.length = 0;
+  state.cache = { ...cached(null), topics: null };
+  render(<AnalyzePage />);
+  await screen.findByText('Transcript workspace');
+  await waitFor(() => expect(updates).toEqual([summary]));
+  expect(state.paid).not.toHaveBeenCalledWith('/api/generate-summary');
+});
