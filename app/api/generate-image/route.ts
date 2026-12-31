@@ -1,4 +1,3 @@
-import { errorMessage } from '@/lib/error-message';
 import { formatCount } from '@/lib/utils';
 import { requestUser } from '@/lib/request-identity';
 import { NextRequest, NextResponse } from 'next/server';
@@ -141,7 +140,7 @@ async function handler(req: NextRequest) {
     });
   } catch (error) {
     rethrowUnavailable(error);
-    console.error('Image generation failed:', errorMessage(error));
+    console.error('Image generation failed:', error instanceof Error ? error.name : 'unknown');
     return apiError(500, 'Failed to generate image');
   }
 }

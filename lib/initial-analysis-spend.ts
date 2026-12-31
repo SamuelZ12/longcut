@@ -104,8 +104,8 @@ async function operation<T>(flow: AnalysisFlow, name: Operation, work: () => Pro
       return await dispatch();
     } catch (error) {
       const status = (error as { status?: unknown } | null)?.status;
-      // An error reply is not billed, so a backup model may run. After a timeout or a lost connection, the work may have been.
-      uncertain = started && (typeof status !== 'number' || status < 400 || status === 408 || status === 504);
+      // A refusal, a 500 or a 503 is not billed, so a backup model may run. After a timeout or a lost connection, the work may be.
+      uncertain = started && (typeof status !== 'number' || status < 400 || status === 408 || (status > 500 && status !== 503));
       if (started) console.error('AI attempt failed', {
         operation: name, status: typeof status === 'number' ? status : null, uncertain, error: (error as Error | null)?.name,
       });
