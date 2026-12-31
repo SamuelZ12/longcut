@@ -4,8 +4,8 @@ import { quoteKey, normalizeForMatching, buildTranscriptIndex, findTextInTranscr
 import { generateAIResponse } from '@/lib/ai-client';
 import { initialAIContext } from '@/lib/initial-ai-context';
 import {
-  availableProviders, getProviderBehavior, getProviderFallbackOrder, getEffectiveProviderKey,
-  getProviderModelDefaults, type ProviderKey,
+  availableProviders, backupProvider, getProviderBehavior, getEffectiveProviderKey,
+  getProviderModelDefaults, refusesLocation, type ProviderKey,
 } from '@/lib/ai-providers';
 import { topicGenerationSchema } from '@/lib/schemas';
 import { formatMinutes, parseTimestampRange } from '@/lib/timestamp-utils';
@@ -248,18 +248,20 @@ ${transcriptWithTimestamps}
 
 async function askForList<T>(
   prompt: string, provider: ProviderKey, model: string, temperature: number, zodSchema: z.ZodArray<z.ZodType<T>>,
-  signal?: AbortSignal, parse: (text: string) => unknown = JSON.parse,
+  signal?: AbortSignal,
 ): Promise<T[]> {
   try {
     signal?.throwIfAborted();
     const response = await generateAIResponse(prompt, { provider, model, temperature, zodSchema, signal });
-    const parsed = response && parse(response);
+    const parsed = response && safeJsonParse(response);
     // A damaged final row should not discard earlier, complete selections.
     const rows = (parsed as { items?: unknown })?.items ?? parsed;
     return listOrEmpty(rows).map(row => zodSchema.element.safeParse(row))
       .filter(result => result.success).map(result => result.data);
   } catch (error) {
     signal?.throwIfAborted();
+    // Asking again with other prompts would only use up the attempts that a backup needs.
+    if (refusesLocation(error)) throw error;
     console.error('Highlight generation failed:', error);
     return [];
   }
@@ -361,13 +363,13 @@ export async function retryProviderBackedTopicGeneration<T>({
       return { result: await run(providerUsed), providerUsed };
     } catch (error) {
       console.warn(`Highlight generation failed with ${providerUsed}`, error);
-      return { result: undefined, providerUsed };
+      return { result: undefined, providerUsed, error };
     }
   }
-  const [fallback] = getProviderFallbackOrder(primaryProvider, availableProviderKeys);
   const first = await attempt(primaryProvider);
-  if (fallback && !isUsableResult(first.result)) return attempt(fallback);
-  return first;
+  if (isUsableResult(first.result)) return first;
+  const fallback = backupProvider(primaryProvider, first.error, availableProviderKeys);
+  return fallback ? attempt(fallback) : first;
 }
 
 async function generateHighlights(
@@ -378,7 +380,7 @@ async function generateHighlights(
   const fast = options.fastModel ?? getProviderModelDefaults(provider).fastModel;
   async function fullTranscript() {
     const prompt = buildTranscriptPrompt(transcript, options);
-    const topics = await askForList(prompt, provider, model, 0.7, topicGenerationSchema, options.signal, safeJsonParse);
+    const topics = await askForList(prompt, provider, model, 0.7, topicGenerationSchema, options.signal);
     return uniqueBy(topics.filter(allowed(options)), byQuote);
   }
 
