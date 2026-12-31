@@ -60,7 +60,8 @@ async function handler(request: NextRequest) {
       `- **${label.replace(/\s+/g, ' ')}**: ${insight} ${timestamps.map(t => `[${t}]`).join(', ')}`
     );
     return NextResponse.json({ summaryContent: ['## Key takeaways', ...lines].join('\n') });
-  } catch {
+  } catch (error) {
+    console.error('Summary generation failed:', error instanceof Error ? error.name : 'unknown');
     return apiError(500, 'Failed to generate summary');
   }
 }

@@ -15,9 +15,10 @@ const video = vi.hoisted(() => ({
   transcript: [{ start: 0, duration: 73, text: 'Use <p> for paragraphs.' }],
   topics: [], updated_at: '2026-04-13',
 }));
+const from = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({
-    from: () => ({
+    from: () => from() ?? ({
       select() { return this; },
       eq() { return this; },
       maybeSingle: async () => ({ data: video }),
@@ -82,4 +83,11 @@ it.each([[{ workspace: 'abcdefghijk' }, 1], [{ workspace: 'other123456' }, 0], [
   render(<RestoreWorkspace videoId="abcdefghijk" path="/analyze/abcdefghijk" />);
   expect(replace).toHaveBeenCalledTimes(times);
   window.history.replaceState(null, '');
+});
+
+it.each(['t-1%20AND%201%3D1', "t-x'; SELECT pg_sleep(5);--"])('answers not found to an injection probe without a query (%s)', async slug => {
+  from.mockClear();
+  const error = await VideoPage({ params: Promise.resolve({ slug }) }).catch(e => e);
+  expect(error.digest).toBe('NEXT_HTTP_ERROR_FALLBACK;404');
+  expect(from).not.toHaveBeenCalled();
 });

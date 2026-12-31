@@ -25,7 +25,9 @@ const resolveVideoFromSlug = cache(async (slug: string) => {
   try {
     const client = await createClient();
     const id = videoIdFromSlug(slug);
-    video = (id && await findAnalysis(client, id)) || await findAnalysis(client, slug, 'slug');
+    video = id && await findAnalysis(client, id);
+    // The database firewall blocks injection probes, which would look like an outage. Stored slugs are always plain.
+    if (!video && /^[\w-]+$/.test(slug)) video = await findAnalysis(client, slug, 'slug');
   } catch (error) {
     throw dependencyUnavailable('public-video', error);
   }

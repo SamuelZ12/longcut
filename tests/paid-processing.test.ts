@@ -672,7 +672,8 @@ it('keeps vendor keys and error bodies out of image URLs and browser responses',
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'Failed to generate image' });
     const [url, init] = state.upstream.mock.calls[0];
-    expect.soft(init.redirect).toBe('error');
+    // Cloudflare Workers throw on 'error', and following would send the key onward.
+    expect.soft(init.redirect).toBe('manual');
     expect.soft(upstream.bodyUsed).toBe(true);
     expect(String(url)).not.toContain('local-mock-key');
     expect(new Headers(init.headers).get('x-goog-api-key')).toBe('local-mock-key');
