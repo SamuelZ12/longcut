@@ -98,7 +98,7 @@ function transcriptParagraphs(rows: { text: string; start?: number }[]) {
 const summaryComponents: Components = {
   h1: 'h3', h2: 'h3',
   ul: ({ children }) => <ul className="mt-3 list-disc space-y-2 pl-5">{children}</ul>,
-  ol: ({ children }) => <ol className="mt-3 list-decimal space-y-2 pl-5">{children}</ol>,
+  ol: ({ children, start }) => <ol start={start} className="mt-3 list-decimal space-y-2 pl-5">{children}</ol>,
 };
 const section = 'mt-10 border-t border-slate-100 pt-8';
 const heading = 'text-lg font-semibold text-slate-900';
@@ -176,8 +176,10 @@ export default async function VideoPage({ params }: PageProps) {
           <section className={section}>
             <h2 className={heading}>Summary</h2>
             {/* Viewers can influence summaries, so a public page shows no links or images from them. */}
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={summaryComponents}
-              disallowedElements={['a', 'img']} unwrapDisallowed>{summary}</ReactMarkdown>
+            <div className="overflow-x-auto break-words">
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={summaryComponents}
+                disallowedElements={['a', 'img']} unwrapDisallowed>{summary}</ReactMarkdown>
+            </div>
           </section>
         )}
         {topics.length > 0 && (
