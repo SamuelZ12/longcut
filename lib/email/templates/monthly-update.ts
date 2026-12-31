@@ -110,7 +110,7 @@ const getHtmlBody = (unsubscribeUrl: string) => `
 </html>
 `;
 
-export function monthlyUpdate({ id, email }: { id: string; email: string }) {
+export function monthlyUpdate({ email, unsubscribe_token }: { email: string; unsubscribe_token: string }) {
   const origin = process.env.NEXT_PUBLIC_APP_URL || 'https://longcut.ai';
-  return { to: email, subject, html: getHtmlBody(`${origin}/unsubscribe?uid=${id}`) };
+  return { to: email, subject, html: getHtmlBody(`${origin}/unsubscribe?token=${unsubscribe_token}`) };
 }

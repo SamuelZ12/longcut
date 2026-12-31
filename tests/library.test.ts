@@ -113,3 +113,42 @@ it('treats a missing legacy slug column as a miss only for the slug lookup', asy
   const pages = await videoUrls(supabase, '0'.repeat(32), 'f'.repeat(32));
   expect(pages?.map(page => page.url)).toContain('https://www.longcut.ai/v/example-abcdefghijk');
 });
+
+it('never asks for the creator column as a client, and still recognises the creator', async () => {
+  const queries: { role: string; select: string | null }[] = [];
+  const row = { id: 'saved', youtube_id: 'abcdefghijk', title: 'Title', duration: 10, transcript: [], topics: [], language: 'en' };
+  const database = (role: string, creator?: string) => createClient('http://127.0.0.1:39487', 'local-fixture', {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async input => {
+      const { pathname, searchParams } = new URL(String(input));
+      if (pathname.endsWith('/user_videos')) return new Response(null, { status: 201 });
+      if (!pathname.endsWith('/video_analyses')) return Response.json([]);
+      queries.push({ role, select: searchParams.get('select') });
+      // What Postgres does once clients hold no grant on created_by.
+      const hidden = /\*|created_by/.test(searchParams.get('select') ?? '') || searchParams.has('created_by');
+      if (role === 'client' && hidden) return Response.json({ code: '42501', message: 'permission denied' }, { status: 403 });
+      const asked = searchParams.get('created_by');
+      return Response.json(asked && asked !== `eq.${creator}` ? [] : [row]);
+    } },
+  });
+  vi.resetModules();
+  let creator = 'viewer';
+  vi.doMock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => database('server', creator) }));
+  vi.doMock('@/lib/supabase/server', () => ({ createClient: async () => {
+    const client = database('client');
+    vi.spyOn(client.auth, 'getUser').mockResolvedValue({ data: { user: { id: 'viewer' } }, error: null } as any);
+    return client;
+  } }));
+  vi.doMock('@/lib/security-middleware', () => ({ SECURITY_PRESETS: {}, withSecurity: (handler: unknown) => handler }));
+  const { POST } = await import('@/app/api/check-video-cache/route');
+  const { NextRequest } = await import('next/server');
+  const read = async () => (await POST(new NextRequest('http://localhost/api/check-video-cache', {
+    method: 'POST', body: JSON.stringify({ url: 'https://www.youtube.com/watch?v=abcdefghijk' }),
+  }))).json();
+  expect(await read()).toMatchObject({ status: 'found', ownedByCurrentUser: true, videoInfo: { title: 'Title', language: 'en' } });
+  creator = 'someone-else';
+  const other = await read();
+  expect(other).toMatchObject({ status: 'found', ownedByCurrentUser: false });
+  expect(JSON.stringify(other)).not.toContain('someone-else');
+  expect(queries.filter(query => query.role === 'client')).toHaveLength(2);
+});

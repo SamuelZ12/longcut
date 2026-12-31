@@ -11,6 +11,7 @@
     "test:transcript-cache-db": "node scripts/test-transcript-cache-db.mjs",
     "test:video-writes-db": "node scripts/test-video-writes-db.mjs",
     "test:credit-writes-db": "node scripts/test-credit-writes-db.mjs",
+    "test:account-data-db": "node scripts/test-account-data-db.mjs",
     "dev": "next dev --turbopack",
     "build": "next build --turbopack",
     "start": "next start",

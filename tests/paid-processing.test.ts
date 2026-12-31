@@ -51,14 +51,18 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   },
 }) }));
 vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
-  from: (table: string) => ({ update: (values: unknown) => {
+  from: (table: string) => {
+    let values: unknown;
     const filters: unknown[] = [];
     const query: any = {
+      update: (row: unknown) => { values = row; return query; },
       eq: (...filter: unknown[]) => { filters.push(filter); return query; },
+      maybeSingle: async () => ({ data: null, error: null }),
       then: (resolve: any) => { state.rpc(`update ${table}`, { values, filters }); resolve({ data: null, error: state.saveError }); },
     };
+    query.select = () => query;
     return query;
-  } }),
+  },
   rpc: (name: string, args: any) => {
     const result = (async () => {
     state.rpc(name, args);

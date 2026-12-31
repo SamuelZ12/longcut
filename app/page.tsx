@@ -25,7 +25,7 @@ function analysisUrl(id: string, url?: string | null, params?: Record<string, st
   return withQuery(`/analyze/${id}`, query);
 }
 
-type Login = { videoId: string | null; trigger?: 'signup' } | null;
+type Login = { videoId: string | null; trigger?: 'signup' | 'manual' } | null;
 
 // Reading the query makes everything up to its Suspense boundary wait for JavaScript,
 // so it stays apart from the page content.
@@ -53,6 +53,10 @@ function HomeQuery({ setLogin }: { setLogin: (login: Login) => void }) {
     if (search.get("auth_status") === "link_expired") {
       toast.info("Your verification link has expired or was already used. Please try signing in.", { duration: 5000 });
       setLogin({ videoId: pendingVideo() });
+      params.delete("auth_status");
+    } else if (search.get("auth_status") === "sign_in") {
+      toast.info("Please sign in to continue. If you were confirming your email, that part is done.", { duration: 8000 });
+      setLogin({ videoId: pendingVideo(), trigger: 'manual' });
       params.delete("auth_status");
     } else if (error) {
       toast.error(authErrorText(error));
