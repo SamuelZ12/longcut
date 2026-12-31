@@ -54,8 +54,9 @@ vi.mock('@/components/youtube-player', async () => {
   };
 });
 vi.mock('@/components/highlights-panel', () => ({
-  HighlightsPanel: ({ onGenerateHighlights, isGeneratingHighlights, topics, selectedTopic, isLoadingThemeTopics, highlightGenerationError }: any) => <>
+  HighlightsPanel: ({ onGenerateHighlights, isGeneratingHighlights, topics, selectedTopic, isLoadingThemeTopics, highlightGenerationError, canGenerateHighlights }: any) => <>
     <button disabled={isGeneratingHighlights} onClick={onGenerateHighlights}>Generate highlights</button>
+    <output data-testid="can-generate">{String(canGenerateHighlights)}</output>
     <output data-testid="highlight-error">{highlightGenerationError}</output>
     <output data-testid="reels" data-loading={isLoadingThemeTopics}>{topics.map((topic: { title: string }) => topic.title).join(',')}</output>
     <output data-testid="selected">{selectedTopic?.title}</output>
@@ -993,15 +994,18 @@ it('reuses questions another viewer already saved', async () => {
   expect(state.paid).not.toHaveBeenCalledWith('/api/suggested-questions');
 });
 
-it.each([['en', 'English'], ['fr', 'French']])('retains the requested %s track after an acquisition failure', async (code, name) => {
+it.each([['en', 'English'], ['fr', 'French']])('goes back to the video when the %s track cannot be fetched, and can ask again', async (code, name) => {
   state.cacheStatus = 200;
   state.cache = { ...cached(), videoInfo: { ...cached().videoInfo, language: 'es', availableLanguages: ['es', 'en', 'fr'] } };
   state.transcriptError = { status: 404, body: { code: 'TRANSCRIPT_UNAVAILABLE' } };
   render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: name + ' track' }));
-  await screen.findByRole('heading', { name: 'Captions unavailable' });
+  await waitFor(() => expect(state.reportError).toHaveBeenCalledWith(`Couldn't switch to ${name}`, expect.anything()));
+  await screen.findByText('Transcript workspace');
+  expect(screen.getByTestId('cached-language').textContent).toBe('es');
   state.transcriptError = null;
-  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  fireEvent.click(screen.getByRole('button', { name: name + ' track' }));
+  await waitFor(() => expect(state.requests.filter(path => path === '/api/transcript')).toHaveLength(2));
   await screen.findByText('Transcript workspace');
   const attempts = vi.mocked(fetch).mock.calls.filter(([path]) => path === '/api/transcript');
   expect(attempts.map(([, init]) => JSON.parse(String(init?.body)).lang)).toEqual([code, code]);
@@ -1136,16 +1140,16 @@ it('shows a retryable highlight error after its deadline', async () => {
   expect(generate.hasAttribute('disabled')).toBe(false);
 });
 
-it('reuses a newly saved non-English track on retry', async () => {
+it('reuses a newly saved non-English track on a second try', async () => {
   state.cacheStatus = 200;
   const track = (language: string) => ({ ...cached(), videoInfo: { ...cached().videoInfo, language, availableLanguages: ['es', 'fr'] } });
   state.cache = track('es');
   state.transcriptError = { status: 404, body: { code: 'TRANSCRIPT_UNAVAILABLE' } };
   render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'French track' }));
-  await screen.findByRole('heading', { name: 'Captions unavailable' });
+  await waitFor(() => expect(state.reportError).toHaveBeenCalled());
   state.cache = track('fr');
-  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'French track' }));
   await waitFor(() => expect(screen.getByTestId('cached-language').textContent).toBe('fr'));
   expect(state.requests.filter(path => path === '/api/transcript')).toHaveLength(1);
 });
@@ -1193,4 +1197,34 @@ it('keeps captions and the summary when a guest signs in before making highlight
   await screen.findByText('Transcript workspace');
   await waitFor(() => expect(updates).toEqual([summary]));
   expect(state.paid).not.toHaveBeenCalledWith('/api/generate-summary');
+});
+
+it('keeps the video, captions and chat on screen when a caption language is refused', async () => {
+  Object.assign(state, { cacheStatus: 200, realTabs: false });
+  state.cache = { ...cached(), videoInfo: { ...cached().videoInfo, language: 'es', availableLanguages: ['es', 'fr'] } };
+  render(<AnalyzePage />);
+  const workspace = await screen.findByText('Transcript workspace');
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/analysis-intents'
+    ? Response.json({ error: 'You have used all 3 videos.' }, { status: 403 }) : original(input, options));
+  fireEvent.click(screen.getByRole('button', { name: 'French track' }));
+  await waitFor(() => expect(state.reportError).toHaveBeenCalledWith("Couldn't switch to French", { description: 'You have used all 3 videos.' }));
+  // The same element: nothing was cleared, even for a moment.
+  expect(workspace.isConnected).toBe(true);
+  expect(state.paid).not.toHaveBeenCalled();
+  // Captions that are already saved need no allowance.
+  state.cache = { ...state.cache, videoInfo: { ...state.cache.videoInfo, language: 'fr' } };
+  fireEvent.click(screen.getByRole('button', { name: 'French track' }));
+  await waitFor(() => expect(screen.getByTestId('cached-language').textContent).toBe('fr'));
+});
+
+it('offers no retry for highlights that need other captions', async () => {
+  Object.assign(state, { cacheStatus: 200, cache: cached() });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/video-analysis'
+    ? Response.json({ code: 'CAPTIONS_DIFFER', error: 'Switch back to Spanish.' }, { status: 409 }) : original(input, options));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(screen.getByTestId('highlight-error').textContent).toContain('Switch back to Spanish.'));
+  expect(screen.getByTestId('can-generate').textContent).toBe('false');
 });

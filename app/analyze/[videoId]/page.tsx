@@ -27,7 +27,7 @@ import { useTranscriptExport } from "@/lib/hooks/use-transcript-export";
 import { buildVideoSlug, extractVideoId } from "@/lib/utils";
 import { getLanguageName } from "@/lib/language-utils";
 import { GUEST_LIMIT_MESSAGE } from "@/lib/limit-message";
-import { NO_CREDITS_USED_MESSAGE } from "@/lib/no-credits-message";
+import { CAPTIONS_DIFFER, NO_CREDITS_USED_MESSAGE } from "@/lib/no-credits-message";
 import { useElapsedTimer } from "@/lib/hooks/use-elapsed-timer";
 import { Loader2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
@@ -174,6 +174,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     setReels(view => ({ ...view, selectedTopic }));
   }, []);
   const [highlightGenerationError, setHighlightGenerationError] = useState<string | null>(null);
+  const [highlightsNeedOtherCaptions, setHighlightsNeedOtherCaptions] = useState(false);
   const [highlightGenerationStartTime, setHighlightGenerationStartTime] = useState<number | null>(null);
   const isGeneratingHighlights = highlightGenerationStartTime !== null;
   const [requestedLanguage, setRequestedLanguage] = useState<string>();
@@ -356,7 +357,11 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     pendingSummary.current = work.then(() => text);
   }, [paidFetch]);
 
-  const processVideo = useCallback(async (intentional = false, preferredLanguage?: string) => {
+  const processVideo = useCallback(async (
+    intentional = false, preferredLanguage?: string,
+    // A language switch already holds permission, and has a video to go back to.
+    switching?: { flowId?: string; onFailure: (message: string) => void },
+  ) => {
     const manager = abortManager.current;
     manager.cleanup();
     // Only acquisition has a 60s deadline. Long-running AI requests have separate deadlines.
@@ -368,7 +373,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     try {
       const id = extractVideoId(url);
       if (!id) throw new Error('Invalid YouTube URL');
-      const submitted = takeAnalysisIntent(id);
+      const submitted = switching?.flowId ?? takeAnalysisIntent(id);
       highlightHandoff.current = submitted;
       pendingSummary.current = undefined;
       paidWorkBlocked.current = false;
@@ -386,6 +391,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       setReels({ topics: [] });
       setHighlightGenerationStartTime(null);
       setHighlightGenerationError(null);
+      setHighlightsNeedOtherCaptions(false);
       setCurrentTime(0);
       setCitationHighlight(null);
       setPlaybackCommand(null);
@@ -470,7 +476,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       if (activeInitialization.current !== controller) return;
       if (signal.aborted && signal.reason?.name !== 'TimeoutError') return;
       const message = signal.aborted ? signal.reason.message : error instanceof Error && error.message;
-      setError(normalizeErrorMessage(message, 'An error occurred'));
+      (switching?.onFailure ?? setError)(normalizeErrorMessage(message, 'An error occurred'));
     } finally {
       controller.abort();
       if (activeInitialization.current === controller) {
@@ -595,13 +601,15 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
           redirectToAuthForLimit(data?.message);
           return;
         }
+        setHighlightsNeedOtherCaptions(data?.code === CAPTIONS_DIFFER);
         throw new Error(buildApiErrorMessage(data, 'Failed to generate highlight reels'));
       }
       const result = await awaitWithSignal(response.json(), signal);
       signal.throwIfAborted();
       // A video ID can still point to a different language or an older, flattened transcript.
       if (result.cached && !sameCaptions(transcript, result.transcript)) {
-        throw new Error(failure);
+        setHighlightsNeedOtherCaptions(true);
+        throw new Error('This video was saved with different captions. Reload the page to see its highlights.');
       }
       startQuestions(Array.isArray(result.topics) ? result.topics : [], questionList(result.suggestedQuestions));
       showHighlights(result);
@@ -697,10 +705,32 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     };
   }, [videoId, transcript.length, pageState]);
 
-  function selectLanguage(code: string | null) {
+  async function selectLanguage(code: string | null) {
     if (!code || !videoInfo?.availableLanguages?.includes(code)) return handleLanguageChange(code);
+    // Ask first. A refusal then leaves the video, captions and chat as they are.
+    const { signal } = abortManager.current.createController('language', 20_000);
+    let flowId: string | undefined;
+    try {
+      flowId = await requestAnalysisIntent(routeVideoId, signal).catch(async error => {
+        // Captions that are already saved need no allowance.
+        const row = await readCache(normalizedUrl, signal);
+        if (row?.videoInfo?.language !== code) throw error;
+        return undefined;
+      });
+      signal.throwIfAborted();
+    } catch (error) {
+      if (!signal.aborted || signal.reason?.name === 'TimeoutError') {
+        toast.error(`Couldn't switch to ${getLanguageName(code)}`, { description: errorMessage(error, 'Please try again.') });
+      }
+      return;
+    }
+    const previous = requestedLanguage;
     setRequestedLanguage(code);
-    void processVideo(true, code);
+    void processVideo(true, code, { flowId, onFailure: message => {
+      toast.error(`Couldn't switch to ${getLanguageName(code)}`, { description: message });
+      setRequestedLanguage(previous);
+      void processVideo(true, previous);
+    } });
   }
 
   // An error can sit above a usable cached transcript.
@@ -863,6 +893,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
                   isGeneratingHighlights={isGeneratingHighlights}
                   highlightGenerationElapsedTime={highlightGenerationElapsedTime}
                   highlightGenerationError={highlightGenerationError}
+                  canGenerateHighlights={!highlightsNeedOtherCaptions}
                 />
               </div>
             </div>
@@ -877,7 +908,6 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
                 <RightColumnTabs
                   paidFetch={paidFetch}
                   readSummary={readSummary}
-                  paidWorkUnavailable={error === SERVICE_UNAVAILABLE_MESSAGE}
                   transcript={transcript}
                   selectedTopic={selectedTopic}
                   onTimestampClick={handleTimestampClick}
@@ -888,6 +918,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
                   videoTitle={videoInfo?.title}
                   videoInfo={videoInfo}
                   showChatTab={summary !== undefined}
+                  paidWorkUnavailable={error === SERVICE_UNAVAILABLE_MESSAGE}
                   cachedSuggestedQuestions={video.questions ?? video.storedQuestions}
                   {...noteActions}
                   viewerId={userId}

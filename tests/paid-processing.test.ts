@@ -1144,3 +1144,19 @@ describe('text every viewer reads', () => {
     expect(saves()).toEqual([]);
   });
 });
+
+it.each([['es', 'en', /Spanish captions. Switch back to Spanish/], ['en', 'en', /different captions. Reload/], [null, 'en', /different captions. Reload/]])(
+  'says how to see highlights made from other captions (saved %s, shown %s)', async (language, shown, advice) => {
+    state.user = { id: 'user-1' };
+    for (const topics of [[{ title: 'Saved' }], null]) {
+      state.cache = { id: 'saved', title: 'Test', language, topics, transcript: [{ text: 'Another track.', start: 0, duration: 10 }] };
+      const response = await analysis(request('video-analysis', { ...payload, videoInfo: { ...payload.videoInfo, language: shown } } as any));
+      expect(response.status).toBe(409);
+      const { error, code } = await response.json();
+      expect(code).toBe('CAPTIONS_DIFFER'); // The page then offers no Try again.
+      expect(error).toMatch(advice);
+      expect(error).not.toMatch(/try again/i);
+    }
+    noPaidCalls();
+  },
+);

@@ -1,3 +1,5 @@
+import { CAPTIONS_DIFFER, NO_CREDITS_USED_MESSAGE } from '@/lib/no-credits-message';
+import { getLanguageName } from '@/lib/language-utils';
 import { sameCaptions, videoLength } from '@/lib/topic-utils';
 import { lastPaidFor } from '@/lib/paid-video';
 import { requestUser } from '@/lib/request-identity';
@@ -13,7 +15,6 @@ import { generateTopicsFromTranscript, generateThemesFromTranscript } from '@/li
 import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
 import { canGenerateVideo, consumeVideoCreditAtomic, type GenerationDecision } from '@/lib/subscription-manager';
 import { limitMessage } from '@/lib/limit-message';
-import { NO_CREDITS_USED_MESSAGE } from '@/lib/no-credits-message';
 import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAccessState } from '@/lib/guest-usage';
 import { saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
 import { cachedAnalysis, findAnalysis, linkVideo, usesCaptions } from '@/lib/video-cache';
@@ -42,7 +43,12 @@ function denied({ reason, stats, warning, subscription }: Pick<GenerationDecisio
   });
 }
 
-const captionConflict = () => noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
+// The shared highlights point into one set of captions. Asking again with another set can never work.
+function captionConflict(saved?: string | null, shown?: string | null) {
+  return noCredits({ code: CAPTIONS_DIFFER, error: saved && shown && saved !== shown
+    ? `Highlights for this video only work with its ${getLanguageName(saved)} captions. Switch back to ${getLanguageName(saved)} to see or make them.`
+    : 'This video was saved with different captions. Reload the page to see its highlights.' }, 409);
+}
 
 async function generate(input: Input, signal: AbortSignal, cached?: Cached) {
   const { theme, mode, excludeTopicKeys, includeCandidatePool } = input;
@@ -138,7 +144,7 @@ async function handler(req: NextRequest) {
       requireInitialAnalysisContext(cached.topics);
       const saved = cachedAnalysis(cached);
       if (!hasSavedHighlights(cached.topics) || !sameCaptions(transcript, saved.transcript)) {
-        return captionConflict();
+        return captionConflict(cached.language, videoInfo.language);
       }
       if (user) await required('analysis-save', () => linkVideo(client, user.id, cached.id));
       const response = await recordUsage(cached.id) ?? NextResponse.json({ ...saved, themes: [] });
@@ -147,7 +153,7 @@ async function handler(req: NextRequest) {
     }
 
     // Saving would replace the shared captions, so the first highlights must use them.
-    if (unfinished && !usesCaptions(unfinished, transcript)) return captionConflict();
+    if (unfinished && !usesCaptions(unfinished, transcript)) return captionConflict(unfinished.language, videoInfo.language);
 
     const { topics, candidates, modelUsed } = await generate(input, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);

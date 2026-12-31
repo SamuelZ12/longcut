@@ -27,11 +27,13 @@ interface HighlightsPanelProps extends VideoProgressBarProps {
   isGeneratingHighlights?: boolean;
   highlightGenerationElapsedTime?: number;
   highlightGenerationError?: string | null;
+  canGenerateHighlights?: boolean;
 }
 
 export function HighlightsPanel({
   onPlayAll, isPlayingAll, isLoadingThemeTopics = false, onGenerateHighlights,
   isGeneratingHighlights = false, highlightGenerationElapsedTime = 0, highlightGenerationError,
+  canGenerateHighlights = true,
   ...timeline
 }: HighlightsPanelProps) {
   const { topics, currentTime, videoDuration, selectedLanguage, onRequestTranslation } = timeline;
@@ -77,15 +79,17 @@ export function HighlightsPanel({
                 {highlightGenerationError}
               </p>
             )}
-            <Button
-              type="button"
-              size="sm"
-              onClick={onGenerateHighlights}
-              className="mt-4 h-8 text-xs"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              {highlightGenerationError ? labels.tryAgain : labels.generateHighlightReels}
-            </Button>
+            {canGenerateHighlights && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={onGenerateHighlights}
+                className="mt-4 h-8 text-xs"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {highlightGenerationError ? labels.tryAgain : labels.generateHighlightReels}
+              </Button>
+            )}
           </div>
         )}
 
