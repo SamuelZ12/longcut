@@ -48,7 +48,10 @@ export async function getUserSubscriptionStatus(userId: string, { client, now }:
     .eq('id', userId)
     .maybeSingle<ProfilesUpdate>());
 
-  const profile = planLapsed(data, now) ? { ...data, ...endedPlan } : data;
+  const lapsed = planLapsed(data, now);
+  // Someone may still be paying: compare the plan in Stripe and resend its last event.
+  if (lapsed) console.error('Stripe plan lapsed without news, treated as free', { userId, planId: data?.stripe_subscription_id });
+  const profile = lapsed ? { ...data, ...endedPlan } : data;
 
   // Profiles are optional. A failed read must never grant a default allowance.
   return {

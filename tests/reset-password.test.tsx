@@ -4,8 +4,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import ResetPasswordPage from '@/app/reset-password/page';
 
-const auth = vi.hoisted(() => ({ setSession: vi.fn(), updateUser: vi.fn(), resetPasswordForEmail: vi.fn() }));
-vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ auth }), createRecoveryClient: () => ({ auth }) }));
+const auth = vi.hoisted(() => ({ setSession: vi.fn(), updateUser: vi.fn(), getSession: vi.fn(), resetPasswordForEmail: vi.fn() }));
+const browser = vi.hoisted(() => ({ setSession: vi.fn() }));
+vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ auth: browser }), createRecoveryClient: () => ({ auth }) }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 const link = '/reset-password#access_token=access&expires_in=3600&refresh_token=refresh&token_type=bearer&type=recovery';
@@ -20,6 +21,8 @@ function type(label: string, value: string) {
 it('sets a new password from the emailed link and clears the session from the address', async () => {
   auth.setSession.mockResolvedValue({ data: { user: { email: 'reader@example.invalid' } }, error: null });
   auth.updateUser.mockResolvedValueOnce({ error: new Error('Choose a different password') }).mockResolvedValue({ error: null });
+  const session = { access_token: 'new', refresh_token: 'new-refresh' };
+  auth.getSession.mockResolvedValue({ data: { session } });
   open(link);
   expect(await screen.findByText('reader@example.invalid')).toBeTruthy();
   expect(auth.setSession).toHaveBeenCalledExactlyOnceWith({ access_token: 'access', refresh_token: 'refresh' });
@@ -35,9 +38,12 @@ it('sets a new password from the emailed link and clears the session from the ad
   type('Confirm new password', 'first-try');
   fireEvent.click(save);
   expect(await screen.findByText('Choose a different password')).toBeTruthy();
+  // Opening the link must not change who is signed in.
+  expect(browser.setSession).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Save new password' }));
   expect(await screen.findByText('Password changed')).toBeTruthy();
   expect(auth.updateUser).toHaveBeenLastCalledWith({ password: 'first-try' });
+  expect(browser.setSession).toHaveBeenCalledExactlyOnceWith(session);
 });
 
 it.each([

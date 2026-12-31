@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { withUser, type Viewer, SECURITY_PRESETS } from '@/lib/security-middleware';
 import { billingOrigin, getStripeClient, isStripeError, portalUrl, STRIPE_PRICE_IDS, verifiedCustomer } from '@/lib/stripe-client';
 import { createServiceRoleClient } from '@/lib/supabase/admin';
-import { planLapsed, updateSubscription } from '@/lib/subscription-manager';
+import { endedPlan, planLapsed, updateSubscription } from '@/lib/subscription-manager';
 import { formatValidationError } from '@/lib/validation';
 
 const checkout = z.object({
@@ -19,7 +19,11 @@ const checkout = z.object({
 async function lapsedPlanEnded(planId: string, userId: string) {
   const stripe = getStripeClient();
   const plan = await stripe.subscriptions.retrieve(planId);
-  if (plan.status === 'canceled' || plan.status === 'incomplete_expired') return true;
+  if (plan.status === 'canceled' || plan.status === 'incomplete_expired') {
+    await required('billing-customer', () => createServiceRoleClient().from('profiles').update(endedPlan)
+      .eq('id', userId).eq('stripe_subscription_id', planId));
+    return true;
+  }
   await updateSubscription(createServiceRoleClient(), userId, plan, stripe);
   return false;
 }

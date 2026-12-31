@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { errorMessage } from '@/lib/error-message'
 import { recoveryLink, requestPasswordReset } from '@/lib/password-reset'
-import { createClient } from '@/lib/supabase/client'
+import { createClient, createRecoveryClient } from '@/lib/supabase/client'
 
 type Step = 'checking' | 'request' | 'sent' | 'choose' | 'done'
 
@@ -32,6 +32,7 @@ export function ResetPasswordForm() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const opened = useRef(false)
+  const [recovery] = useState(() => createRecoveryClient().auth)
 
   useEffect(() => {
     if (opened.current) return
@@ -41,7 +42,7 @@ export function ResetPasswordForm() {
     window.history.replaceState(null, '', window.location.pathname)
     async function open() {
       if (session) {
-        const { data } = await createClient().auth.setSession(session).catch(() => ({ data: { user: null } }))
+        const { data } = await recovery.setSession(session).catch(() => ({ data: { user: null } }))
         if (data.user) {
           setEmail(data.user.email ?? '')
           return setStep('choose')
@@ -51,7 +52,7 @@ export function ResetPasswordForm() {
       setStep('request')
     }
     void open()
-  }, [])
+  }, [recovery])
 
   async function submit(event: FormEvent, run: () => Promise<Step>) {
     event.preventDefault()
@@ -73,12 +74,15 @@ export function ResetPasswordForm() {
 
   async function save(): Promise<Step> {
     if (password !== confirmation) throw new Error('Passwords do not match')
-    const { error } = await createClient().auth.updateUser({ password })
+    const { error } = await recovery.updateUser({ password })
     if (error?.name === 'AuthSessionMissingError') {
       setError(expired)
       return 'request'
     }
     if (error) throw error
+    // Only now, so opening a link never changes who is signed in.
+    const { data: { session } } = await recovery.getSession()
+    if (session) await createClient().auth.setSession(session)
     return 'done'
   }
 

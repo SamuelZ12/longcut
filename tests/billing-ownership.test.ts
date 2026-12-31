@@ -160,5 +160,7 @@ it.each([
   expect((await checkout(request())).status).toBe(200);
   // An ended plan can be bought again. A running one opens the portal, and an active one gets its dates back.
   expect(service.session.mock.calls[0][0].mode).toBe(mode);
-  expect(writes.map(write => write.subscription_tier)).toEqual(status === 'active' ? ['pro'] : []);
+  // An ended plan leaves the profile, or it would keep the new one from being saved.
+  const tiers = { active: ['pro'], past_due: [], canceled: ['free'], incomplete_expired: ['free'] };
+  expect(writes.map(write => write.subscription_tier)).toEqual(tiers[status]);
 });
