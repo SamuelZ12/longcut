@@ -78,6 +78,6 @@ ${transcriptContext(transcript)}
   }
 }
 
-export const POST = withSecurity(withInitialAnalysis('questions', handler), {
+export const POST = withSecurity(withInitialAnalysis('questions', handler, { allowCachedAnalysis: true }), {
   ...SECURITY_PRESETS.TRANSCRIPT, rateLimit: RATE_LIMITS.SUGGESTED_QUESTIONS,
 });

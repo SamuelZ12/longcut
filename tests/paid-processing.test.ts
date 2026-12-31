@@ -338,6 +338,16 @@ describe('paid admission', () => {
     expect(state.text).toHaveBeenCalledOnce();
   });
 
+  it.each([[[{ title: 'Saved' }], 200], [[], 409]])('needs saved highlights to generate questions without a flow (%j)', async (topics, status) => {
+    state.cache = { id: 'saved', title: 'Test', transcript: payload.transcript, topics };
+    state.text.mockResolvedValue('["What changed?","Why now?","How so?"]');
+    const response = await questions(new NextRequest('http://localhost/api/suggested-questions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    }));
+    expect(response.status).toBe(status);
+    expect(state.text).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+
   it('rejects chat-shaped forged standalone questions without an initial flow', async () => {
     const response = await questions(new NextRequest('http://localhost/api/suggested-questions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },

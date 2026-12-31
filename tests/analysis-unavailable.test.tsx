@@ -619,7 +619,7 @@ it('persistence failure response suppresses follow-up questions and retry loops'
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
   await screen.findByRole('heading', { name: 'Service temporarily unavailable' });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
-  expect(state.paid.mock.calls).toEqual([['/api/suggested-questions'], ['/api/video-analysis']]);
+  expect(state.paid.mock.calls).toEqual([['/api/video-analysis']]);
 });
 
 it('rejected post-provider persistence stops additional paid work, preserving transcript', async () => {
@@ -948,26 +948,31 @@ it('accepts a draft only once during a pending save and unlocks it on failure', 
   expect(editor.value).toBe(savedNote.text);
 });
 
-it.each([true, false])('keeps generated questions and saves once both results exist (questions first=%s)', async first => {
+it('asks for questions once highlights are saved, without the finished flow, and saves them', async () => {
   state.cacheStatus = 200;
   const questions = Promise.withResolvers<Response>();
   const highlights = Promise.withResolvers<Response>();
   const save = vi.fn(async () => Response.json({ success: true }));
   state.persist = save;
   const original = vi.mocked(fetch).getMockImplementation()!;
+  let asked: RequestInit | undefined;
   vi.mocked(fetch).mockImplementation((input, init) => {
-    if (input === '/api/suggested-questions') return questions.promise;
+    // The viewer clicks highlights while the summary is still running.
+    if (input === '/api/generate-summary') return new Promise(() => {});
+    if (input === '/api/suggested-questions') { asked = init; return questions.promise; }
     if (input === '/api/video-analysis') return highlights.promise;
     return original(input, init);
   });
   const view = render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
-  const answer = () => questions.resolve(Response.json({ questions: ['What did the speaker conclude?'] }));
-  const saved = () => highlights.resolve(Response.json({ cached: false, topics: [], videoDbId: 'saved' }));
-  await act(async () => (first ? answer : saved)());
-  expect(save).not.toHaveBeenCalled();
-  await act(async () => (first ? saved : answer)());
+  expect(asked).toBeUndefined();
+  await act(async () => highlights.resolve(Response.json({
+    cached: false, topics: [{ id: 'topic-0', title: 'Conclusion', duration: 0, segments: [] }], videoDbId: 'saved',
+  })));
+  expect(new Headers(asked?.headers).has('x-analysis-flow')).toBe(false);
+  expect(JSON.parse(String(asked?.body))).toMatchObject({ videoId: state.videoId, topics: [{ title: 'Conclusion' }] });
+  await act(async () => questions.resolve(Response.json({ questions: ['What did the speaker conclude?'] })));
   await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('What did the speaker conclude?'));
   expect(save).not.toHaveBeenCalled();
   state.user = { id: 'viewer' };
@@ -975,6 +980,20 @@ it.each([true, false])('keeps generated questions and saves once both results ex
   await waitFor(() => expect(save).toHaveBeenCalled());
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.any(AbortSignal) }),
     '/api/update-video-analysis', { videoId: state.videoId, suggestedQuestions: ['What did the speaker conclude?'] });
+});
+
+it('reuses questions another viewer already saved', async () => {
+  state.cacheStatus = 200;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/video-analysis'
+    ? Response.json({ cached: true, transcript, topics: [{ id: 'topic-0', title: 'Conclusion', duration: 0, segments: [] }],
+      videoDbId: 'saved', suggestedQuestions: ['Saved question?'] })
+    : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('Saved question?'));
+  expect(state.paid).not.toHaveBeenCalledWith('/api/suggested-questions');
 });
 
 it.each([['en', 'English'], ['fr', 'French']])('retains the requested %s track after an acquisition failure', async (code, name) => {
