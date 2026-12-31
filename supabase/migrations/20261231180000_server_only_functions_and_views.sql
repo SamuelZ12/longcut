@@ -3,6 +3,8 @@
 -- so internal functions and revenue figures were reachable with the public key.
 
 -- Usage counts are private to the account, like the credit functions beside them.
+-- The 2024 version returned other columns, which CREATE OR REPLACE cannot change.
+DROP FUNCTION IF EXISTS public.get_usage_breakdown(uuid, timestamptz, timestamptz);
 CREATE OR REPLACE FUNCTION public.get_usage_breakdown(p_user_id uuid, p_start timestamptz, p_end timestamptz)
 RETURNS TABLE (subscription_tier text, counted integer, cached integer)
 LANGUAGE plpgsql
@@ -63,7 +65,7 @@ GRANT EXECUTE ON FUNCTION
     public.get_image_usage_breakdown(uuid, timestamptz, timestamptz),
     public.consume_video_credit_atomically(uuid, text, text, text, integer, timestamptz, timestamptz, uuid, boolean),
     public.consume_image_credit_atomically(uuid, text, text, integer, timestamptz, timestamptz, uuid, boolean)
-TO authenticated;
+TO authenticated, service_role;
 
 -- Row-level security does not apply to materialized views.
 DO $$

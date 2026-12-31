@@ -123,8 +123,6 @@ try {
   assert.equal(sql("SELECT count(*) FROM public.topup_purchases WHERE stripe_payment_intent_id='missing-account'"), '0');
 
   // Clients keep only the functions the app calls as the signed-in user.
-  // Replay left the 2024 version, whose return type cannot be replaced. Production has the current one.
-  sql('DROP FUNCTION public.get_usage_breakdown(uuid, timestamptz, timestamptz);');
   sql(readFileSync(new URL('20261231180000_server_only_functions_and_views.sql', dir), 'utf8'));
   const callable = role => sql(`SELECT coalesce(string_agg(proname, ',' ORDER BY proname), '') FROM pg_proc
     WHERE pronamespace = 'public'::regnamespace AND has_function_privilege('${role}', oid, 'EXECUTE')`);

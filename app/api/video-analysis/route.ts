@@ -58,6 +58,8 @@ async function countedThisPeriod(
   return !!data;
 }
 
+const captionConflict = () => noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
+
 async function generate(input: Input, signal: AbortSignal, cached?: Cached) {
   const { theme, mode, excludeTopicKeys, includeCandidatePool } = input;
   let transcript = input.transcript;
@@ -109,9 +111,10 @@ async function handler(req: NextRequest) {
     const client = await createClient();
     const user = await requestUser(client);
     const guest = user ? null : await getGuestAccessState();
-    const row = input.forceRegenerate ? null : await findAnalysis(client, videoId);
-    // A row without highlights still needs its first generation.
-    const cached = row && hasSavedHighlights(row.topics) ? row : null;
+    const row = await findAnalysis(client, videoId);
+    // A saved transcript without highlights still needs its first generation.
+    const unfinished = Array.isArray(row?.topics) && !row.topics.length;
+    const cached = row?.topics && !unfinished && !input.forceRegenerate ? row : null;
 
     if (guest?.used && !cached) {
       const response = noCredits({
@@ -151,14 +154,17 @@ async function handler(req: NextRequest) {
       // A shared video can hold another language or an older flattened transcript.
       requireInitialAnalysisContext(cached.topics);
       const saved = cachedAnalysis(cached);
-      if (!sameCaptions(transcript, saved.transcript)) {
-        return noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
+      if (!hasSavedHighlights(cached.topics) || !sameCaptions(transcript, saved.transcript)) {
+        return captionConflict();
       }
       if (user) await required('analysis-save', () => linkVideo(client, user.id, cached.id));
       const response = await recordUsage(cached.id) ?? NextResponse.json({ ...saved, themes: [] });
       setGuestCookies(response, guest);
       return response;
     }
+
+    // Saving would replace the shared captions, so the first highlights must use them.
+    if (row && unfinished && !sameCaptions(transcript, cachedAnalysis(row).transcript)) return captionConflict();
 
     const { topics, candidates, modelUsed } = await generate(input, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
