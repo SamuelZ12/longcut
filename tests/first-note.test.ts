@@ -91,12 +91,20 @@ it('leaves a saved video alone', async () => {
   expect(saved('video_analyses')).toEqual([]);
   expect(saved('user_notes')).toMatchObject([{ values: { video_id: 'theirs' } }]);
 });
-it.each(['no captions', 'YouTube is down', 'too many new videos'])('says why when the video cannot be saved: %s', async reason => {
+it.each(['no captions', 'YouTube is down'])('says why when the video cannot be saved: %s', async reason => {
   if (reason === 'no captions') mocks.captions.mockResolvedValue(null);
   if (reason === 'YouTube is down') mocks.captions.mockRejectedValue(new Error('timeout'));
-  if (reason === 'too many new videos') mocks.limiter.mockImplementation(async (key: string) => ({ allowed: !key.includes('save-video') }));
   const response = await save();
   expect(response.status).toBe(502);
   expect((await response.json()).error).toMatch(/couldn't save this video/);
+  expect(mocks.changes).toEqual([]);
+});
+
+it('shows the normal limit message after too many new videos in an hour', async () => {
+  const resetAt = new Date(Date.now() + 90_000);
+  mocks.limiter.mockImplementation(async (key: string) => ({ allowed: !key.includes('save-video'), remaining: 0, resetAt, retryAfter: 90 }));
+  const response = await save();
+  expect(response.status).toBe(429);
+  expect((await response.json()).message).toBe('Too many requests. Please try again in 90 seconds.');
   expect(mocks.changes).toEqual([]);
 });

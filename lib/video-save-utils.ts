@@ -1,8 +1,9 @@
+import type { NextResponse } from 'next/server';
 import { checked } from './supabase/result';
 import { errorMessage } from './error-message';
 import { createServiceRoleClient } from './supabase/admin';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
-import { checkRateLimit, RATE_LIMITS } from './rate-limiter';
+import { checkRateLimit, RATE_LIMITS, rateLimitResponse } from './rate-limiter';
 import { videoLength } from './topic-utils';
 import { recentCaptions } from './transcript-cache';
 import { mergeTranscriptSegmentsIntoSentences } from './transcript-sentence-merger';
@@ -42,12 +43,12 @@ async function freeCaptions(videoId: string) {
  * everyone reads this row, so its captions are the default ones, and they and the title come from this server.
  * It has no owner, charges nobody, and null topics keep it out of the sitemap, public pages and samples.
  */
-export async function saveVideoWithoutHighlights(videoId: string) {
+export async function saveVideoWithoutHighlights(videoId: string): Promise<{ id?: string; limited?: NextResponse }> {
   try {
-    const limit = await checkRateLimit('save-video', RATE_LIMITS.AUTH_GENERATION);
-    if (!limit.allowed) return;
+    const limited = rateLimitResponse(await checkRateLimit('save-video', RATE_LIMITS.AUTH_GENERATION));
+    if (limited) return { limited };
     const captions = await recentCaptions(videoId).catch(() => null) ?? await freeCaptions(videoId);
-    if (!captions?.transcript.length) return;
+    if (!captions?.transcript.length) return {};
     const { title, author, thumbnail } = await fetchYouTubeVideoInfo(videoId,
       (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }));
     const client = createServiceRoleClient();
@@ -57,9 +58,10 @@ export async function saveVideoWithoutHighlights(videoId: string) {
       duration: videoLength(captions.videoDuration, captions.transcript), transcript: captions.transcript,
       language: captions.language ?? null, available_languages: captions.availableLanguages ?? null,
     }, { onConflict: 'youtube_id', ignoreDuplicates: true }));
-    return await findVideoId(client, videoId);
+    return { id: await findVideoId(client, videoId) };
   } catch (error) {
     console.error('Video not saved without highlights:', errorMessage(error));
+    return {};
   }
 }
 

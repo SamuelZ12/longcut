@@ -15,7 +15,7 @@ const otherBrowser = ['validation_failed', 'bad_code_verifier', 'pkce_code_verif
 async function addToLibrary(videoId: string) {
   const client = await createClient()
   const { data: { user } } = await client.auth.getUser()
-  const id = user && (await findVideoId(client, videoId) ?? await saveVideoWithoutHighlights(videoId))
+  const id = user && (await findVideoId(client, videoId) ?? (await saveVideoWithoutHighlights(videoId)).id)
   if (id) checked(await linkVideo(client, user.id, id))
 }
 

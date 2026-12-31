@@ -73,13 +73,13 @@ it('does not apply a queued favorite to a different account', async () => {
 
 it('saves a video without highlights when its guest signs in', async () => {
   const writes = fixture('missing video_analyses');
-  mocks.saveVideo.mockResolvedValue('new-row');
+  mocks.saveVideo.mockResolvedValue({ id: 'new-row' });
   const link = (body: object) => save(new NextRequest('http://localhost/api/link-video', { method: 'POST', body: JSON.stringify(body) }));
   const response = await link({ videoId: 'abcdefghijk', captionLanguage: 'es' });
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ videoDbId: 'new-row' });
   expect(mocks.saveVideo).toHaveBeenCalledWith('abcdefghijk'); // Its default captions, whatever this person was reading.
-  mocks.saveVideo.mockReset();
+  mocks.saveVideo.mockReset().mockResolvedValue({});
   writes.length = 0;
   expect((await link({ videoId: 'not a video' })).status).toBe(404);
   expect((await link({ videoId: 'abcdefghijk' })).status).toBe(404); // YouTube refused.
@@ -91,7 +91,7 @@ it.each(['', 'missing video_analyses'])('returns from Google to the video, alrea
   const writes = fixture(state);
   mocks.cookie = 'abcdefghijk';
   mocks.exchange.mockResolvedValue({ error: null });
-  mocks.saveVideo.mockResolvedValue('new-row');
+  mocks.saveVideo.mockResolvedValue({ id: 'new-row' });
   const response = await signIn();
   expect(new URL(response.headers.get('location')!).pathname).toBe('/analyze/abcdefghijk');
   expect(response.headers.get('set-cookie')).toMatch(/return_video=;/);

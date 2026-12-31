@@ -23,7 +23,9 @@ async function handler(req: NextRequest, { user, supabase }: Viewer) {
 
     // A guest can sign in while reading a video that has no highlights yet.
     if (!id && /^[\w-]{11}$/.test(videoId)) {
-      id = await saveVideoWithoutHighlights(videoId);
+      const saved = await saveVideoWithoutHighlights(videoId);
+      if (saved.limited) return saved.limited;
+      id = saved.id;
     }
     if (!id) return apiError(404, 'Video could not be saved');
     const videoDbId = id;
