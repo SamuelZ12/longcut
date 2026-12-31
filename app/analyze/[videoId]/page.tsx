@@ -4,7 +4,7 @@ import { dateValue, listOrEmpty, trimmed } from '@/lib/fields';
 import { errorMessage } from '@/lib/error-message';
 import { getFallbackVideoInfo } from '@/lib/video-info-provider';
 import { useState, useRef, useEffect, useCallback } from "react";
-import { authErrorText, pendingVideo, rememberRedirect, rememberWorkspace } from '@/lib/video-session';
+import { authErrorText, pendingVideo, rememberRedirect } from '@/lib/video-session';
 import { requestAnalysisIntent, takeAnalysisIntent } from '@/lib/initial-analysis-client';
 import { RightColumnTabs } from "@/components/right-column-tabs";
 import { YouTubePlayer, type YouTubePlayerHandle } from "@/components/youtube-player";
@@ -237,8 +237,8 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     const slug = buildVideoSlug(videoInfo?.title || `YouTube Video ${videoId}`, videoId, slugParam);
     const path = `/v/${slug}`;
     if (window.location.pathname !== path) {
-      window.history.replaceState(window.history.state, '', path + window.location.search);
-      rememberWorkspace(videoId);
+      // The public page lives at this address. The mark lets a refresh reopen the workspace.
+      window.history.replaceState({ ...window.history.state, workspace: videoId }, '', path + window.location.search);
     }
   }, [shareReady, videoId, videoInfo?.title, slugParam]);
 

@@ -3,7 +3,7 @@ import { listOrEmpty, stringValue } from '@/lib/fields';
 import { cache } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Metadata } from 'next';
 import { notFound, permanentRedirect, redirect } from 'next/navigation';
@@ -95,6 +95,11 @@ function transcriptParagraphs(rows: { text: string; start?: number }[]) {
   return paragraphs;
 }
 
+const summaryComponents: Components = {
+  h1: 'h3', h2: 'h3',
+  ul: ({ children }) => <ul className="mt-3 list-disc space-y-2 pl-5">{children}</ul>,
+  ol: ({ children }) => <ol className="mt-3 list-decimal space-y-2 pl-5">{children}</ol>,
+};
 const section = 'mt-10 border-t border-slate-100 pt-8';
 const heading = 'text-lg font-semibold text-slate-900';
 
@@ -170,11 +175,9 @@ export default async function VideoPage({ params }: PageProps) {
         {summary && (
           <section className={section}>
             <h2 className={heading}>Summary</h2>
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-              h1: 'h3', h2: 'h3',
-              ul: ({ children }) => <ul className="mt-3 list-disc space-y-2 pl-5">{children}</ul>,
-              ol: ({ children }) => <ol className="mt-3 list-decimal space-y-2 pl-5">{children}</ol>,
-            }}>{summary}</ReactMarkdown>
+            {/* Viewers can influence summaries, so a public page shows no links or images from them. */}
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={summaryComponents}
+              disallowedElements={['a', 'img']} unwrapDisallowed>{summary}</ReactMarkdown>
           </section>
         )}
         {topics.length > 0 && (
@@ -190,7 +193,7 @@ export default async function VideoPage({ params }: PageProps) {
             <h2 className={heading}>Transcript</h2>
             {transcriptParagraphs(transcript).map(({ start, text }) => (
               <div key={start} className="mt-4 flex gap-4">
-                <span className="w-14 shrink-0 text-sm tabular-nums text-slate-400">{formatDuration(start)}</span>
+                <span className="w-14 shrink-0 text-sm tabular-nums text-slate-500">{formatDuration(start)}</span>
                 <p className="min-w-0 break-words">{text}</p>
               </div>
             ))}
