@@ -18,10 +18,10 @@ interface ExportOptions extends ReturnType<typeof useSubscription> {
   translateTranscript: ReturnType<typeof useTranslation>['translateTranscript'];
 }
 
-function restriction({ tier, status, usage }: SubscriptionSummary) {
+// Pro includes unlimited exports, whatever is left of the video allowance.
+function restriction({ tier, status }: SubscriptionSummary) {
   if (tier !== 'pro') return 'free';
   if (!['active', 'trialing', 'past_due'].includes(status ?? '')) return 'inactive';
-  if (usage.totalRemaining <= 0) return 'exhausted';
 }
 
 const limits = {
@@ -29,10 +29,6 @@ const limits = {
   inactive: {
     tooltip: 'Reactivate your subscription to export transcripts',
     message: 'Your subscription is not active. Visit billing to reactivate and continue exporting transcripts.',
-  },
-  exhausted: {
-    tooltip: "You've hit your export limit. Purchase a top-up or wait for reset.",
-    message: "You've hit your export limit. Purchase a top-up or wait for your cycle reset.",
   },
 };
 
@@ -171,7 +167,7 @@ export function useTranscriptExport({
       ...panelProps('export'),
       format, exportMode, targetLanguage, includeSpeakers, includeTimestamps, hasSpeakerData,
       isExporting, error, disableDownloadMessage, translationProgress, onConfirm: () => runExport(true),
-      videoTitle: videoInfo?.title, willConsumeTopup: subscriptionStatus?.willConsumeTopup,
+      videoTitle: videoInfo?.title,
       onFormatChange(next: TranscriptExportFormat) {
         setFormat(next);
         if (next === 'srt') setTimestamps(true);

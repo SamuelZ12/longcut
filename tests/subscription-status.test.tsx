@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useTranscriptExport } from '@/lib/hooks/use-transcript-export';
+import { TranscriptExportDialog } from '@/components/transcript-export-dialog';
 import { useSubscription } from '@/lib/hooks/use-subscription';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 const { error, getSession } = vi.hoisted(() => ({ error: vi.fn(), getSession: vi.fn() }));
-vi.mock('sonner', () => ({ toast: { error } }));
+vi.mock('sonner', () => ({ toast: { error, success: vi.fn() } }));
 vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ auth: { getSession } }) }));
 
 const plan = { tier: 'pro', status: 'active', usage: { totalRemaining: 3 } };
@@ -234,4 +235,22 @@ it('drops access responses, panels and progress that belong to an old export', a
   rerender('three');
   expect(result.current.dialog.open).toBe(false);
   expect(result.current.dialog.error).toBeNull();
+});
+
+it.each([0, 5])('exports for Pro with every video used, without claiming a credit (top-ups: %s)', async topups => {
+  const createObjectURL = vi.fn(() => 'blob:file');
+  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const status = { tier: 'pro', status: 'active', willConsumeTopup: topups > 0, usage: { baseRemaining: 0, totalRemaining: topups } } as any;
+  const { result } = renderHook(() => useTranscriptExport({
+    ...props, videoId: 'abcdefghijk', videoInfo: null, topics: [], isCheckingSubscription: false, subscriptionStatus: status,
+    transcript: [{ text: 'Text', start: 0, duration: 1 }], translateTranscript: vi.fn(), fetchSubscriptionStatus: async () => status,
+  }));
+  expect(result.current.exportButtonState.tooltip).toBe('Export transcript');
+  await act(async () => { await result.current.handleRequestExport(); });
+  render(<TranscriptExportDialog {...result.current.dialog} />);
+  expect(document.body.textContent).toContain('Export');
+  expect(document.body.textContent).not.toMatch(/top-up|export limit/i);
+  await act(async () => { await result.current.dialog.onConfirm(); });
+  expect(createObjectURL).toHaveBeenCalledOnce();
 });
