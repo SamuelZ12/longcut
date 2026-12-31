@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act } from '@testing-library/react';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -22,11 +22,13 @@ it('sends the homepage content before any JavaScript runs', () => {
 });
 
 it('accepts a link pasted before the page became interactive', async () => {
-  const form = <UrlInput onSubmit={() => {}} mode="smart" onModeChange={() => {}} />;
+  const submit = vi.fn();
+  const form = <UrlInput onSubmit={submit} mode="smart" onModeChange={() => {}} />;
   const container = document.body.appendChild(document.createElement('div'));
   container.innerHTML = renderToString(form);
   container.querySelector('input')!.value = 'https://youtu.be/abcdefghijk';
   const root = await act(async () => hydrateRoot(container, form));
-  expect(container.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(false);
+  await act(async () => container.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+  expect(submit).toHaveBeenCalledWith('https://youtu.be/abcdefghijk', 'abcdefghijk');
   await act(async () => root.unmount());
 });
