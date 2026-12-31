@@ -106,7 +106,7 @@ beforeEach(() => {
       }],
     });
     if (url === '/api/transcript' && state.transcriptError) return Response.json(state.transcriptError.body, { status: state.transcriptError.status });
-    return Response.json({ transcript, topics: [], summaryContent: 'Summary', preview: 'Preview' }, { status: url === '/api/suggested-questions' ? 200 : state.paidStatus });
+    return Response.json({ transcript, topics: [], summaryContent: 'Summary', receipt: 'receipt', preview: 'Preview' }, { status: url === '/api/suggested-questions' ? 200 : state.paidStatus });
   }));
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -159,7 +159,6 @@ it('real miss stays passive; deliberate action reaches transcript and AI', async
 
 it('a summary made before highlights is saved once highlights create the row', async () => {
   state.cacheStatus = 200;
-  state.user = { id: 'user-1' };
   const saved: any[] = [];
   state.persist = async (_options, url, body) => {
     const rowExists = state.requests.includes('/api/video-analysis');
@@ -172,9 +171,9 @@ it('a summary made before highlights is saved once highlights create the row', a
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
   expect(saved).toEqual([]);
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
-  await waitFor(() => expect(saved.some(body => body.summary === 'Summary')).toBe(true));
+  await waitFor(() => expect(saved).toHaveLength(1));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
-  expect(saved.filter(body => body.summary)).toHaveLength(1);
+  expect(saved).toEqual([{ videoId: state.videoId, summary: 'Summary', receipt: 'receipt' }]);
 });
 
 it('cached missing summary stays public and passive until explicitly requested', async () => {
@@ -431,29 +430,6 @@ it('first delayed deliberate highlight click renews server-rejected stale intent
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
   await waitFor(() => expect(highlights).toEqual(['expired-flow', '00000000-0000-4000-8000-000000000001']));
   expect(state.requests.filter(url => url === '/api/analysis-intents')).toHaveLength(1);
-});
-
-it('optional persistence has its own deadline and cannot hold primary highlights open', async () => {
-  vi.useFakeTimers(); state.cacheStatus = 200; state.cache = cached();
-  state.user = { id: 'viewer' };
-  let persistenceSignal!: AbortSignal;
-  state.persist = (options, _url, body) => {
-    if ((body as { suggestedQuestions?: string[] }).suggestedQuestions) persistenceSignal = options!.signal!;
-    return new Promise(() => {});
-  };
-  const original = vi.mocked(fetch).getMockImplementation()!;
-  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/suggested-questions'
-    ? Response.json({ questions: ['What did the speaker conclude?'] }) : original(input, init));
-  render(<AnalyzePage />);
-  await act(async () => {});
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate highlights' })); });
-  expect(persistenceSignal).toBeDefined();
-  expect(persistenceSignal.aborted).toBe(false);
-  expect(state.paid).toHaveBeenCalledWith('/api/video-analysis');
-  expect((screen.getByRole('button', { name: 'Generate highlights' }) as HTMLButtonElement).disabled).toBe(false);
-  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-  expect(persistenceSignal.aborted).toBe(true);
-  expect(screen.queryByRole('heading', { name: 'Service temporarily unavailable' })).toBeNull();
 });
 
 it('slow AI generation is awaited past 60 seconds', async () => {
@@ -951,12 +927,10 @@ it('accepts a draft only once during a pending save and unlocks it on failure', 
   expect(editor.value).toBe(savedNote.text);
 });
 
-it('asks for questions once highlights are saved, without the finished flow, and saves them', async () => {
+it('asks for questions once highlights are saved, without the finished flow', async () => {
   state.cacheStatus = 200;
   const questions = Promise.withResolvers<Response>();
   const highlights = Promise.withResolvers<Response>();
-  const save = vi.fn(async () => Response.json({ success: true }));
-  state.persist = save;
   const original = vi.mocked(fetch).getMockImplementation()!;
   let asked: RequestInit | undefined;
   vi.mocked(fetch).mockImplementation((input, init) => {
@@ -966,7 +940,7 @@ it('asks for questions once highlights are saved, without the finished flow, and
     if (input === '/api/video-analysis') return highlights.promise;
     return original(input, init);
   });
-  const view = render(<AnalyzePage />);
+  render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
   expect(asked).toBeUndefined();
@@ -977,12 +951,6 @@ it('asks for questions once highlights are saved, without the finished flow, and
   expect(JSON.parse(String(asked?.body))).toMatchObject({ videoId: state.videoId, topics: [{ title: 'Conclusion' }] });
   await act(async () => questions.resolve(Response.json({ questions: ['What did the speaker conclude?'] })));
   await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('What did the speaker conclude?'));
-  expect(save).not.toHaveBeenCalled();
-  state.user = { id: 'viewer' };
-  view.rerender(<AnalyzePage />);
-  await waitFor(() => expect(save).toHaveBeenCalled());
-  expect(save).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    '/api/update-video-analysis', { videoId: state.videoId, suggestedQuestions: ['What did the speaker conclude?'] });
 });
 
 it.each([['Late summary', 1], [null, 0]])('the takeaways button waits for the running summary (%s)', async (summaryContent, shown) => {
@@ -1009,27 +977,6 @@ it('generates the missing summary of a counted video when no allowance is left',
   render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Generate missing summary' }));
   await waitFor(() => expect(state.paid.mock.calls).toEqual([['/api/generate-summary']]));
-});
-
-it.each([
-  ['all stock', ['What evidence backs the main claim?', 'How do the key steps connect?'], []],
-  ['partly stock', ['What did the speaker conclude?', 'How do the key steps connect?'], ['What did the speaker conclude?']],
-])('shows but never saves stock questions (%s)', async (_, questions, own) => {
-  Object.assign(state, { cacheStatus: 200, user: { id: 'viewer' } });
-  const saved: unknown[] = [];
-  state.persist = async (_options, _url, body) => {
-    if (body.suggestedQuestions) saved.push(body.suggestedQuestions);
-    return Response.json({});
-  };
-  const original = vi.mocked(fetch).getMockImplementation()!;
-  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/suggested-questions'
-    ? Response.json({ questions }) : original(input, init));
-  render(<AnalyzePage />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
-  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe(questions.join('|')));
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
-  expect(saved).toEqual(own.length ? [own] : []);
 });
 
 it('reuses questions another viewer already saved', async () => {

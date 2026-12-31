@@ -2,18 +2,27 @@ import { trimmed } from '@/lib/fields';
 import { NextRequest, NextResponse } from 'next/server';
 import { hasCaptions } from '@/lib/validation';
 import { apiError } from '@/lib/api-error';
-import { withInitialAnalysis } from '@/lib/initial-analysis-spend';
+import { hasSavedHighlights, withInitialAnalysis } from '@/lib/initial-analysis-spend';
 import { transcriptContext, languageRequirement } from '@/lib/prompts/transcript';
 import { SECURITY_PRESETS, withSecurity } from '@/lib/security-middleware';
 import { RATE_LIMITS } from '@/lib/rate-limiter';
 import { generateAIResponse } from '@/lib/ai-client';
 import { suggestedQuestionsSchema } from '@/lib/schemas';
-import { buildSuggestedQuestionFallbacks, questionList } from '@/lib/suggested-question-fallback';
+import { buildSuggestedQuestionFallbacks, questionList, withoutStockQuestions } from '@/lib/suggested-question-fallback';
+import { fillMissing, sharedVideo } from '@/lib/shared-analysis';
 
 async function handler(request: NextRequest) {
   try {
-    const { transcript, topics, videoTitle, count, exclude, lastQuestion, language, targetLanguage } = await request.json();
+    const body = await request.json();
+    const { transcript, count, exclude, lastQuestion, targetLanguage, videoId } = body;
+    let { topics, videoTitle, language } = body;
     if (!hasCaptions(transcript)) return apiError(400, 'Valid transcript is required');
+
+    // The first questions about a saved video are kept for every viewer, so they are made from the saved video alone.
+    const general = !targetLanguage && !lastQuestion && !questionList(exclude).length && typeof videoId === 'string';
+    const saved = general ? await sharedVideo(videoId, transcript).catch(() => null) : null;
+    const shared = saved && hasSavedHighlights(saved.topics) ? saved : null;
+    if (shared) ({ topics, title: videoTitle, language } = shared);
 
     const requestedCount = typeof count === 'number' ? Math.min(5, Math.max(1, Math.round(count))) : 3;
     const uniqueExclude = [...new Set(questionList(exclude))];
@@ -69,6 +78,11 @@ ${transcriptContext(transcript)}
       questions = [...new Set(parsed.map(q => q.replace(/\s+/g, ' ').trim()))]
         .filter(q => q && !excludeLower.has(q.toLowerCase()));
     } catch { /* The same fallbacks fill empty and partial replies. */ }
+
+    const own = withoutStockQuestions(questions);
+    if (shared && own.length) {
+      await fillMissing(shared.id, 'suggested_questions', own).catch(() => console.error('Questions not saved'));
+    }
 
     const missing = requestedCount - questions.length;
     if (missing > 0) questions.push(...buildSuggestedQuestionFallbacks(missing, uniqueExclude, questions));

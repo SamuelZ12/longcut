@@ -38,7 +38,7 @@ import { useAuth } from "@/contexts/auth-context";
 import { AbortManager, awaitWithSignal, AI_GENERATION_TIMEOUT_MS } from "@/lib/promise-utils";
 import { csrfFetch } from "@/lib/csrf-client";
 import { toast } from "sonner";
-import { buildSuggestedQuestionFallbacks, questionList, withoutStockQuestions } from "@/lib/suggested-question-fallback";
+import { buildSuggestedQuestionFallbacks, questionList } from "@/lib/suggested-question-fallback";
 import { DependencyUnavailableError, SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/dependency-unavailable';
 import { ServiceUnavailable } from '@/components/service-unavailable';
 import { fetchAnalysisDependency, hasSavedAnalysis, fetchSavedAnalysis, postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
@@ -71,7 +71,10 @@ type Video = {
   questions?: string[];
   // Undefined until the summary starts. Null opens chat while it is pending.
   summary?: CachedVideo['summary'];
-  highlightsSaved?: boolean;
+  // The video has a row of its own, with or without highlights.
+  saved?: boolean;
+  // Lets the server save a summary it wrote before that row existed.
+  summaryReceipt?: string;
   shareReady?: boolean;
 };
 
@@ -157,7 +160,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
   const [error, setError] = useState("");
   const [transcriptFailure, setTranscriptFailure] = useState<{ title: string; resetAt?: string } | null>(null);
   const [video, setVideo] = useState<Video>({ videoId: null, transcript: [] });
-  const { videoId, videoDbId, videoInfo = null, transcript, summary, highlightsSaved, shareReady } = video;
+  const { videoId, videoDbId, videoInfo = null, transcript, summary, saved, summaryReceipt, shareReady } = video;
   const [reels, setReels] = useState<ReelView>({ topics: [] });
   const {
     topics, selectedTopic = null, theme: selectedTheme = null,
@@ -369,7 +372,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         setPageState('cached');
         setVideo({
           videoId: id, videoDbId: cached.videoDbId, transcript: cached.transcript, videoInfo: cached.videoInfo,
-          storedQuestions: questionList(cached.suggestedQuestions), shareReady: true, summary: cached.summary || undefined,
+          storedQuestions: questionList(cached.suggestedQuestions), saved: true, shareReady: true, summary: cached.summary || undefined,
         });
         setVideoDuration(Math.max(0, Number(cached.videoInfo?.duration) || 0));
         if (Array.isArray(cached.topics) && cached.topics.length) cachedHighlights.current = cached;
@@ -397,11 +400,10 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
             transcript: captions, videoInfo: info, videoId: id, targetLanguage: info?.language,
           }, signal, flow));
           if (!response.ok) return;
-          const { summaryContent } = await response.json();
+          const { summaryContent, receipt } = await response.json();
           signal.throwIfAborted();
           text = summaryContent || null;
-          setVideo(previous => ({ ...previous, summary: text }));
-          if (cached) await persistAnalysisUpdate({ videoId: id, summary: summaryContent }, signal);
+          setVideo(previous => ({ ...previous, summary: text, summaryReceipt: receipt }));
         });
         pendingSummary.current = work.then(() => text);
       }
@@ -462,7 +464,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         setPageState('ready');
       }
     }
-  }, [normalizedUrl, forceRegenerate, storeCurrentVideoForAuth, handleLanguageChange, paidFetch, persistAnalysisUpdate]);
+  }, [normalizedUrl, forceRegenerate, storeCurrentVideoForAuth, handleLanguageChange, paidFetch]);
 
   const initialized = useRef(false);
   useEffect(() => {
@@ -540,19 +542,6 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     });
   }
 
-  // The update needs the saved row.
-  useEffect(() => {
-    if (!userId || !highlightsSaved || !video.questions) return;
-    const suggestedQuestions = withoutStockQuestions(video.questions);
-    if (!suggestedQuestions.length) return;
-    const manager = abortManager.current;
-    const key = 'persist-suggested-questions';
-    manager.background(key, 10_000, async signal => {
-      await persistAnalysisUpdate({ videoId, suggestedQuestions }, signal);
-    });
-    return () => manager.cleanup(key);
-  }, [userId, highlightsSaved, video.questions, videoId, persistAnalysisUpdate]);
-
   async function handleGenerateHighlights() {
     if (!videoId || !transcript.length || isGeneratingHighlights) return;
     setHighlightGenerationError(null);
@@ -602,7 +591,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       }
       startQuestions(Array.isArray(result.topics) ? result.topics : [], questionList(result.suggestedQuestions));
       showHighlights(result);
-      setVideo(previous => ({ ...previous, highlightsSaved: true }));
+      setVideo(previous => ({ ...previous, saved: true }));
       abortManager.current.background('confirm-share-ready', 60_000, async signal => {
         if (await hasSavedAnalysis(normalizedUrl, signal) && !signal.aborted) {
           setVideo(previous => ({ ...previous, shareReady: true }));
@@ -620,12 +609,13 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     }
   }
 
+  // A summary finished before the video was saved is saved now.
   useEffect(() => {
-    if (!userId || !summary || !highlightsSaved) return;
+    if (!saved || !summaryReceipt) return;
     const controller = new AbortController();
-    persistAnalysisUpdate({ videoId, summary }, controller.signal).catch(() => {});
+    persistAnalysisUpdate({ videoId, summary, receipt: summaryReceipt }, controller.signal).catch(() => {});
     return () => controller.abort();
-  }, [userId, summary, highlightsSaved, videoId, persistAnalysisUpdate]);
+  }, [summary, summaryReceipt, saved, videoId, persistAnalysisUpdate]);
 
   async function handleThemeSelect(label: string | null) {
     if (!videoId) return;

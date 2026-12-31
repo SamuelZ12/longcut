@@ -32,23 +32,10 @@ it('validates request fields before looking up records', async () => {
   expect(database).not.toHaveBeenCalled();
 });
 
-it.each([{ summary: true }, { summary: { content: 1 } }, { suggestedQuestions: {} }, { suggestedQuestions: ['OK', 1] }])(
-  'rejects a malformed analysis patch before writing %j', async fields => {
-    const response = await update(send(JSON.stringify({ videoId: 'abcdefghijk', ...fields })));
-    expect(response.status).toBe(400);
+it.each([{ summary: 'Text' }, { summary: { content: 'Text' }, receipt: 'r' }, { summary: '', receipt: 'r' }, { suggestedQuestions: ['Why?'] }])(
+  'rejects a summary without its receipt before reading the video %j', async fields => {
+    expect((await update(send(JSON.stringify({ videoId: 'abcdefghijk', ...fields })))).status).toBe(400);
     expect(database).not.toHaveBeenCalled();
-  },
-);
-
-it.each([{ summary: null }, { summary: { content: 'Older summary' } }, { suggestedQuestions: ['Why?'] }])(
-  'allows partial analysis patches and surfaces a rejected query %j', async fields => {
-    await expect(update(send(JSON.stringify({ videoId: 'abcdefghijk', ...fields }))))
-      .rejects.toMatchObject({ dependency: 'analysis-update' });
-    expect(database).toHaveBeenLastCalledWith('update_video_analysis_secure', {
-      p_youtube_id: 'abcdefghijk', p_user_id: 'viewer',
-      p_summary: 'summary' in fields ? fields.summary : null,
-      p_suggested_questions: 'suggestedQuestions' in fields ? fields.suggestedQuestions : null,
-    });
   },
 );
 

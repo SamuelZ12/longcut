@@ -3,7 +3,7 @@ import { checked } from './supabase/result';
 import { buildVideoSlug, workspacePath } from './utils';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ensureMergedFormat, withoutOverlaps } from './transcript-sentence-merger';
-import { clipsWithinCaptions, isFiller } from './topic-utils';
+import { clipsWithinCaptions, isFiller, normalizeTranscript, sameCaptions } from './topic-utils';
 import type { Topic, TranscriptSegment } from './types';
 
 interface AnalysisRow {
@@ -62,6 +62,15 @@ export function cachedAnalysis(row: AnalysisRow) {
     suggestedQuestions: row.suggested_questions,
     cacheDate: row.created_at,
   };
+}
+
+/** The forms a video's captions can have on screen: as read back, and as they were when the video was saved. */
+export function savedCaptions(row: AnalysisRow) {
+  return [cachedAnalysis(row).transcript, withoutOverlaps(normalizeTranscript(row.transcript))];
+}
+
+export function usesCaptions(row: AnalysisRow, captions: TranscriptSegment[]) {
+  return savedCaptions(row).some(saved => sameCaptions(captions, saved));
 }
 
 export async function findVideoId(client: SupabaseClient, youtubeId: string) {

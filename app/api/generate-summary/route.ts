@@ -9,6 +9,8 @@ import { summaryTakeawaysSchema } from '@/lib/schemas';
 import { normalizeTimestampSources } from '@/lib/timestamp-normalization';
 import { buildTakeawaysPrompt, responseLanguage } from '@/lib/prompts/transcript';
 import { safeJsonParse } from '@/lib/json-utils';
+import { shareSummary } from '@/lib/shared-analysis';
+import { initialAIContext } from '@/lib/initial-ai-context';
 
 type Takeaway = { label: string; insight: string; timestamps: string[] };
 const isText = (value: unknown): value is string => typeof value === 'string';
@@ -51,15 +53,20 @@ async function handler(request: NextRequest) {
     if (!hasCaptions(transcript)) return apiError(400, 'Valid transcript is required');
     if (!videoInfo?.title) return apiError(400, 'Video information is required');
 
+    // Everything in the prompt must also be in the source below, or a browser could steer a shared summary.
+    const { title, author } = videoInfo;
     const language = responseLanguage(targetLanguage, 'label', 'insight');
-    const prompt = buildTakeawaysPrompt({ transcript, videoInfo }).replace('</task>', `${language}</task>`);
+    const prompt = buildTakeawaysPrompt({ transcript, videoInfo: { title, author } }).replace('</task>', `${language}</task>`);
     const raw = await generateAIResponse(prompt, {
       model: getProviderModelDefaults().proModel, temperature: 0.6, zodSchema: summaryTakeawaysSchema,
     });
     const lines = takeaways(raw).map(({ label, insight, timestamps }) =>
       `- **${label.replace(/\s+/g, ' ')}**: ${insight} ${timestamps.map(t => `[${t}]`).join(', ')}`
     );
-    return NextResponse.json({ summaryContent: ['## Key takeaways', ...lines].join('\n') });
+    const summaryContent = ['## Key takeaways', ...lines].join('\n');
+    const videoId = initialAIContext.getStore()?.flow.videoId;
+    const receipt = videoId && await shareSummary(videoId, { title, author, language: targetLanguage, captions: transcript }, summaryContent);
+    return NextResponse.json({ summaryContent, receipt });
   } catch (error) {
     console.error('Summary generation failed:', error instanceof Error ? error.name : 'unknown');
     return apiError(500, 'Failed to generate summary');
