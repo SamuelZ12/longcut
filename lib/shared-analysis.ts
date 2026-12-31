@@ -1,6 +1,7 @@
 import 'server-only';
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import { trimmed } from './fields';
+import { sameSignature, signature } from './server-captions';
+import { getFallbackVideoInfo } from './video-info-provider';
 import { createServiceRoleClient } from './supabase/admin';
 import { checked } from './supabase/result';
 import { findAnalysis, savedCaptions, usesCaptions } from './video-cache';
@@ -17,9 +18,12 @@ type SavedVideo = NonNullable<Awaited<ReturnType<typeof findAnalysis>>>;
 
 const sameText = (a: unknown, b: unknown) => trimmed(a) === trimmed(b);
 
+// YouTube may not have given a title when the text was written. The stand-in says nothing that could steer the model.
+const titles = (video: SavedVideo) => [video, getFallbackVideoInfo(video.youtube_id)];
+
 // Only text made from the saved video itself may be shared. A different title, language or caption could steer the model.
 function madeFrom(video: SavedVideo, { title, author, language, captions }: PromptSource) {
-  return sameText(title, video.title) && sameText(author, video.author) && sameText(language, video.language)
+  return titles(video).some(known => sameText(title, known.title) && sameText(author, known.author)) && sameText(language, video.language)
     && usesCaptions(video, captions);
 }
 
@@ -38,19 +42,11 @@ export async function sharedVideo(videoId: string, captions: TranscriptSegment[]
   return video && usesCaptions(video, captions) ? video : null;
 }
 
-function sameBytes(a: string, b: string) {
-  const [first, second] = [Buffer.from(a), Buffer.from(b)];
-  return first.length === second.length && timingSafeEqual(first, second);
-}
-
 function receipt(videoId: string, { title, author, language, captions }: PromptSource, summary: string) {
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!key) return;
-  const made = [
+  return signature([
     'summary-receipt-v1', videoId, trimmed(title), trimmed(author), trimmed(language),
     captions.map(({ text, start, duration }) => [text, start, duration]), summary,
-  ];
-  return createHmac('sha256', key).update(JSON.stringify(made)).digest('base64url');
+  ]);
 }
 
 /**
@@ -74,10 +70,9 @@ export async function shareSummary(videoId: string, source: PromptSource, summar
 export async function redeemSummary(videoId: string, summary: string, claimed: string) {
   const video = await findAnalysis(createServiceRoleClient(), videoId);
   if (!video) return 'missing';
-  const valid = savedCaptions(video).some(captions => {
-    const expected = receipt(videoId, { ...video, captions }, summary);
-    return !!expected && sameBytes(expected, claimed);
-  });
+  const { language } = video;
+  const valid = savedCaptions(video).some(captions => titles(video).some(({ title, author }) =>
+    sameSignature(receipt(videoId, { title, author, language, captions }, summary), claimed)));
   if (!valid) return 'refused';
   await fillMissing(video.id, 'summary', summary);
   return 'saved';

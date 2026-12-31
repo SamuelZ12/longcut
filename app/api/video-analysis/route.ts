@@ -16,7 +16,9 @@ import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
 import { canGenerateVideo, consumeVideoCreditAtomic, type GenerationDecision } from '@/lib/subscription-manager';
 import { limitMessage } from '@/lib/limit-message';
 import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAccessState } from '@/lib/guest-usage';
-import { saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
+import { lookUpVideoInfo, saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
+import { serverCaptions } from '@/lib/server-captions';
+import { isPlaceholderTitle } from '@/lib/video-info-provider';
 import { cachedAnalysis, findAnalysis, linkVideo, usesCaptions } from '@/lib/video-cache';
 import { rethrowUnavailable, dependencyUnavailable } from '@/lib/dependency-unavailable';
 
@@ -158,17 +160,31 @@ async function handler(req: NextRequest) {
     // Saving would replace the shared captions, so the first highlights must use them.
     if (unfinished && !usesCaptions(unfinished, transcript)) return captionConflict(unfinished.language, videoInfo.language);
 
-    const { topics, candidates, modelUsed } = await generate(input, req.signal);
+    // Everyone reads what is saved here, so the captions and title come from this server, not from the request.
+    const captions = row && usesCaptions(row, transcript)
+      ? { transcript, language: row.language ?? undefined, availableLanguages: row.available_languages ?? undefined, duration: row.duration }
+      : await serverCaptions(videoId, transcript, videoInfo);
+    if (!captions) return noCredits({ error: "We couldn't confirm this video's captions. Reload the page, then try again." }, 409);
+    const { language, availableLanguages } = captions;
+    const duration = videoLength(captions.duration, transcript);
+    const unnamed = !row || isPlaceholderTitle(row.title);
+    let info = unnamed ? await lookUpVideoInfo(videoId)
+      : { title: row.title, author: row.author ?? undefined, thumbnail: row.thumbnail_url ?? undefined };
+    const source = { title: info.title, author: info.author, duration, language, availableLanguages };
+
+    const { topics, candidates, modelUsed } = await generate({ ...input, videoInfo: source }, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
     if (!topics.length) return noCredits({
       error: "We couldn't create highlight reels for this video. Nothing was saved. Wait a few minutes, then try again.",
     }, 502);
+    // YouTube may answer by now. Nothing asks again after this.
+    if (isPlaceholderTitle(info.title)) info = await lookUpVideoInfo(videoId);
+    const { title, author, thumbnail } = info;
+    const named = !isPlaceholderTitle(title);
     const saved = await saveVideoAnalysisWithRetry({
       fillerTitle: row?.filler,
-      youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
-      author: videoInfo.author || null, duration: videoLength(videoInfo.duration, transcript), thumbnailUrl: videoInfo.thumbnail || null,
-      transcript, topics, modelUsed, language: unfinished?.language || videoInfo.language || null,
-      availableLanguages: unfinished?.available_languages || videoInfo.availableLanguages || null,
+      youtubeId: videoId, userId: user?.id || null, title, author: author || null, duration, thumbnailUrl: thumbnail || null,
+      transcript, topics, modelUsed, language: language || null, availableLanguages: availableLanguages || null,
     });
     if (!saved.success) throw dependencyUnavailable('analysis-save');
     const videoDbId = saved.videoId;
@@ -178,14 +194,14 @@ async function handler(req: NextRequest) {
 
     let themes: string[] = [];
     try {
-      themes = await initialThemeDiscovery(() => generateThemesFromTranscript(transcript, videoInfo, undefined, videoInfo.language));
+      themes = await initialThemeDiscovery(() => generateThemesFromTranscript(transcript, source, undefined, language));
     } catch (error) {
       rethrowUnavailable(error);
       console.error('Error generating themes');
     }
     const response = NextResponse.json({
       topics, themes, cached: false, topicCandidates: input.includeCandidatePool ? candidates ?? [] : undefined,
-      modelUsed, videoDbId,
+      modelUsed, videoDbId, videoInfo: named ? { title, author, thumbnail } : undefined,
     });
     setGuestCookies(response, guest, { markUsed: true });
     return response;

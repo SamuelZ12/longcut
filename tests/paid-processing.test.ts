@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({
   limiterError: null as any, limiterAllowed: true, guestError: null as any,
   profileError: null as any, profile: null as any, usageError: null as any, saveError: null as any,
   imageBalance: null as number | null, quotaLost: false, creditError: null as any, user: null as any, authError: null as any,
-  historyFailure: '' as string, throwConnection: false, guestUsed: false,
+  historyFailure: '' as string, throwConnection: false, guestUsed: false, fetched: null as unknown[] | null,
   link: vi.fn(), upstream: vi.fn(), topics: vi.fn(), themes: vi.fn(), text: vi.fn(), rpc: vi.fn(),
 }));
 
@@ -88,6 +88,7 @@ vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
         return query;
       },
       or: (...filter: unknown[]) => { filters.push(filter); return query; },
+      is: (...filter: unknown[]) => { filters.push(filter); return query; },
       maybeSingle: async () => row(),
       then: (resolve: any) => { state.rpc(`update ${table}`, { values, filters }); resolve({ data: null, error: state.saveError }); },
     };
@@ -109,6 +110,8 @@ vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
     if (name === 'reserve_transcript_spend') return { data: { allowed: true, reservation_id: 'test-reservation' }, error: null };
     if (name === 'transition_transcript_spend') return { data: true, error: null };
     if (name === 'validate_initial_analysis_flow' || name === 'transcript_cache_assert_owner' || name === 'transcript_cache_finish') return { data: true, error: null };
+    if (name === 'transcript_cache_read') return { data: state.fetched
+      ? { state: 'hit', payload: { transcript: state.fetched, transcriptDuration: 10, isPartial: false } } : { state: 'miss' }, error: null };
     if (name === 'transcript_cache_acquire') return { data: { state: 'leader', owner: '00000000-0000-4000-8000-000000000002' }, error: null };
     if (name === 'reserve_initial_ai_attempt') return { data: { allowed: true, reservation_id: '00000000-0000-4000-8000-000000000003' }, error: null };
     if (name === 'finish_initial_ai_attempt') return { data: true, error: null };
@@ -150,6 +153,7 @@ import { POST as enhance } from '@/app/api/notes/enhance/route';
 import { POST as translate } from '@/app/api/translate/route';
 import { POST as intent } from '@/app/api/analysis-intents/route';
 import VideoPage, { generateMetadata } from '@/app/v/[slug]/page';
+import { serverCaptions } from '@/lib/server-captions';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const payload = {
@@ -171,7 +175,7 @@ const noPaidCalls = () => {
 beforeEach(() => {
   Object.assign(state, { counted: false, generations: [], used: 0, cache: null, cacheError: null, targetedCacheError: null, limiterError: null,
     limiterAllowed: true, guestError: null, profileError: null, profile: null, usageError: null, saveError: null,
-    imageBalance: null, quotaLost: false, creditError: null, user: null, authError: null, historyFailure: '', throwConnection: false, guestUsed: false });
+    imageBalance: null, quotaLost: false, creditError: null, user: null, authError: null, historyFailure: '', throwConnection: false, guestUsed: false, fetched: payload.transcript });
   vi.clearAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   state.topics.mockResolvedValue({ topics: [{ title: 'A highlight' }], candidates: [], modelUsed: 'test' });
@@ -1147,10 +1151,77 @@ it('does not retry a definite permission error mentioning profiles', async () =>
   } finally { vi.useRealTimers(); }
 });
 
-it.each([[100, 100], [0, 10]])('saves a real length for a new video (video info says %i)', async (duration, saved) => {
+it.each([100, 0])('saves the length this server knows for a new video (the request says %i)', async duration => {
   state.user = { id: 'user-1' };
   await analysis(request('video-analysis', { ...payload, videoInfo: { ...payload.videoInfo, duration } }));
-  expect(state.rpc).toHaveBeenCalledWith('insert_video_analysis_server', expect.objectContaining({ p_duration: saved }));
+  expect(state.rpc).toHaveBeenCalledWith('insert_video_analysis_server', expect.objectContaining({ p_duration: 10 }));
+});
+
+describe('what the first highlights save for everyone', () => {
+  const saved = () => state.rpc.mock.calls.find(([name]) => name === 'insert_video_analysis_server')?.[1];
+  const updates = () => state.rpc.mock.calls.filter(([name]) => name === 'update video_analyses').map(([, call]) => call);
+  const youtube = (...titles: (string | null)[]) => state.upstream.mockImplementation(async (url: unknown) => {
+    if (!String(url).includes('oembed')) return Response.json({ content: [{ text: 'A useful insight.', offset: 0, duration: 10_000 }], lang: 'en' });
+    const title = titles.length > 1 ? titles.shift() : titles[0];
+    return title ? Response.json({ title, author_name: 'Real author' }) : new Response('', { status: 500 });
+  });
+  const load = async () => (await transcript(request('transcript'))).json();
+  const generate = (fields = {}) => analysis(request('video-analysis', { ...payload, ...fields }));
+  beforeEach(() => {
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-only');
+    Object.assign(state, { user: { id: 'user-1' }, fetched: null });
+    youtube('Real title');
+  });
+
+  it('accepts paid captions after the shared copy expired, with their own title', async () => {
+    const { captionReceipt, language } = await load();
+    const info = { title: 'Buy my product', author: 'Spam', duration: 9999, language, captionReceipt };
+    const response = await generate({ videoInfo: info });
+    expect(response.status).toBe(200);
+    expect(saved()).toMatchObject({ p_title: 'Real title', p_author: 'Real author', p_duration: 10, p_language: 'en', p_transcript: payload.transcript });
+    expect(JSON.stringify(state.topics.mock.calls)).not.toContain('Buy my product');
+    expect(await response.json()).toMatchObject({ videoInfo: { title: 'Real title', author: 'Real author' } });
+  });
+  it('accepts captions still in the shared copy, from a page without a receipt', async () => {
+    state.fetched = payload.transcript;
+    expect((await generate()).status).toBe(200);
+  });
+  it.each([
+    ['other words', { transcript: [{ text: 'Buy my product.', start: 0, duration: 10 }] }, {}],
+    ['another language', {}, { language: 'es' }],
+    ['an edited receipt', {}, { captionReceipt: '9.x' }],
+  ])('refuses %s without charging', async (_, fields, info) => {
+    const { captionReceipt, language } = await load();
+    const response = await generate({ ...fields, videoInfo: { ...payload.videoInfo, language, captionReceipt, ...info } });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ noCreditsUsed: true, error: expect.stringContaining('Reload the page') });
+    expect(state.topics).not.toHaveBeenCalled();
+    expect(saved()).toBeUndefined();
+  });
+  it('does not accept a receipt for another video', async () => {
+    const { captionReceipt, language } = await load();
+    expect(await serverCaptions(payload.videoId, payload.transcript, { language, captionReceipt })).toMatchObject({ duration: 10 });
+    expect(await serverCaptions('lmnopqrstuv', payload.transcript, { language, captionReceipt })).toBeNull();
+  });
+  it('asks for the title again after writing the highlights', async () => {
+    state.fetched = payload.transcript;
+    youtube(null, 'Real title');
+    await generate();
+    expect(saved()).toMatchObject({ p_title: 'Real title' });
+  });
+
+  const noted = { id: 'saved-id', youtube_id: payload.videoId, title: 'YouTube Video', author: 'Unknown', language: 'en', topics: null, transcript: payload.transcript };
+  it('leaves a real title and a guest\'s video as they are', async () => {
+    Object.assign(state, { user: null, cache: { ...noted, title: 'Its title' } });
+    expect((await generate()).status).toBe(200);
+    expect(updates()).toEqual([]);
+  });
+  it('names the saved language when highlights are asked for in another', async () => {
+    state.cache = noted;
+    const response = await generate({ transcript: [{ text: 'Una idea.', start: 0, duration: 10 }], videoInfo: { ...payload.videoInfo, language: 'es' } });
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain('only work with its English captions');
+  });
 });
 
 describe('text every viewer reads', () => {
@@ -1213,6 +1284,11 @@ describe('text every viewer reads', () => {
   it('refuses a list sent as the title', async () => {
     state.cache = row;
     expect((await summary(request('generate-summary', { ...payload, videoInfo: { title: ['Test video'], duration: 100 } } as any))).status).toBe(400);
+  });
+  it('saves a summary written before YouTube gave a title', async () => {
+    const { summaryContent, receipt } = await summarize({ videoInfo: { title: 'YouTube Video', author: 'Unknown', duration: 100 } });
+    state.cache = row;
+    expect((await send({ summary: summaryContent, receipt })).status).toBe(200);
   });
   it('refuses a receipt with other bytes of the same length', async () => {
     const { summaryContent, receipt } = await summarize();

@@ -21,6 +21,7 @@ const videoInfoSchema = z.object({
   author: z.string().max(100).transform(val => val.trim()).optional(),
   duration: z.number().int().min(0).max(MAX_VIDEO_SECONDS),
   thumbnail: z.string().url().optional(),
+  captionReceipt: z.string().max(100).optional(),
   // Use nullish() to accept both null and undefined (backward compat for old cached videos)
   language: language.nullish().transform(v => v ?? undefined),
   availableLanguages: z.array(language).nullish().transform(v => v ?? undefined)

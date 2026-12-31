@@ -14,6 +14,7 @@ import { fetchSupadataTranscript } from '@/lib/supadata-transcript-provider';
 import { transcriptEligibility, reserveTranscriptSpend, transitionTranscriptSpend } from '@/lib/transcript-spend';
 import { setGuestCookies } from '@/lib/guest-usage';
 import { rethrowUnavailable } from '@/lib/dependency-unavailable';
+import { withCaptionReceipt } from '@/lib/server-captions';
 import { assertTranscriptCacheOwner, reuseTranscript } from '@/lib/transcript-cache';
 
 const failure = {
@@ -153,4 +154,11 @@ async function handler(request: NextRequest) {
   }
 }
 
-export const POST = withSecurity(withInitialAnalysis('transcript', handler, { reuse: reuseTranscript }), SECURITY_PRESETS.PAID);
+const reuse: typeof reuseTranscript = async (request, fresh) => {
+  const { url } = await request.clone().json();
+  const response = await reuseTranscript(request, fresh);
+  const videoId = extractVideoId(url);
+  return videoId ? withCaptionReceipt(videoId, response) : response;
+};
+
+export const POST = withSecurity(withInitialAnalysis('transcript', handler, { reuse }), SECURITY_PRESETS.PAID);

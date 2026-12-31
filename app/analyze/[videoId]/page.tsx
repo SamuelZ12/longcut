@@ -463,7 +463,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       const info: VideoInfo = {
         ...(raw?.title && !raw.error ? raw : getFallbackVideoInfo(id)),
         duration: videoLength(raw?.duration || data.videoDuration, captions),
-        language: data.language, availableLanguages: data.availableLanguages,
+        language: data.language, availableLanguages: data.availableLanguages, captionReceipt: data.captionReceipt,
       };
       setVideo(previous => ({ ...previous, videoInfo: info }));
       setVideoDuration(Math.max(0, Number(info.duration) || 0));

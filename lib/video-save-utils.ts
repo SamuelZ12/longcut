@@ -33,6 +33,10 @@ async function clearFiller(youtubeId: string, title: string) {
     .eq('youtube_id', youtubeId).eq('topics->0->>title', title));
 }
 
+export function lookUpVideoInfo(videoId: string) {
+  return fetchYouTubeVideoInfo(videoId, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }));
+}
+
 async function freeCaptions(videoId: string) {
   const captions = await fetchYouTubeTranscript(videoId, undefined, undefined, AbortSignal.timeout(15_000));
   return captions && { ...captions, transcript: mergeTranscriptSegmentsIntoSentences(captions.segments) };
@@ -49,8 +53,7 @@ export async function saveVideoWithoutHighlights(videoId: string): Promise<{ id?
     if (limited) return { limited };
     const captions = await recentCaptions(videoId).catch(() => null) ?? await freeCaptions(videoId);
     if (!captions?.transcript.length) return {};
-    const { title, author, thumbnail } = await fetchYouTubeVideoInfo(videoId,
-      (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }));
+    const { title, author, thumbnail } = await lookUpVideoInfo(videoId);
     const client = createServiceRoleClient();
     // Someone else may be saving the same video, perhaps with its highlights. Theirs stays.
     checked(await client.from('video_analyses').upsert({
