@@ -85,7 +85,7 @@ vi.mock('next/navigation', () => ({
   redirect: (url: string) => { throw new Error(`redirect:${url}`); },
   notFound: () => { throw new Error('not-found'); },
 }));
-vi.mock('@/app/v/[slug]/video-page-client', () => ({ VideoPageClient: () => null }));
+vi.mock('@/app/v/[slug]/restore-workspace', () => ({ RestoreWorkspace: () => null }));
 
 import { POST as cache } from '@/app/api/check-video-cache/route';
 import { GET as checkLimit } from '@/app/api/check-limit/route';
@@ -152,9 +152,10 @@ describe('cache and public-page classification', () => {
     };
     const params = Promise.resolve({ slug: 'test-abcdefghijk' });
     const html = renderToStaticMarkup(await VideoPage({ params }));
-    expect(html).toContain('<h1>Test</h1><p>By Example</p>');
-    expect(html).toContain('<li>One useful idea</li>');
-    expect(html).toContain('<p>A useful insight.</p>');
+    // Hidden or loading text made Google treat these pages as empty.
+    expect(html).not.toMatch(/sr-only|Loading/);
+    const text = html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, '|');
+    for (const part of ['Test', 'By Example · 61:01', 'Short overview', 'One useful idea', 'A useful insight.']) expect(text).toContain(`|${part}|`);
     expect(html).toContain('"duration":"PT1H1M1S"');
     expect(html).toContain('"articleBody":"A useful insight."');
     expect(await generateMetadata({ params })).toMatchObject({

@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipProvider } from '@/components/ui/tooltip';
 import { Search, Trash2, Video, NotebookPen, Loader2, ArrowUpDown } from 'lucide-react';
-import { buildVideoSlug, formatCount, formatDuration, formatShortDate } from '@/lib/utils';
+import { buildVideoSlug, workspacePath, formatCount, formatDuration, formatShortDate } from '@/lib/utils';
 import Image from 'next/image';
 import Link from 'next/link';
 import { groupNotes, NoteContent, noteSources } from '@/components/note-content';
@@ -210,7 +210,7 @@ function VideoNotes({ videoId, notes, onDelete }: {
 }) {
   const { video } = notes[0];
   const slug = buildVideoSlug(video?.title, video?.youtubeId, video?.slug);
-  const href = slug ? `/v/${slug}` : `/analyze/${videoId}`;
+  const href = video?.youtubeId ? workspacePath(video.youtubeId, slug) : `/analyze/${videoId}`;
   return (
     <Card className="overflow-hidden gap-0 border-border/60 shadow-none hover:shadow-lg transition-shadow duration-200">
       <Link href={href} className="block group">

@@ -32,7 +32,7 @@ it('passes the grid only card fields and retains valid saved slugs', async () =>
   expect(rows).toEqual([{
     id: 'entry', accessedAt: '2026-03-04', favorite: true, topicCount: 1,
     title: 'Example', author: 'Author', duration: 100, thumbnail: 'thumbnail',
-    youtubeId: 'abcdefghijk', href: '/v/older-abcdefghijk',
+    youtubeId: 'abcdefghijk', href: '/analyze/abcdefghijk?cached=true&slug=older-abcdefghijk',
   }]);
 });
 
@@ -81,7 +81,7 @@ it('handles two saves of the same video when both lookups saw a missing link', a
 it('can load saved videos from the checked-in schema without a slug column', async () => {
   const legacy = { ...saved, video: { ...saved.video, slug: undefined } };
   expect(await libraryVideos(client([legacy], '42703'), 'viewer')).toEqual([
-    expect.objectContaining({ id: 'entry', href: '/v/example-abcdefghijk' }),
+    expect.objectContaining({ id: 'entry', href: '/analyze/abcdefghijk?cached=true&slug=example-abcdefghijk' }),
   ]);
 });
 
