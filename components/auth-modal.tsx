@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { errorMessage } from '@/lib/error-message'
 import { requestPasswordReset } from '@/lib/password-reset'
-import { rememberRedirect } from '@/lib/video-session'
+import { rememberRedirect, rememberReturn } from '@/lib/video-session'
 import { resolveAppUrl } from '@/lib/utils'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { BusyLabel, Button } from '@/components/ui/button'
@@ -116,6 +116,7 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
     setLoading(true)
     setError(null)
     if (currentVideoId && method !== 'signup') rememberRedirect('pendingVideoId', currentVideoId)
+    if (method !== 'signin') rememberReturn(currentVideoId)
 
     let confirmEmail = false
     let error: { message: string } | null
@@ -145,8 +146,8 @@ export function AuthModal({ open, onOpenChange, onSuccess, trigger = 'manual', c
       toast.success('Successfully signed in!')
       onSuccess?.()
       onOpenChange(false)
-      if (method === 'signin') setTimeout(() => window.location.reload(), 100)
-      else router.refresh()
+      // A reload would drop the captions and chat of a video that is not saved yet.
+      router.refresh()
     }
   }
 

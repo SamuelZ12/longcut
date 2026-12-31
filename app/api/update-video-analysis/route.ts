@@ -1,32 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requestFields, apiError } from '@/lib/api-error';
-import { withUser, type Viewer } from '@/lib/security-middleware';
+import { SECURITY_PRESETS, withSecurity } from '@/lib/security-middleware';
+import { redeemSummary } from '@/lib/shared-analysis';
 import { z } from 'zod';
-import { createServiceRoleClient } from '@/lib/supabase/admin';
-import { required } from '@/lib/supabase/result';
 
-const patch = z.object({
-  summary: z.union([z.string(), z.object({ content: z.string() }).passthrough()]).nullish(),
-  suggestedQuestions: z.array(z.string()).nullish(),
+const body = z.object({
+  videoId: z.string().regex(/^[\w-]{11}$/), summary: z.string().min(1), receipt: z.string().min(1),
 });
 
-interface UpdateResult {
-  success: boolean;
-  video_id: string | null;
-}
-
-async function handler(req: NextRequest, { user }: Viewer) {
-  const { videoId, ...fields } = await requestFields(req);
-  if (typeof videoId !== 'string' || !videoId) return apiError(400, 'Video ID is required');
-  const result = patch.safeParse(fields);
+// Everyone reads the saved text, so the receipt decides what may be saved, not who is asking.
+async function handler(req: NextRequest) {
+  const result = body.safeParse(await requestFields(req));
   if (!result.success) return apiError(400, 'Validation failed');
-  const { summary, suggestedQuestions } = result.data;
-  const { data } = await required('analysis-update', () => createServiceRoleClient().rpc('update_video_analysis_secure', {
-    p_youtube_id: videoId, p_user_id: user.id,
-    p_summary: summary ?? null, p_suggested_questions: suggestedQuestions ?? null,
-  }).single<UpdateResult>());
-  if (!data?.success) return apiError(403, 'Not authorized to update this video analysis');
-  return NextResponse.json({ success: true, videoId: data.video_id });
+  const { videoId, summary, receipt } = result.data;
+  const outcome = await redeemSummary(videoId, summary, receipt);
+  if (outcome === 'missing') return apiError(404, 'Video not found');
+  if (outcome === 'refused') return apiError(403, 'This summary was not made from the saved video');
+  return NextResponse.json({ success: true });
 }
 
-export const POST = withUser(handler);
+export const POST = withSecurity(handler, { ...SECURITY_PRESETS.PUBLIC, allowedMethods: ['POST'], csrfProtection: true });

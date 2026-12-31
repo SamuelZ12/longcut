@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createClient } from '@supabase/supabase-js';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { monthlyUpdate } from '@/lib/email/templates/monthly-update';
 import { POST } from '@/app/api/newsletter/unsubscribe/route';
@@ -10,6 +10,9 @@ const id = '11111111-1111-4111-8111-111111111111';
 const token = '22222222-2222-4222-8222-222222222222';
 const state = vi.hoisted(() => ({ viewer: null as string | null, search: '', client: null as any }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(state.search), useRouter: () => ({ refresh() {} }) }));
+vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ auth: {
+  signInWithPassword: async () => { state.viewer = '11111111-1111-4111-8111-111111111111'; return { data: {}, error: null }; },
+} }) }));
 vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => state.client }));
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({ auth: {
   getUser: async () => state.viewer
@@ -59,6 +62,16 @@ it.each([null, '33333333-3333-4333-8333-333333333333'])('an account ID alone uns
 it('an older link still works for the signed-in account that received it', async () => {
   state.viewer = id;
   open(`https://longcut.ai/unsubscribe?uid=${id}`);
+  expect(await screen.findByText('Unsubscribed Successfully')).toBeTruthy();
+  expect(subscribed).toBe(false);
+});
+
+it('an older link unsubscribes as soon as its account signs in', async () => {
+  open(`https://longcut.ai/unsubscribe?uid=${id}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'reader@example.invalid' } });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'test-only' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
   expect(await screen.findByText('Unsubscribed Successfully')).toBeTruthy();
   expect(subscribed).toBe(false);
 });

@@ -4,7 +4,7 @@ import { errorMessage } from '@/lib/error-message';
 import { Suspense, useEffect, useRef, useState } from "react";
 import { authErrorText, pendingVideo, takeSessionValue } from '@/lib/video-session';
 import { requestAnalysisIntent, storeAnalysisIntent } from '@/lib/initial-analysis-client';
-import { hasSavedAnalysis } from '@/lib/analysis-dependency-client';
+import { savedProgress } from '@/lib/analysis-dependency-client';
 import { awaitWithSignal, requestDeadline } from '@/lib/promise-utils';
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -106,10 +106,15 @@ export default function Home() {
 
   function handleSubmit(url: string, videoId: string) {
     return navigate(async signal => {
-      if (!await hasSavedAnalysis(url, signal)) {
-        const intent = await requestAnalysisIntent(videoId, signal);
+      const progress = await savedProgress(url, signal);
+      if (progress !== 'analyzed') {
+        const intent = await requestAnalysisIntent(videoId, signal).catch(error => {
+          signal.throwIfAborted();
+          // Saved captions stay open to everyone, whatever their allowance.
+          if (!progress) throw error;
+        });
         signal.throwIfAborted();
-        storeAnalysisIntent(videoId, intent);
+        if (intent) storeAnalysisIntent(videoId, intent);
       }
       return analysisUrl(videoId, url);
     });
@@ -181,6 +186,7 @@ export default function Home() {
         onOpenChange={open => { if (!open) setLogin(null); }}
         trigger={login?.trigger ?? "generation-limit"}
         currentVideoId={login?.videoId}
+        onSuccess={() => { if (login?.videoId) router.push(analysisUrl(login.videoId)); }}
       />
     </>
   );

@@ -8,6 +8,11 @@ export interface VideoInfoResponse {
   tags?: string[];
 }
 
+/** Saved in place of a title when YouTube did not give one. */
+export function isPlaceholderTitle(title: string) {
+  return /^YouTube Video(?: [\w-]{11})?$/.test(title);
+}
+
 export function getFallbackVideoInfo(videoId: string): VideoInfoResponse {
   return {
     videoId,

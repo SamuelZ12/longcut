@@ -3,7 +3,7 @@ import { requestFields, apiError, unavailableResponse } from '@/lib/api-error';
 import { createClient } from '@/lib/supabase/server';
 import { extractVideoId } from '@/lib/utils';
 import { withSecurity, SECURITY_PRESETS } from '@/lib/security-middleware';
-import { cachedAnalysis, createdVideo, findAnalysis, findVideoId, linkVideo } from '@/lib/video-cache';
+import { cachedAnalysis, createdVideo, findAnalysis, findVideoProgress, linkVideo } from '@/lib/video-cache';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
 
 async function handler(req: NextRequest) {
@@ -16,8 +16,9 @@ async function handler(req: NextRequest) {
     const client = await createClient();
     const absent = () => NextResponse.json({ status: 'absent', cached: false, videoId });
     if (req.headers.get('prefer') === 'return=minimal') {
-      if (!await findVideoId(client, videoId)) return absent();
-      return NextResponse.json({ status: 'found', cached: true, videoId });
+      const saved = await findVideoProgress(client, videoId);
+      if (!saved) return absent();
+      return NextResponse.json({ status: 'found', cached: true, videoId, analyzed: saved.analyzed });
     }
 
     const { data: { user } } = await client.auth.getUser();

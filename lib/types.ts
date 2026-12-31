@@ -65,6 +65,8 @@ export interface VideoInfo {
   tags?: string[];
   language?: string;
   availableLanguages?: string[];
+  /** Shows the server that it fetched the captions on screen. */
+  captionReceipt?: string;
 }
 
 export type PlaybackCommand = { type: 'SEEK'; time: number } | { type: 'PAUSE' };

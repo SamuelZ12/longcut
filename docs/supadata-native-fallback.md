@@ -46,7 +46,7 @@ Use the requested language preference, not the returned language. Missing/empty 
 Do not reuse entries from `auto`/generated requests in this namespace. The adapter publishes identity/outcomes; shared caching and cross-request deduplication belong to its callers.
 
 `noCreditsUsed` remains a compatibility flag scoped to **Longcut video allowance**, made explicit with `creditsScope: "longcut_allowance"` on transcript errors.
-The shared UI/API message states that this does not indicate whether the provider charged Longcut. Rate-limit admission requests may still be counted.
+The message people see says only that none of their videos was used. The provider may still have charged LongCut. Rate-limit admission requests may still be counted.
 
 ## Safe telemetry
 

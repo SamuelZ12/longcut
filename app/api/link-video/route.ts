@@ -3,19 +3,13 @@ import { checked } from '@/lib/supabase/result';
 import { requestFields, apiError, unavailableResponse } from '@/lib/api-error';
 import { withUser, type Viewer, SECURITY_PRESETS } from '@/lib/security-middleware';
 import { findVideoId, findVideoLink } from '@/lib/video-cache';
+import { saveVideoWithoutHighlights } from '@/lib/video-save-utils';
 
 async function handler(req: NextRequest, { user, supabase }: Viewer) {
   try {
     const { videoId } = await requestFields(req);
     if (typeof videoId !== 'string' || !videoId) return apiError(400, 'Video ID is required');
-    const id = await findVideoId(supabase, videoId);
-    if (!id) {
-      return NextResponse.json({
-        error: 'Video not found in analyses',
-        details: 'The video must be analyzed before it can be linked to your account',
-        videoId,
-      }, { status: 404 });
-    }
+    let id = await findVideoId(supabase, videoId);
 
     // A new OAuth profile can lag the sign-in redirect.
     const { data: profile } = checked(await supabase.from('profiles').select('id').eq('id', user.id).maybeSingle(), 'profiles');
@@ -27,7 +21,15 @@ async function handler(req: NextRequest, { user, supabase }: Viewer) {
       }, { status: 503 });
     }
 
-    const alreadyLinked = () => NextResponse.json({ success: true, alreadyLinked: true, message: 'Video already in library' });
+    // A guest can sign in while reading a video that has no highlights yet.
+    if (!id && /^[\w-]{11}$/.test(videoId)) {
+      const saved = await saveVideoWithoutHighlights(videoId);
+      if (saved.limited) return saved.limited;
+      id = saved.id;
+    }
+    if (!id) return apiError(404, 'Video could not be saved');
+    const videoDbId = id;
+    const alreadyLinked = () => NextResponse.json({ success: true, alreadyLinked: true, videoDbId, message: 'Video already in library' });
     const existing = await findVideoLink(supabase, user.id, id);
     const links = supabase.from('user_videos');
     const accessed_at = new Date().toISOString();
@@ -39,7 +41,7 @@ async function handler(req: NextRequest, { user, supabase }: Viewer) {
     // A concurrent request may have created the same link since our read.
     if (error?.code === '23505' && await findVideoLink(supabase, user.id, id)) return alreadyLinked();
     checked({ error }, 'library');
-    return NextResponse.json({ success: true, alreadyLinked: false, message: 'Video successfully linked to user account' });
+    return NextResponse.json({ success: true, alreadyLinked: false, videoDbId, message: 'Video successfully linked to user account' });
   } catch {
     return unavailableResponse();
   }

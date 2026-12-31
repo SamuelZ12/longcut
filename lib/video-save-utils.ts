@@ -1,7 +1,15 @@
+import type { NextResponse } from 'next/server';
 import { checked } from './supabase/result';
 import { errorMessage } from './error-message';
 import { createServiceRoleClient } from './supabase/admin';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
+import { checkRateLimit, RATE_LIMITS, rateLimitResponse } from './rate-limiter';
+import { videoLength } from './topic-utils';
+import { recentCaptions } from './transcript-cache';
+import { mergeTranscriptSegmentsIntoSentences } from './transcript-sentence-merger';
+import { findVideoId } from './video-cache';
+import { fetchYouTubeVideoInfo, type VideoInfoResponse } from './video-info-provider';
+import { fetchYouTubeTranscript } from './youtube-transcript-provider';
 
 interface VideoAnalysisParams {
   youtubeId: string;
@@ -23,6 +31,54 @@ interface VideoAnalysisParams {
 async function clearFiller(youtubeId: string, title: string) {
   checked(await createServiceRoleClient().from('video_analyses').update({ topics: [] })
     .eq('youtube_id', youtubeId).eq('topics->0->>title', title));
+}
+
+export function lookUpVideoInfo(videoId: string) {
+  return fetchYouTubeVideoInfo(videoId, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }));
+}
+
+/** The save function leaves a row's owner alone. Whoever paid for its first highlights owns a video that has none. */
+export async function claimVideo(id: string, userId: string, topicTitle: string) {
+  // The title check fails if someone else's highlights were saved first.
+  checked(await createServiceRoleClient().from('video_analyses').update({ created_by: userId })
+    .eq('id', id).is('created_by', null).eq('topics->0->>title', topicTitle));
+}
+
+/** Replaces a placeholder title once YouTube gives the real one. */
+export async function nameVideo(id: string, placeholder: string, { title, author, thumbnail }: Partial<VideoInfoResponse>) {
+  checked(await createServiceRoleClient().from('video_analyses')
+    .update({ title, author, thumbnail_url: thumbnail }).eq('id', id).eq('title', placeholder));
+}
+
+async function freeCaptions(videoId: string) {
+  const captions = await fetchYouTubeTranscript(videoId, undefined, undefined, AbortSignal.timeout(15_000));
+  return captions && { ...captions, transcript: mergeTranscriptSegmentsIntoSentences(captions.segments) };
+}
+
+/**
+ * Saves a video that has no highlights yet, so notes and libraries can point to it. A caller chooses only the video:
+ * everyone reads this row, so its captions are the default ones, and they and the title come from this server.
+ * It has no owner, charges nobody, and null topics keep it out of the sitemap, public pages and samples.
+ */
+export async function saveVideoWithoutHighlights(videoId: string): Promise<{ id?: string; limited?: NextResponse }> {
+  try {
+    const limited = rateLimitResponse(await checkRateLimit('save-video', RATE_LIMITS.AUTH_GENERATION));
+    if (limited) return { limited };
+    const captions = await recentCaptions(videoId).catch(() => null) ?? await freeCaptions(videoId);
+    if (!captions?.transcript.length) return {};
+    const { title, author, thumbnail } = await lookUpVideoInfo(videoId);
+    const client = createServiceRoleClient();
+    // Someone else may be saving the same video, perhaps with its highlights. Theirs stays.
+    checked(await client.from('video_analyses').upsert({
+      youtube_id: videoId, title, author, thumbnail_url: thumbnail, topics: null,
+      duration: videoLength(captions.videoDuration, captions.transcript), transcript: captions.transcript,
+      language: captions.language ?? null, available_languages: captions.availableLanguages ?? null,
+    }, { onConflict: 'youtube_id', ignoreDuplicates: true }));
+    return { id: await findVideoId(client, videoId) };
+  } catch (error) {
+    console.error('Video not saved without highlights:', errorMessage(error));
+    return {};
+  }
 }
 
 // A just-created account may have to wait for its profile before the foreign key can resolve.

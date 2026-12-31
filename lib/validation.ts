@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { TOPIC_TITLE_LIMIT, TOPIC_DESCRIPTION_LIMIT, CHAT_HISTORY_LIMIT, citationSchema, QUOTE_TEXT_LIMIT } from '@/lib/schemas';
+import { MAX_VIDEO_SECONDS } from '@/lib/topic-utils';
 import {
   getEffectiveProviderKey,
   getProviderDefaultModel,
@@ -18,8 +19,9 @@ const role = z.enum(['user', 'assistant']);
 const videoInfoSchema = z.object({
   title: z.string().min(1).max(200).transform(val => val.trim()),
   author: z.string().max(100).transform(val => val.trim()).optional(),
-  duration: z.number().int().min(0).max(86400), // Max 24 hours
+  duration: z.number().int().min(0).max(MAX_VIDEO_SECONDS),
   thumbnail: z.string().url().optional(),
+  captionReceipt: z.string().max(100).optional(),
   // Use nullish() to accept both null and undefined (backward compat for old cached videos)
   language: language.nullish().transform(v => v ?? undefined),
   availableLanguages: z.array(language).nullish().transform(v => v ?? undefined)

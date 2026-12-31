@@ -21,7 +21,7 @@ type RightColumnTabsProps = Omit<ComponentProps<typeof TranscriptViewer>, 'onExp
   & Omit<ComponentProps<typeof AIChat>, 'explainRef'>
   & Omit<ComponentProps<typeof NotesPanel>, "onSignInClick" | "isAuthenticated" | "onAddNote">
   & Pick<ComponentProps<typeof LanguageSelector>, "onLanguageChange" | "currentSourceLanguage" | "availableLanguages">
-  & { showChatTab: boolean; paidWorkUnavailable: boolean; onTakeNoteFromSelection: (note: NoteInput) => void };
+  & { showChatTab: boolean; onTakeNoteFromSelection: (note: NoteInput) => void };
 
 const tabs = [
   { id: "chat", label: "Chat", Icon: MessageSquare },
@@ -31,10 +31,9 @@ const tabs = [
 type Tab = ComponentProps<typeof LanguageSelector>["activeTab"];
 
 export function RightColumnTabs(props: RightColumnTabsProps) {
-  const { showChatTab, paidWorkUnavailable, selectedLanguage = null } = props;
+  const { showChatTab: canChat, selectedLanguage = null } = props;
   const [activeTab, setActiveTab] = useState<Tab>("transcript");
   const explainRef = useRef<ExplainSelection>(null);
-  const canChat = showChatTab && !paidWorkUnavailable;
   const isAuthenticated = !!props.viewerId;
   function onTakeNoteFromSelection(note: NoteInput) {
     if (isAuthenticated) setActiveTab("notes");
@@ -87,8 +86,8 @@ export function RightColumnTabs(props: RightColumnTabsProps) {
         <div className={panel("transcript")}>
           <TranscriptViewer {...panels} visible={activeTab === "transcript"} onExplain={explain} />
         </div>
-        <div className={cn(panel("chat"), !showChatTab && "hidden")}>
-          {!paidWorkUnavailable && <AIChat {...panels} explainRef={explainRef} />}
+        <div className={cn(panel("chat"), !canChat && "hidden")}>
+          <AIChat {...panels} explainRef={explainRef} />
         </div>
         <div className={panel("notes")}>
           <TooltipProvider>

@@ -14,6 +14,7 @@ import { fetchSupadataTranscript } from '@/lib/supadata-transcript-provider';
 import { transcriptEligibility, reserveTranscriptSpend, transitionTranscriptSpend } from '@/lib/transcript-spend';
 import { setGuestCookies } from '@/lib/guest-usage';
 import { rethrowUnavailable } from '@/lib/dependency-unavailable';
+import { withCaptionReceipt } from '@/lib/server-captions';
 import { assertTranscriptCacheOwner, reuseTranscript } from '@/lib/transcript-cache';
 
 const failure = {
@@ -25,15 +26,15 @@ const failure = {
   },
 };
 
-type Captions = { segments: TranscriptSegment[]; language?: string; availableLanguages?: string[] };
+type Captions = { segments: TranscriptSegment[]; language?: string; availableLanguages?: string[]; videoDuration?: number };
 
-function transcriptBody({ segments, language, availableLanguages }: Captions, expectedDuration?: number) {
+function transcriptBody({ segments, language, availableLanguages, videoDuration }: Captions, expectedDuration?: number) {
   const last = segments.at(-1)!;
   const duration = last.start + last.duration;
   const transcript = mergeTranscriptSegmentsIntoSentences(segments);
   const ratio = expectedDuration && duration / expectedDuration;
   return {
-    transcript, language, availableLanguages,
+    transcript, language, availableLanguages, videoDuration,
     transcriptDuration: Math.round(duration),
     segmentCount: transcript.length,
     rawSegmentCount: segments.length,
@@ -153,4 +154,11 @@ async function handler(request: NextRequest) {
   }
 }
 
-export const POST = withSecurity(withInitialAnalysis('transcript', handler, { reuse: reuseTranscript }), SECURITY_PRESETS.PAID);
+const reuse: typeof reuseTranscript = async (request, fresh) => {
+  const { url } = await request.clone().json();
+  const response = await reuseTranscript(request, fresh);
+  const videoId = extractVideoId(url);
+  return videoId ? withCaptionReceipt(videoId, response) : response;
+};
+
+export const POST = withSecurity(withInitialAnalysis('transcript', handler, { reuse }), SECURITY_PRESETS.PAID);

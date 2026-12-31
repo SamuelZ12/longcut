@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const state = vi.hoisted(() => ({
-  mode: 'fast', realTabs: false, fetchNotes: vi.fn(async () => [] as unknown[]), saveNote: vi.fn(), deleteNote: vi.fn(),
+  loadingUser: false, mode: 'fast', realTabs: false, fetchNotes: vi.fn(async () => [] as unknown[]), saveNote: vi.fn(), deleteNote: vi.fn(),
   videoId: 'abcdefghijk', seek: vi.fn(), reportError: vi.fn(),
   cacheStatus: 503, limitStatus: 200, paidStatus: 200, cache: null as any,
   failNetwork: false, requests: [] as string[], paid: vi.fn(),
@@ -12,17 +12,17 @@ const state = vi.hoisted(() => ({
   persist: null as null | ((options?: RequestInit, url?: string, body?: any) => Promise<Response>),
   search: new URLSearchParams(), user: null as null | { id: string },
 }));
-vi.mock('sonner', () => ({ toast: { error: state.reportError, success: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: state.reportError, success: vi.fn(), loading: vi.fn(), dismiss: vi.fn() } }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ videoId: state.videoId }), useSearchParams: () => state.search,
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
 }));
-vi.mock('@/contexts/auth-context', () => ({ useAuth: () => ({ user: state.user }) }));
+vi.mock('@/contexts/auth-context', () => ({ useAuth: () => ({ user: state.user, loading: state.loadingUser }) }));
 vi.mock('@/lib/hooks/use-mode-preference', () => ({ useModePreference: () => ({ mode: state.mode, isLoading: false }) }));
 vi.mock('@/lib/hooks/use-translation', () => ({ useTranslation: () => ({ translationCache: new Map(), handleLanguageChange: () => {} }) }));
 vi.mock('@/lib/hooks/use-subscription', () => ({ useSubscription: () => ({ fetchSubscriptionStatus: async () => null }) }));
 vi.mock('@/lib/hooks/use-transcript-export', () => ({ useTranscriptExport: () => ({}) }));
-vi.mock('@/lib/notes-client', () => ({ fetchNotes: state.fetchNotes, saveNote: state.saveNote, deleteNote: state.deleteNote }));
+vi.mock('@/lib/notes-client', () => ({ fetchNotes: state.fetchNotes, saveNote: state.saveNote, deleteNote: state.deleteNote, NoteError: Error }));
 vi.mock('@/lib/csrf-client', () => ({ csrfFetch: { post: async (url: string, body: unknown, options?: RequestInit) => {
   if (url === '/api/link-video') return fetch(url, { ...options, method: 'POST', body: JSON.stringify(body) });
   if (url === '/api/analysis-intents') return fetch(url, { ...options, method: 'POST' });
@@ -54,8 +54,9 @@ vi.mock('@/components/youtube-player', async () => {
   };
 });
 vi.mock('@/components/highlights-panel', () => ({
-  HighlightsPanel: ({ onGenerateHighlights, isGeneratingHighlights, topics, selectedTopic, isLoadingThemeTopics, highlightGenerationError }: any) => <>
+  HighlightsPanel: ({ onGenerateHighlights, isGeneratingHighlights, topics, selectedTopic, isLoadingThemeTopics, highlightGenerationError, canGenerateHighlights }: any) => <>
     <button disabled={isGeneratingHighlights} onClick={onGenerateHighlights}>Generate highlights</button>
+    <output data-testid="can-generate">{String(canGenerateHighlights)}</output>
     <output data-testid="highlight-error">{highlightGenerationError}</output>
     <output data-testid="reels" data-loading={isLoadingThemeTopics}>{topics.map((topic: { title: string }) => topic.title).join(',')}</output>
     <output data-testid="selected">{selectedTopic?.title}</output>
@@ -80,7 +81,7 @@ const cached = (summary: string | null = 'Existing summary') => ({
   videoInfo: { title: 'Test video', duration: 10 },
 });
 beforeEach(() => {
-  Object.assign(state, { mode: 'fast', realTabs: false, videoId: 'abcdefghijk', cacheStatus: 503, limitStatus: 200, paidStatus: 200,
+  Object.assign(state, { loadingUser: false, mode: 'fast', realTabs: false, videoId: 'abcdefghijk', cacheStatus: 503, limitStatus: 200, paidStatus: 200,
     cache: null, failNetwork: false, saveFails: false, persist: null, transcriptError: null, requests: [], search: new URLSearchParams(), user: null });
   vi.clearAllMocks();
   sessionStorage.clear();
@@ -106,7 +107,7 @@ beforeEach(() => {
       }],
     });
     if (url === '/api/transcript' && state.transcriptError) return Response.json(state.transcriptError.body, { status: state.transcriptError.status });
-    return Response.json({ transcript, topics: [], summaryContent: 'Summary', preview: 'Preview' }, { status: url === '/api/suggested-questions' ? 200 : state.paidStatus });
+    return Response.json({ transcript, topics: [], summaryContent: 'Summary', receipt: 'receipt', preview: 'Preview' }, { status: url === '/api/suggested-questions' ? 200 : state.paidStatus });
   }));
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -159,7 +160,6 @@ it('real miss stays passive; deliberate action reaches transcript and AI', async
 
 it('a summary made before highlights is saved once highlights create the row', async () => {
   state.cacheStatus = 200;
-  state.user = { id: 'user-1' };
   const saved: any[] = [];
   state.persist = async (_options, url, body) => {
     const rowExists = state.requests.includes('/api/video-analysis');
@@ -172,9 +172,9 @@ it('a summary made before highlights is saved once highlights create the row', a
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
   expect(saved).toEqual([]);
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
-  await waitFor(() => expect(saved.some(body => body.summary === 'Summary')).toBe(true));
+  await waitFor(() => expect(saved).toHaveLength(1));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
-  expect(saved.filter(body => body.summary)).toHaveLength(1);
+  expect(saved).toEqual([{ videoId: state.videoId, summary: 'Summary', receipt: 'receipt' }]);
 });
 
 it('cached missing summary stays public and passive until explicitly requested', async () => {
@@ -433,29 +433,6 @@ it('first delayed deliberate highlight click renews server-rejected stale intent
   expect(state.requests.filter(url => url === '/api/analysis-intents')).toHaveLength(1);
 });
 
-it('optional persistence has its own deadline and cannot hold primary highlights open', async () => {
-  vi.useFakeTimers(); state.cacheStatus = 200; state.cache = cached();
-  state.user = { id: 'viewer' };
-  let persistenceSignal!: AbortSignal;
-  state.persist = (options, _url, body) => {
-    if ((body as { suggestedQuestions?: string[] }).suggestedQuestions) persistenceSignal = options!.signal!;
-    return new Promise(() => {});
-  };
-  const original = vi.mocked(fetch).getMockImplementation()!;
-  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/suggested-questions'
-    ? Response.json({ questions: ['What did the speaker conclude?'] }) : original(input, init));
-  render(<AnalyzePage />);
-  await act(async () => {});
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate highlights' })); });
-  expect(persistenceSignal).toBeDefined();
-  expect(persistenceSignal.aborted).toBe(false);
-  expect(state.paid).toHaveBeenCalledWith('/api/video-analysis');
-  expect((screen.getByRole('button', { name: 'Generate highlights' }) as HTMLButtonElement).disabled).toBe(false);
-  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-  expect(persistenceSignal.aborted).toBe(true);
-  expect(screen.queryByRole('heading', { name: 'Service temporarily unavailable' })).toBeNull();
-});
-
 it('slow AI generation is awaited past 60 seconds', async () => {
   vi.useFakeTimers(); state.cacheStatus = 200; state.cache = cached(null);
   const originalFetch = vi.mocked(fetch).getMockImplementation()!;
@@ -651,7 +628,7 @@ it.each([
   const view = render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
   await screen.findByRole('heading', { name: heading });
-  expect(screen.getByText(/No Longcut video allowance was used/)).toBeTruthy();
+  expect(screen.getByText(/didn't use up one of your videos/)).toBeTruthy();
   if (status === 429) expect(screen.getByText(/Try again after/)).toBeTruthy();
   expect(state.paid.mock.calls).toEqual([['/api/transcript']]);
   view.rerender(<AnalyzePage />);
@@ -951,12 +928,10 @@ it('accepts a draft only once during a pending save and unlocks it on failure', 
   expect(editor.value).toBe(savedNote.text);
 });
 
-it('asks for questions once highlights are saved, without the finished flow, and saves them', async () => {
+it('asks for questions once highlights are saved, without the finished flow', async () => {
   state.cacheStatus = 200;
   const questions = Promise.withResolvers<Response>();
   const highlights = Promise.withResolvers<Response>();
-  const save = vi.fn(async () => Response.json({ success: true }));
-  state.persist = save;
   const original = vi.mocked(fetch).getMockImplementation()!;
   let asked: RequestInit | undefined;
   vi.mocked(fetch).mockImplementation((input, init) => {
@@ -966,7 +941,7 @@ it('asks for questions once highlights are saved, without the finished flow, and
     if (input === '/api/video-analysis') return highlights.promise;
     return original(input, init);
   });
-  const view = render(<AnalyzePage />);
+  render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
   expect(asked).toBeUndefined();
@@ -977,12 +952,6 @@ it('asks for questions once highlights are saved, without the finished flow, and
   expect(JSON.parse(String(asked?.body))).toMatchObject({ videoId: state.videoId, topics: [{ title: 'Conclusion' }] });
   await act(async () => questions.resolve(Response.json({ questions: ['What did the speaker conclude?'] })));
   await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('What did the speaker conclude?'));
-  expect(save).not.toHaveBeenCalled();
-  state.user = { id: 'viewer' };
-  view.rerender(<AnalyzePage />);
-  await waitFor(() => expect(save).toHaveBeenCalled());
-  expect(save).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    '/api/update-video-analysis', { videoId: state.videoId, suggestedQuestions: ['What did the speaker conclude?'] });
 });
 
 it.each([['Late summary', 1], [null, 0]])('the takeaways button waits for the running summary (%s)', async (summaryContent, shown) => {
@@ -1011,27 +980,6 @@ it('generates the missing summary of a counted video when no allowance is left',
   await waitFor(() => expect(state.paid.mock.calls).toEqual([['/api/generate-summary']]));
 });
 
-it.each([
-  ['all stock', ['What evidence backs the main claim?', 'How do the key steps connect?'], []],
-  ['partly stock', ['What did the speaker conclude?', 'How do the key steps connect?'], ['What did the speaker conclude?']],
-])('shows but never saves stock questions (%s)', async (_, questions, own) => {
-  Object.assign(state, { cacheStatus: 200, user: { id: 'viewer' } });
-  const saved: unknown[] = [];
-  state.persist = async (_options, _url, body) => {
-    if (body.suggestedQuestions) saved.push(body.suggestedQuestions);
-    return Response.json({});
-  };
-  const original = vi.mocked(fetch).getMockImplementation()!;
-  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/suggested-questions'
-    ? Response.json({ questions }) : original(input, init));
-  render(<AnalyzePage />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
-  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe(questions.join('|')));
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
-  expect(saved).toEqual(own.length ? [own] : []);
-});
-
 it('reuses questions another viewer already saved', async () => {
   state.cacheStatus = 200;
   const original = vi.mocked(fetch).getMockImplementation()!;
@@ -1046,15 +994,27 @@ it('reuses questions another viewer already saved', async () => {
   expect(state.paid).not.toHaveBeenCalledWith('/api/suggested-questions');
 });
 
-it.each([['en', 'English'], ['fr', 'French']])('retains the requested %s track after an acquisition failure', async (code, name) => {
+it.each([['en', 'English'], ['fr', 'French']])('goes back to the video when the %s track cannot be fetched, and can ask again', async (code, name) => {
   state.cacheStatus = 200;
   state.cache = { ...cached(), videoInfo: { ...cached().videoInfo, language: 'es', availableLanguages: ['es', 'en', 'fr'] } };
   state.transcriptError = { status: 404, body: { code: 'TRANSCRIPT_UNAVAILABLE' } };
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    // Slow enough for the page to redraw while it waits.
+    if (input === '/api/transcript') await new Promise(resolve => setTimeout(resolve, 20));
+    return original(input, init);
+  });
   render(<AnalyzePage />);
+  const workspace = await screen.findByText('Transcript workspace');
   fireEvent.click(await screen.findByRole('button', { name: name + ' track' }));
-  await screen.findByRole('heading', { name: 'Captions unavailable' });
+  await waitFor(() => expect(state.reportError).toHaveBeenCalledWith(`Couldn't switch to ${name}`, expect.anything()));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  // The same element: the chat inside it was never cleared.
+  expect(workspace.isConnected).toBe(true);
+  expect(screen.getByTestId('cached-language').textContent).toBe('es');
   state.transcriptError = null;
-  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  fireEvent.click(screen.getByRole('button', { name: name + ' track' }));
+  await waitFor(() => expect(state.requests.filter(path => path === '/api/transcript')).toHaveLength(2));
   await screen.findByText('Transcript workspace');
   const attempts = vi.mocked(fetch).mock.calls.filter(([path]) => path === '/api/transcript');
   expect(attempts.map(([, init]) => JSON.parse(String(init?.body)).lang)).toEqual([code, code]);
@@ -1126,7 +1086,7 @@ it('validates the same fallback video data for summary and highlights if metadat
   const sent = (path: string) => JSON.parse(String(vi.mocked(fetch).mock.calls.find(([url]) => url === path)?.[1]?.body));
   const { videoAnalysisRequestSchema } = await import('@/lib/validation');
   const input = sent('/api/video-analysis');
-  expect(input.videoInfo).toMatchObject({ language: 'es', duration: 0, title: 'YouTube Video' });
+  expect(input.videoInfo).toMatchObject({ language: 'es', duration: 10, title: 'YouTube Video' });
   expect(videoAnalysisRequestSchema.safeParse(input).success).toBe(true);
   expect(sent('/api/generate-summary').videoInfo).toEqual(input.videoInfo);
 });
@@ -1189,16 +1149,211 @@ it('shows a retryable highlight error after its deadline', async () => {
   expect(generate.hasAttribute('disabled')).toBe(false);
 });
 
-it('reuses a newly saved non-English track on retry', async () => {
+it('reuses a newly saved non-English track on a second try', async () => {
   state.cacheStatus = 200;
   const track = (language: string) => ({ ...cached(), videoInfo: { ...cached().videoInfo, language, availableLanguages: ['es', 'fr'] } });
   state.cache = track('es');
   state.transcriptError = { status: 404, body: { code: 'TRANSCRIPT_UNAVAILABLE' } };
   render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'French track' }));
-  await screen.findByRole('heading', { name: 'Captions unavailable' });
+  await waitFor(() => expect(state.reportError).toHaveBeenCalled());
   state.cache = track('fr');
-  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'French track' }));
   await waitFor(() => expect(screen.getByTestId('cached-language').textContent).toBe('fr'));
   expect(state.requests.filter(path => path === '/api/transcript')).toHaveLength(1);
+});
+
+it.each([[754, 754], [undefined, 10]])('uses the length found with the captions, else the last caption (%s)', async (videoDuration, expected) => {
+  state.cacheStatus = 200;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (input === '/api/video-info') return Response.json({ title: 'Test video', duration: 0 });
+    if (input === '/api/transcript') return Response.json({ transcript, language: 'en', videoDuration });
+    return original(input, init);
+  });
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(state.paid).toHaveBeenCalledWith('/api/video-analysis'));
+  const request = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/video-analysis')!;
+  expect(JSON.parse(String(request[1]?.body)).videoInfo.duration).toBe(expected);
+});
+
+it('keeps captions and the summary when a guest signs in before making highlights', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const updates: any[] = [];
+  Object.assign(state, { cacheStatus: 200, persist: async (_options: unknown, _url: string, body: any) => { updates.push(body); return Response.json({}); } });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/link-video'
+    ? Response.json({ success: true, videoDbId: 'row' }) : original(input, options));
+  const view = render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  await screen.findByText('Transcript workspace');
+  state.user = { id: 'viewer' };
+  view.rerender(<AnalyzePage />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByText('Transcript workspace')).toBeTruthy();
+  const summary = { videoId: state.videoId, summary: 'Summary', receipt: 'receipt' };
+  expect(updates).toEqual([summary]);
+
+  // Google leaves the page. The saved video then opens with the same summary, without another AI request.
+  cleanup();
+  vi.useRealTimers();
+  state.paid.mockClear();
+  updates.length = 0;
+  state.cache = { ...cached(null), topics: null };
+  render(<AnalyzePage />);
+  await screen.findByText('Transcript workspace');
+  await waitFor(() => expect(updates).toEqual([summary]));
+  expect(state.paid).not.toHaveBeenCalledWith('/api/generate-summary');
+});
+
+it('keeps the video, captions and chat on screen when a caption language is refused', async () => {
+  Object.assign(state, { cacheStatus: 200, realTabs: false });
+  state.cache = { ...cached(), videoInfo: { ...cached().videoInfo, language: 'es', availableLanguages: ['es', 'fr'] } };
+  render(<AnalyzePage />);
+  const workspace = await screen.findByText('Transcript workspace');
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/analysis-intents'
+    ? Response.json({ error: 'You have used all 3 videos.' }, { status: 403 }) : original(input, options));
+  fireEvent.click(screen.getByRole('button', { name: 'French track' }));
+  await waitFor(() => expect(state.reportError).toHaveBeenCalledWith("Couldn't switch to French", { description: 'You have used all 3 videos.' }));
+  // The same element: nothing was cleared, even for a moment.
+  expect(workspace.isConnected).toBe(true);
+  expect(state.paid).not.toHaveBeenCalled();
+  // Captions that are already saved need no allowance.
+  state.cache = { ...state.cache, videoInfo: { ...state.cache.videoInfo, language: 'fr' } };
+  fireEvent.click(screen.getByRole('button', { name: 'French track' }));
+  await waitFor(() => expect(screen.getByTestId('cached-language').textContent).toBe('fr'));
+});
+
+it('offers no retry for highlights that need other captions', async () => {
+  Object.assign(state, { cacheStatus: 200, cache: cached() });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/video-analysis'
+    ? Response.json({ code: 'CAPTIONS_DIFFER', error: 'Switch back to Spanish.' }, { status: 409 }) : original(input, options));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(screen.getByTestId('highlight-error').textContent).toContain('Switch back to Spanish.'));
+  expect(screen.getByTestId('can-generate').textContent).toBe('false');
+});
+
+it('keeps the conversation through one 503, and Try again lets it go on', async () => {
+  Object.assign(state, { cacheStatus: 200, cache: cached(), realTabs: true });
+  Element.prototype.scrollTo = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let status = 200;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/chat'
+    ? Response.json(status === 200 ? { content: 'An answer' } : { error: 'x' }, { status }) : original(input, options));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Chat' }));
+  const ask = (question: string) => {
+    const box = screen.getByPlaceholderText('Ask about the video...');
+    fireEvent.change(box, { target: { value: question } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+  };
+  ask('First question');
+  await screen.findByText('An answer');
+  status = 503;
+  ask('Second question');
+  await screen.findByRole('heading', { name: 'Service temporarily unavailable' });
+  expect(screen.getByText('First question')).toBeTruthy();
+  expect(screen.getByText('An answer')).toBeTruthy();
+  status = 200;
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Service temporarily unavailable' })).toBeNull());
+  expect(screen.getByText('First question')).toBeTruthy();
+  // Chat was already trying the second question again.
+  await waitFor(() => expect(screen.getAllByText('An answer')).toHaveLength(2), { timeout: 6000 });
+});
+
+it.each([['fr', 0], ['en', 1]])('shows a kept summary only with captions in its language (video opens in %s)', async (language, shown) => {
+  sessionStorage.setItem('analysis-intent:abcdefghijk', 'authorized');
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/transcript'
+    ? Response.json({ transcript, language: 'en' }) : original(input, options));
+  Object.assign(state, { cacheStatus: 200 });
+  render(<AnalyzePage />);
+  await waitFor(() => expect(state.paid).toHaveBeenCalledWith('/api/generate-summary'));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  cleanup();
+  // Sign-in left the page. The video it saved opens now.
+  const updates: any[] = [];
+  Object.assign(state, { persist: async (_options: unknown, _url: string, body: any) => { updates.push(body); return Response.json({}); },
+    cache: { ...cached(null), topics: null, videoInfo: { ...cached().videoInfo, language } } });
+  render(<AnalyzePage />);
+  await screen.findByText('Transcript workspace');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(updates).toHaveLength(shown);
+  expect(screen.queryAllByRole('button', { name: 'Generate missing summary' })).toHaveLength(1 - shown);
+});
+
+it('says why captions in another language get no summary', async () => {
+  Object.assign(state, { cacheStatus: 200, cache: { ...cached(), videoInfo: { ...cached().videoInfo, language: 'es', availableLanguages: ['es', 'fr'] } } });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/generate-summary'
+    ? Response.json({ error: 'It counts as a new one.' }, { status: 403 }) : original(input, options));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'French track' }));
+  await waitFor(() => expect(state.reportError).toHaveBeenCalledWith('No summary for these captions', { description: 'It counts as a new one.' }));
+  expect(screen.getByText('Transcript workspace')).toBeTruthy();
+});
+
+it('sends the caption receipt with the summary and highlight requests', async () => {
+  state.cacheStatus = 200;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/transcript'
+    ? Response.json({ transcript, language: 'en', captionReceipt: 'signed' }) : original(input, init));
+  render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  await waitFor(() => expect(state.paid).toHaveBeenCalledWith('/api/video-analysis'));
+  for (const path of ['/api/generate-summary', '/api/video-analysis']) {
+    const [, init] = vi.mocked(fetch).mock.calls.find(([url]) => url === path)!;
+    expect(JSON.parse(String(init?.body)).videoInfo.captionReceipt).toBe('signed');
+  }
+});
+
+it('saves a kept summary only after highlights being written, which a failed save would stop', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const updates: unknown[] = [];
+  Object.assign(state, { cacheStatus: 200, persist: async (_options: unknown, _url: string, body: unknown) => { updates.push(body); return Response.json({}, { status: 500 }); } });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: () => void;
+  let highlights: AbortSignal | null | undefined;
+  vi.mocked(fetch).mockImplementation(async (input, options) => {
+    if (input === '/api/link-video') return Response.json({ success: true, videoDbId: 'row' });
+    if (input === '/api/video-analysis') {
+      highlights = options?.signal;
+      await new Promise<void>(resolve => { finish = resolve; });
+    }
+    return original(input, options);
+  });
+  const view = render(<AnalyzePage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
+  state.user = { id: 'viewer' };
+  view.rerender(<AnalyzePage />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(highlights?.aborted).toBe(false);
+  expect(updates).toEqual([]);
+  await act(async () => { finish(); await vi.advanceTimersByTimeAsync(100); });
+  expect(updates).toHaveLength(1);
+  vi.useRealTimers();
+});
+
+it.each([['a session that was still loading', true, 0], ['a guest who signs in', false, 1]])('saves an opened video only for a sign-in: %s', async (_, loadingUser, saves) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  Object.assign(state, { cacheStatus: 200, loadingUser });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/link-video'
+    ? (state.requests.push('/api/link-video'), Response.json({ success: true, videoDbId: 'row' })) : original(input, options));
+  const view = render(<AnalyzePage />);
+  await screen.findByRole('button', { name: 'Analyze video' });
+  Object.assign(state, { loadingUser: false, user: { id: 'viewer' } });
+  view.rerender(<AnalyzePage />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(state.requests.filter(path => path === '/api/link-video')).toHaveLength(saves);
+  vi.useRealTimers();
 });

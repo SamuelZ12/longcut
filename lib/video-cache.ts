@@ -3,8 +3,8 @@ import { createServiceRoleClient } from './supabase/admin';
 import { checked } from './supabase/result';
 import { buildVideoSlug, workspacePath } from './utils';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { ensureMergedFormat } from './transcript-sentence-merger';
-import { isFiller } from './topic-utils';
+import { ensureMergedFormat, withoutOverlaps } from './transcript-sentence-merger';
+import { clipsWithinCaptions, isFiller, normalizeTranscript, sameCaptions } from './topic-utils';
 import type { Topic, TranscriptSegment } from './types';
 
 interface AnalysisRow {
@@ -42,13 +42,18 @@ export async function findAnalysis(client: SupabaseClient, value: string, column
 
 export function cachedAnalysis(row: AnalysisRow) {
   // Existing highlight coordinates refer to the stored rows and their character offsets.
-  const topics = row.topics && listOrEmpty(row.topics).filter(topic => topic && typeof topic === 'object' && !Array.isArray(topic));
+  let topics = row.topics && listOrEmpty(row.topics).filter(topic => topic && typeof topic === 'object' && !Array.isArray(topic));
   const indexed = topics?.some(topic => listOrEmpty(topic.segments).some(segment =>
     segment?.startSegmentIdx !== undefined && segment.startSegmentIdx !== null &&
     segment.endSegmentIdx !== undefined && segment.endSegmentIdx !== null));
-  const transcript = indexed
-    ? listOrEmpty(row.transcript).map(caption => ({ ...caption, start: Number(caption?.start), duration: Number(caption?.duration) }))
-    : ensureMergedFormat(row.transcript);
+  let transcript: TranscriptSegment[];
+  if (topics && indexed) {
+    const saved = listOrEmpty(row.transcript).map(caption => ({ ...caption, start: Number(caption?.start), duration: Number(caption?.duration) }));
+    transcript = withoutOverlaps(saved);
+    topics = clipsWithinCaptions(topics, saved, transcript);
+  } else {
+    transcript = ensureMergedFormat(row.transcript);
+  }
   return {
     cached: true,
     videoDbId: row.id,
@@ -62,6 +67,15 @@ export function cachedAnalysis(row: AnalysisRow) {
   };
 }
 
+/** The forms a video's captions can have on screen: as read back, and as they were when the video was saved. */
+export function savedCaptions(row: AnalysisRow) {
+  return [cachedAnalysis(row).transcript, withoutOverlaps(normalizeTranscript(row.transcript))];
+}
+
+export function usesCaptions(row: AnalysisRow, captions: TranscriptSegment[]) {
+  return savedCaptions(row).some(saved => sameCaptions(captions, saved));
+}
+
 // Who created a video is an account ID, which only the server may read.
 export async function createdVideo(videoId: string, userId: string) {
   const { data, error } = await createServiceRoleClient().from('video_analyses')
@@ -73,6 +87,14 @@ export async function createdVideo(videoId: string, userId: string) {
 export async function findVideoId(client: SupabaseClient, youtubeId: string) {
   const result = await client.from('video_analyses').select('id').eq('youtube_id', youtubeId).maybeSingle<{ id: string }>();
   return checked(result, 'video-cache').data?.id;
+}
+
+/** Whether a video is saved, and whether it has highlights yet. */
+export async function findVideoProgress(client: SupabaseClient, youtubeId: string) {
+  const result = await client.from('video_analyses').select('id,highlight:topics->0->>title').eq('youtube_id', youtubeId)
+    .maybeSingle<{ highlight: string | null }>();
+  const row = checked(result, 'video-cache').data;
+  return row && { analyzed: row.highlight !== null };
 }
 
 export async function findVideoLink(client: SupabaseClient, userId: string, videoId: string) {
@@ -109,7 +131,7 @@ function sitemapFilter(slug: string) {
 
 export async function sitemapCount(client: SupabaseClient, first: string, last: string) {
   const { count } = checked(await withOptionalSlug(slug => client.from('video_analyses')
-    .select('id', { count: 'exact' }).or(sitemapFilter(slug))
+    .select('id', { count: 'exact' }).or(sitemapFilter(slug)).not('topics', 'is', null)
     .gte('id', first).lte('id', last).limit(1)));
   if (count === null || !Number.isInteger(count)) throw new Error('Missing sitemap row count');
   return count;
@@ -119,7 +141,7 @@ export function sitemapVideos(client: SupabaseClient, first: string, last: strin
   type Row = Pick<AnalysisRow, 'title' | 'youtube_id' | 'slug' | 'updated_at'>;
   return withOptionalSlug(slug => client.from('video_analyses')
     .select(`${slug}updated_at,youtube_id,title`, { count: 'exact' })
-    .or(sitemapFilter(slug)).gte('id', first).lte('id', last).order('id').limit(sitemapLimit)
+    .or(sitemapFilter(slug)).not('topics', 'is', null).gte('id', first).lte('id', last).order('id').limit(sitemapLimit)
     .overrideTypes<Row[], { merge: false }>());
 }
 

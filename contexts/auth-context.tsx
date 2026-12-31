@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import type { User } from '@supabase/supabase-js'
+import { isAuthRetryableFetchError, type User } from '@supabase/supabase-js'
 import { toast } from 'sonner'
 import { clearCSRFToken } from '@/lib/csrf-client'
 
@@ -38,7 +38,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (refresh !== revision) return
         if (error) {
           console.warn('Session refresh failed on tab return:', error.message)
-          setUser(null)
+          // A dropped connection is not a sign-out.
+          if (!isAuthRetryableFetchError(error)) setUser(null)
         } else setUser(session?.user ?? null)
       } catch (error) {
         console.error('Unexpected error refreshing session:', error)

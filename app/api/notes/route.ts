@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { checked } from '@/lib/supabase/result';
 import { type Viewer } from '@/lib/security-middleware';
 import { noteDeleteSchema, noteInsertSchema } from '@/lib/validation';
+import { linkVideo } from '@/lib/video-cache';
+import { saveVideoWithoutHighlights } from '@/lib/video-save-utils';
 import { mapNote, noteRoute } from './note';
 
 const query = z.object({
@@ -34,8 +36,15 @@ export const POST = noteRoute('save note', async (req, { supabase, user }) => {
   const note = noteInsertSchema.parse(await requestFields(req));
   // A CSRF refresh can delay submission until after the browser changes accounts.
   if (note.expectedUserId !== undefined && note.expectedUserId !== user.id) return apiError(409, 'Account changed');
-  const videoId = await resolveVideoId(supabase, note);
-  if (!videoId) return apiError(404, 'Video not found');
+  let videoId = await resolveVideoId(supabase, note);
+  if (!videoId) {
+    // The first note on a new video saves the video too.
+    const saved = await saveVideoWithoutHighlights(note.youtubeId);
+    if (saved.limited) return saved.limited;
+    videoId = saved.id;
+    if (!videoId) return apiError(502, "LongCut couldn't save this video, and a note needs its video. Try again in a few minutes.");
+    checked(await linkVideo(supabase, user.id, videoId));
+  }
   const { data } = checked(await supabase.from('user_notes').insert({
     user_id: user.id, video_id: videoId, source: note.source, source_id: note.sourceId || null,
     note_text: note.text, metadata: note.metadata || {},

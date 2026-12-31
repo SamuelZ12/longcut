@@ -11,6 +11,16 @@ export function sameCaptions(active: TranscriptSegment[], saved: TranscriptSegme
     text === saved[i]?.text && start === Number(saved[i].start) && duration === Number(saved[i].duration));
 }
 
+export const MAX_VIDEO_SECONDS = 24 * 60 * 60;
+
+/** The length of the video, or where its last caption ends if no source gave one. */
+export function videoLength(seconds: unknown, transcript: TranscriptSegment[]) {
+  const known = Math.round(Number(seconds));
+  const length = known > 0 ? known
+    : Math.ceil(transcript.reduce((end, row) => Math.max(end, Number(row.start) + Number(row.duration) || 0), 0));
+  return Math.min(length, MAX_VIDEO_SECONDS);
+}
+
 // When no model returned highlights, placeholders were saved instead: "Highlights from 00:05-09:09" until 2026-12-31,
 // and "Part 1" or "Full Video" until April 2026. A later video can really have parts.
 const firstRealParts = Date.parse('2026-04-02');
@@ -55,6 +65,28 @@ function normalizeSegments(segments: TopicSegment[]): TopicSegment[] {
     startCharOffset: finiteNumber(row.startCharOffset),
     endCharOffset: finiteNumber(row.endCharOffset),
   }));
+}
+
+// Highlights saved before captions ended at the next line run past their quote. Move each saved clip edge
+// by as much as its caption shrank.
+export function clipsWithinCaptions(topics: Topic[], saved: TranscriptSegment[], captions: TranscriptSegment[]): Topic[] {
+  function moved(time: number, index?: number, offset?: number) {
+    const before = saved[index ?? -1];
+    const after = captions[index ?? -1];
+    const place = before && time - before.start;
+    if (!before || !after || before.duration <= after.duration || place < 0 || place > before.duration + 0.01) return time;
+    // An offset inside the caption was turned into a time by its share of the text.
+    const inside = !!offset && offset < after.text.length;
+    return after.start + (inside ? place * after.duration / before.duration : Math.min(place, after.duration));
+  }
+  return topics.map(topic => Array.isArray(topic.segments) ? {
+    ...topic, segments: topic.segments.map(segment => {
+      if (!segment) return segment;
+      const start = moved(Number(segment.start), segment.startSegmentIdx, segment.startCharOffset);
+      const end = moved(Number(segment.end), segment.endSegmentIdx, segment.endCharOffset);
+      return end > start ? { ...segment, start, end } : segment;
+    }),
+  } : topic);
 }
 
 function timeAt({ text, start, duration }: TranscriptSegment, offset: number) {

@@ -2,7 +2,8 @@ import { setImmediate as realSetImmediate } from 'node:timers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
-const mocks = vi.hoisted(() => ({ rpc: vi.fn() }));
+const mocks = vi.hoisted(() => ({ rpc: vi.fn(), after: vi.fn() }));
+vi.mock('next/server', async original => ({ ...await original<typeof import('next/server')>(), after: mocks.after }));
 vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ rpc: mocks.rpc }) }));
 // Node's promise timers bypass Vitest's clock. Preserve cancellable delay semantics
 // while scheduling through the fakeable global timer; leave cache logic untouched.
@@ -173,13 +174,47 @@ describe('reuseTranscript deadlines and cancellation', () => {
     expect(named('finish')).toHaveLength(1);
   });
 
-  it.each([false, true])('cancelled leader has independent 5s finish cleanup (possibly dispatched=%s)', async dispatched => {
+  it('finishes and shares paid captions after their viewer leaves', async () => {
+    installRpc(call => ({ data: call.name.endsWith('acquire') ? leader : true }));
+    const controller = new AbortController();
+    let signal: AbortSignal | undefined;
+    const runFresh = vi.fn(async (work?: AbortSignal) => {
+      await assertTranscriptCacheOwner(true);
+      signal = work;
+      return new Promise<NextResponse>(resolve => { setTimeout(() => resolve(NextResponse.json(payload())), 5000); });
+    });
+    mocks.after.mockReset();
+    observe(reuseTranscript(request({}, controller.signal), runFresh));
+    await flush(); controller.abort(); await flush();
+    // Cloudflare keeps only this promise alive now, so it must last until the captions are shared.
+    const alive = observe(mocks.after.mock.calls[0][0]);
+    expect(signal?.aborted).toBe(false);
+    await flush();
+    expect([alive.settled, named('finish').length]).toEqual([false, 0]);
+    await advance(5000);
+    expect(alive.settled).toBe(true);
+    expect(named('finish')[0].args).toMatchObject({ p_payload: { transcript: payload().transcript }, p_uncertain: false });
+    expect(runFresh).toHaveBeenCalledOnce();
+  });
+
+  it('still holds paid captions whose outcome stays unknown after their viewer leaves', async () => {
+    installRpc(call => ({ data: call.name.endsWith('acquire') ? leader : true }));
+    const controller = new AbortController();
+    const result = observe(reuseTranscript(request({}, controller.signal), async () => {
+      await assertTranscriptCacheOwner(true);
+      return new Promise<NextResponse>(() => {});
+    }));
+    await flush(); controller.abort(); await advance(45_000);
+    expect(named('finish')[0].args).toMatchObject({ p_payload: null, p_uncertain: true });
+    unavailable(result);
+  });
+
+  it('cancelled leader has independent 5s finish cleanup before dispatch', async () => {
     installRpc(call => ({ data: call.name.endsWith('acquire') ? leader : true,
       delay: call.name.endsWith('finish') ? Infinity : 0 }));
     const controller = new AbortController();
     let ready = false;
     const runFresh = vi.fn(async () => {
-      if (dispatched) await assertTranscriptCacheOwner(true);
       ready = true;
       return new Promise<NextResponse>(() => {});
     });
@@ -187,9 +222,9 @@ describe('reuseTranscript deadlines and cancellation', () => {
     await flush(); expect(ready).toBe(true);
     controller.abort(); await flush();
     const finish = named('finish')[0];
-    expect(finish.args).toMatchObject({ p_owner: owner, p_payload: null, p_uncertain: dispatched });
+    expect(finish.args).toMatchObject({ p_owner: owner, p_payload: null, p_uncertain: false });
     expect(finish.signal?.aborted).toBe(false);
-    expect(named('assert_owner')).toHaveLength(dispatched ? 1 : 0);
+    expect(named('assert_owner')).toHaveLength(0);
     await advance(4999); expect(result.settled).toBe(false);
     await advance(1); unavailable(result);
     expect(finish.aborted! - finish.started).toBe(5000);

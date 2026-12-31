@@ -8,7 +8,7 @@ const props = {
   videoId: 'abcdefghijk', transcript: [{ text: 'These words', start: 20, duration: 4 }],
   selectedTopic: null, topics: [], onTimestampClick: vi.fn(),
   onTakeNoteFromSelection: vi.fn(), onSaveEditingNote: vi.fn(), onDeleteNote: vi.fn(),
-  paidFetch, showChatTab: true, paidWorkUnavailable: false,
+  paidFetch, showChatTab: true,
 };
 
 beforeEach(() => {

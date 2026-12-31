@@ -1,4 +1,6 @@
-import { sameCaptions } from '@/lib/topic-utils';
+import { CAPTIONS_DIFFER, NO_CREDITS_USED_MESSAGE } from '@/lib/no-credits-message';
+import { getLanguageName } from '@/lib/language-utils';
+import { sameCaptions, videoLength } from '@/lib/topic-utils';
 import { lastPaidFor } from '@/lib/paid-video';
 import { requestUser } from '@/lib/request-identity';
 import { NextRequest, NextResponse } from 'next/server';
@@ -13,10 +15,11 @@ import { generateTopicsFromTranscript, generateThemesFromTranscript } from '@/li
 import { hasUnlimitedVideoAllowance } from '@/lib/access-control';
 import { canGenerateVideo, consumeVideoCreditAtomic, type GenerationDecision } from '@/lib/subscription-manager';
 import { limitMessage } from '@/lib/limit-message';
-import { NO_CREDITS_USED_MESSAGE } from '@/lib/no-credits-message';
 import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAccessState } from '@/lib/guest-usage';
-import { saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
-import { cachedAnalysis, findAnalysis, linkVideo } from '@/lib/video-cache';
+import { claimVideo, lookUpVideoInfo, nameVideo, saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
+import { serverCaptions } from '@/lib/server-captions';
+import { isPlaceholderTitle } from '@/lib/video-info-provider';
+import { cachedAnalysis, findAnalysis, linkVideo, usesCaptions } from '@/lib/video-cache';
 import { rethrowUnavailable, dependencyUnavailable } from '@/lib/dependency-unavailable';
 
 type Input = z.infer<typeof videoAnalysisRequestSchema>;
@@ -42,7 +45,12 @@ function denied({ reason, stats, warning, subscription }: Pick<GenerationDecisio
   });
 }
 
-const captionConflict = () => noCredits({ error: 'Failed to generate highlight reels. Please try again.' }, 409);
+// The shared highlights point into one set of captions. Asking again with another set can never work.
+function captionConflict(saved?: string | null, shown?: string | null) {
+  return noCredits({ code: CAPTIONS_DIFFER, error: saved && shown && saved !== shown
+    ? `Highlights for this video only work with its ${getLanguageName(saved)} captions. Switch back to ${getLanguageName(saved)} to see or make them.`
+    : 'This video was saved with different captions. Reload the page to see its highlights.' }, 409);
+}
 
 async function generate(input: Input, signal: AbortSignal, cached?: Cached) {
   const { theme, mode, excludeTopicKeys, includeCandidatePool } = input;
@@ -50,7 +58,7 @@ async function generate(input: Input, signal: AbortSignal, cached?: Cached) {
   let videoInfo: Partial<Input['videoInfo']> = input.videoInfo;
   // A cached theme may only use the server's transcript and metadata.
   if (cached) {
-    transcript = cached.transcript;
+    transcript = cachedAnalysis(cached).transcript;
     videoInfo = {
       title: cached.title, author: cached.author ?? undefined, duration: cached.duration,
       language: cached.language ?? undefined,
@@ -141,7 +149,7 @@ async function handler(req: NextRequest) {
       requireInitialAnalysisContext(cached.topics);
       const saved = cachedAnalysis(cached);
       if (!hasSavedHighlights(cached.topics) || !sameCaptions(transcript, saved.transcript)) {
-        return captionConflict();
+        return captionConflict(cached.language, videoInfo.language);
       }
       if (user) await required('analysis-save', () => linkVideo(client, user.id, cached.id));
       const response = await recordUsage(cached.id) ?? NextResponse.json({ ...saved, themes: [] });
@@ -150,36 +158,59 @@ async function handler(req: NextRequest) {
     }
 
     // Saving would replace the shared captions, so the first highlights must use them.
-    if (unfinished && !sameCaptions(transcript, cachedAnalysis(unfinished).transcript)) return captionConflict();
+    if (unfinished && !usesCaptions(unfinished, transcript)) return captionConflict(unfinished.language, videoInfo.language);
 
-    const { topics, candidates, modelUsed } = await generate(input, req.signal);
+    // Everyone reads what is saved here, so the captions and title come from this server, not from the request.
+    const captions = row && usesCaptions(row, transcript)
+      ? { transcript, language: row.language ?? undefined, availableLanguages: row.available_languages ?? undefined, duration: row.duration }
+      : await serverCaptions(videoId, transcript, videoInfo);
+    if (!captions) return noCredits({ error: "We couldn't confirm this video's captions. Reload the page, then try again." }, 409);
+    const { language, availableLanguages } = captions;
+    const duration = videoLength(captions.duration, transcript);
+    const unnamed = !row || isPlaceholderTitle(row.title);
+    let info = unnamed ? await lookUpVideoInfo(videoId)
+      : { title: row.title, author: row.author ?? undefined, thumbnail: row.thumbnail_url ?? undefined };
+    const source = { title: info.title, author: info.author, duration, language, availableLanguages };
+
+    const { topics, candidates, modelUsed } = await generate({ ...input, videoInfo: source }, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
     if (!topics.length) return noCredits({
       error: "We couldn't create highlight reels for this video. Nothing was saved. Wait a few minutes, then try again.",
     }, 502);
+    // YouTube may answer by now. Nothing asks again after this.
+    if (isPlaceholderTitle(info.title)) info = await lookUpVideoInfo(videoId);
+    const { title, author, thumbnail } = info;
+    const named = !isPlaceholderTitle(title);
     const saved = await saveVideoAnalysisWithRetry({
       fillerTitle: row?.filler,
-      youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
-      author: videoInfo.author || null, duration: videoInfo.duration, thumbnailUrl: videoInfo.thumbnail || null,
-      transcript, topics, modelUsed, language: unfinished?.language || videoInfo.language || null,
-      availableLanguages: unfinished?.available_languages || videoInfo.availableLanguages || null,
+      youtubeId: videoId, userId: user?.id || null, title, author: author || null, duration, thumbnailUrl: thumbnail || null,
+      transcript, topics, modelUsed, language: language || null, availableLanguages: availableLanguages || null,
     });
     if (!saved.success) throw dependencyUnavailable('analysis-save');
     const videoDbId = saved.videoId;
     const rejection = await recordUsage(videoDbId);
     if (rejection) return rejection;
+    // A first note can save the video at any time until now, without an owner and perhaps without its title.
+    // The highlights are saved and paid for, so neither of these may fail the request.
+    const finishing = [
+      user && (!row || unfinished) && claimVideo(videoDbId, user.id, topics[0].title),
+      unnamed && named && nameVideo(videoDbId, row?.title ?? 'YouTube Video', { title, author, thumbnail }),
+    ];
+    for (const result of await Promise.allSettled(finishing)) {
+      if (result.status === 'rejected') console.error('Video details not saved');
+    }
     if (guest) await recordGuestUsage(guest);
 
     let themes: string[] = [];
     try {
-      themes = await initialThemeDiscovery(() => generateThemesFromTranscript(transcript, videoInfo, undefined, videoInfo.language));
+      themes = await initialThemeDiscovery(() => generateThemesFromTranscript(transcript, source, undefined, language));
     } catch (error) {
       rethrowUnavailable(error);
       console.error('Error generating themes');
     }
     const response = NextResponse.json({
       topics, themes, cached: false, topicCandidates: input.includeCandidatePool ? candidates ?? [] : undefined,
-      modelUsed, videoDbId,
+      modelUsed, videoDbId, videoInfo: named ? { title, author, thumbnail } : undefined,
     });
     setGuestCookies(response, guest, { markUsed: true });
     return response;
