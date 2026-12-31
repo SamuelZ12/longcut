@@ -2,16 +2,21 @@ import { createClient } from '@supabase/supabase-js';
 import { NextRequest } from 'next/server';
 import { expect, it, vi } from 'vitest';
 
-const sample = { youtube_id: 'zn2JNbZwf00', title: 'Sample Title', author: 'Channel Name', language: null };
+const sample = { youtube_id: 'zn2JNbZwf00', title: 'Sample Title', author: 'Channel Name', language: null, highlight: null };
 const filler = { ...sample, youtube_id: 'filler00000', title: 'Real title', language: 'en', highlight: 'Highlights from 00:00-05:00' };
 const oldest = { ...filler, highlight: 'Part 1', created_at: '2025-11-01T00:00:00Z' };
-const real = { youtube_id: '9jK-NcRmVcw', title: 'The Final Countdown', author: 'Europe', language: 'en' };
+const real = { ...sample, youtube_id: '9jK-NcRmVcw', title: 'The Final Countdown', author: 'Europe', language: 'en', highlight: 'A strong opening' };
+const videos = [sample, filler, oldest, real, filler].map((video, id) => ({ ...video, id: `${id}` }));
 
 const transport: typeof fetch = async (input, init) => {
   const params = new URL(String(input)).searchParams;
   const hidden = params.get('title')?.replace(/^neq\./, '');
-  const rows = [sample, filler, oldest, real, filler].filter(({ title }) => title !== hidden);
+  const rows = videos.filter(({ title }) => title !== hidden);
   if (init?.method === 'HEAD') return new Response(null, { headers: { 'content-range': `*/${rows.length}` } });
+  const readsHighlights = params.get('select')?.includes('topics');
+  // Sorting opens the highlights of every saved video, which runs past the database's time limit.
+  if (readsHighlights && params.has('order')) return Response.json({ code: '57014', message: 'statement timeout' }, { status: 500 });
+  if (readsHighlights) return Response.json(rows.filter(({ id }) => params.get('id')?.includes(id)).map(({ id, highlight }) => ({ id, title: highlight })));
   const start = Number(params.get('offset') ?? 0);
   return Response.json(rows.slice(start, start + Number(params.get('limit') ?? rows.length)));
 };

@@ -20,10 +20,18 @@ async function handler() {
       const start = attempt < 6 ? Math.floor(Math.random() * count) : 0;
       const size = attempt < 6 ? 5 : 40;
       const { data } = checked(await client.from("video_analyses")
-        .select("youtube_id,title,author,duration,thumbnail_url,slug,language,created_at,highlight:topics->0->>title")
+        .select("id,youtube_id,title,author,duration,thumbnail_url,slug,language,created_at")
         .not("topics", "is", null).neq("title", SAMPLE_TITLE).order("created_at", { ascending: false })
         .range(start, Math.min(count, start + size) - 1));
-      const video = data?.find(({ language, highlight, created_at }) => !isFillerTitle(highlight, created_at) && (!language || /^en(?:-|$)/.test(language)));
+      const english = data?.filter(({ language }) => !language || /^en(?:-|$)/.test(language)) ?? [];
+      if (!english.length) continue;
+      // Highlights are large. Reading them in the sorted query opens every saved video and times out.
+      const { data: highlights } = checked(await client.from("video_analyses")
+        .select("id,title:topics->0->>title").in("id", english.map(({ id }) => id)));
+      const video = english.find(({ id, created_at }) => {
+        const highlight = highlights?.find(row => row.id === id);
+        return highlight && !isFillerTitle(highlight.title, created_at);
+      });
       if (!video) continue;
       const { youtube_id, title, author, duration, thumbnail_url, slug } = video;
       return NextResponse.json({
