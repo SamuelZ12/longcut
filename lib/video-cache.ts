@@ -37,7 +37,7 @@ export async function findAnalysis(client: SupabaseClient, value: string, column
   if (column === 'slug' && result.error?.code === '42703') return null;
   const row: SavedAnalysis | null = checked(result, 'video-cache').data;
   // Filler counts as no highlights, so every reader offers to generate real ones.
-  return row?.topics && isFiller(row.topics) ? { ...row, topics: [], filler: row.topics[0].title } : row;
+  return row?.topics && isFiller(row.topics, row.created_at) ? { ...row, topics: [], filler: row.topics[0].title } : row;
 }
 
 export function cachedAnalysis(row: AnalysisRow) {
@@ -90,7 +90,7 @@ interface LibraryRow {
   id: string;
   accessed_at: string;
   is_favorite: boolean;
-  video: Pick<AnalysisRow, 'youtube_id' | 'title' | 'author' | 'duration' | 'thumbnail_url' | 'slug' | 'topics'>;
+  video: Pick<AnalysisRow, 'youtube_id' | 'title' | 'author' | 'duration' | 'thumbnail_url' | 'slug' | 'topics' | 'created_at'>;
 }
 
 // The initial schema has no slug column. Only retry an undefined-column error.
@@ -125,7 +125,7 @@ export function sitemapVideos(client: SupabaseClient, first: string, last: strin
 
 export async function libraryVideos(client: SupabaseClient, userId: string) {
   const { data } = checked(await withOptionalSlug(slug => client.from('user_videos')
-    .select(`id,accessed_at,is_favorite,video:video_analyses(youtube_id,title,author,duration,thumbnail_url,${slug}topics)`)
+    .select(`id,accessed_at,is_favorite,video:video_analyses(youtube_id,title,author,duration,thumbnail_url,${slug}topics,created_at)`)
     .eq('user_id', userId).order('accessed_at', { ascending: false })
     .overrideTypes<LibraryRow[], { merge: false }>()));
 
@@ -135,7 +135,7 @@ export async function libraryVideos(client: SupabaseClient, userId: string) {
     const slug = buildVideoSlug(title, youtube_id, video.slug);
     return {
       id, title, author, duration, accessedAt: accessed_at, favorite: is_favorite,
-      youtubeId: youtube_id, thumbnail: thumbnail_url, topicCount: isFiller(topics) ? 0 : topics?.length,
+      youtubeId: youtube_id, thumbnail: thumbnail_url, topicCount: isFiller(topics, video.created_at) ? 0 : topics?.length,
       href: workspacePath(youtube_id, slug),
     };
   });

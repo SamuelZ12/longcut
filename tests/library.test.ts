@@ -41,6 +41,11 @@ it('counts saved filler as no highlights', async () => {
   expect((await libraryVideos(client([{ ...saved, video }]), 'viewer'))[0].topicCount).toBe(0);
 });
 
+it.each([['2026-04-01T12:00:00Z', 0], ['2026-04-02T00:00:00Z', 1]])('reads a "Part 1" title by the age of the video (%s)', async (created_at, count) => {
+  const video = { ...saved.video, created_at, topics: [{ title: 'Part 1' }] };
+  expect((await libraryVideos(client([{ ...saved, video }]), 'viewer'))[0].topicCount).toBe(count);
+});
+
 it('handles two saves of the same video when both lookups saw a missing link', async () => {
   const links = new Set<string>();
   let lookups = 0;
