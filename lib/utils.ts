@@ -6,10 +6,11 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-const youtubeHost = /^(?:(?:www|m|music)\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be)$/;
+const youtubeHost = /^(?:(?:www|m|music|gaming|kids)\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be)$/;
+const googleHost = /^(?:www\.)?google\.(?:com?\.)?[a-z]{2,3}$/;
 
 // People paste links without https://. Anything else must be a real YouTube address, not text that contains one.
-export function extractVideoId(value: unknown): string | null {
+export function extractVideoId(value: unknown, follow = true): string | null {
   const text = stringValue(value)?.trim();
   if (!text) return null;
   const link = /^[a-z][a-z\d+.-]*:\/\//i.test(text) ? text : `https://${text}`;
@@ -17,7 +18,12 @@ export function extractVideoId(value: unknown): string | null {
   try { url = new URL(link); }
   catch { return null; }
   const { protocol, hostname, pathname, searchParams } = url;
-  if (!/^https?:$/.test(protocol) || !youtubeHost.test(hostname)) return null;
+  if (!/^https?:$/.test(protocol)) return null;
+  // A link copied from Google's results or from Gmail names the real address in its query.
+  if (googleHost.test(hostname) && pathname === '/url' && follow) {
+    return extractVideoId(searchParams.get('q') || searchParams.get('url'), false);
+  }
+  if (!youtubeHost.test(hostname)) return null;
   const path = hostname.endsWith('youtu.be') ? /^\/(?:live\/|shorts\/)?([^/]+)/ : /^\/(?:live|shorts|embed|e|v)\/([^/]+)/;
   const id = pathname.match(path)?.[1] ?? searchParams.get('v');
   return id?.match(/^[\w-]{11}(?![\w-])/)?.[0] ?? null;
