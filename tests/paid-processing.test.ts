@@ -1032,8 +1032,8 @@ describe('a video this person already paid for, with no allowance left', () => {
     ['its own captions', payload.transcript, saved, 200],
     ["another video's captions", [{ text: 'Something else.', start: 0, duration: 10 }], saved, 403],
     ['a deleted video', payload.transcript, null, 403],
-  ])('makes the missing summary only from the saved captions: %s', async (_, captions, row, status) => {
-    Object.assign(state, { counted: true, cache: row });
+  ])('makes the missing summary only from captions known to be its own: %s', async (_, captions, row, status) => {
+    Object.assign(state, { counted: true, cache: row, fetched: null });
     state.text.mockResolvedValue(takeaways);
     expect((await summary(request('generate-summary', { ...payload, transcript: captions }))).status).toBe(status);
     expect(state.text).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
@@ -1230,6 +1230,28 @@ describe('what the first highlights save for everyone', () => {
     const response = await generate({ transcript: [{ text: 'Una idea.', start: 0, duration: 10 }], videoInfo: { ...payload.videoInfo, language: 'es' } });
     expect(response.status).toBe(409);
     expect((await response.json()).error).toContain('only work with its English captions');
+  });
+});
+
+describe('a paid video past the limit, in another caption language', () => {
+  const spanish = [{ text: 'Una idea.', start: 0, duration: 10 }];
+  beforeEach(() => {
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-only');
+    Object.assign(state, { user: { id: 'user-1' }, used: 3, counted: true, fetched: null,
+      cache: { id: 'saved', youtube_id: payload.videoId, title: 'Test video', language: 'en', topics: [{ title: 'A highlight' }], transcript: payload.transcript } });
+    state.text.mockResolvedValue(JSON.stringify([0, 1, 2, 3].map(i => ({ label: `Idea ${i}`, insight: 'Details', timestamps: ['00:01'] }))));
+    state.upstream.mockImplementation(async () => Response.json({ content: [{ text: 'Una idea.', offset: 0, duration: 10_000 }], lang: 'es' }));
+  });
+  it('gets its summary, from captions this server gave out', async () => {
+    const { captionReceipt } = await (await transcript(request('transcript', { ...payload, lang: 'es' } as any))).json();
+    const videoInfo = { ...payload.videoInfo, language: 'es', captionReceipt };
+    expect((await summary(request('generate-summary', { ...payload, transcript: spanish, videoInfo }))).status).toBe(200);
+  });
+  it('says why captions from elsewhere get none', async () => {
+    const response = await summary(request('generate-summary', { ...payload, transcript: spanish }));
+    expect(response.status).toBe(403);
+    expect((await response.json()).error).toContain("couldn't confirm that these captions belong to this video");
+    expect(state.text).not.toHaveBeenCalled();
   });
 });
 

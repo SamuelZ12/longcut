@@ -10,6 +10,7 @@ import { transcriptEligibility } from '@/lib/transcript-spend';
 import { setGuestCookies } from '@/lib/guest-usage';
 import { DependencyUnavailableError, dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-unavailable';
 import { settleAfterDeparture } from '@/lib/after-departure';
+import { serverCaptions } from '@/lib/server-captions';
 import { awaitWithSignal } from '@/lib/promise-utils';
 import { isUuidV4 } from '@/lib/request-identity';
 import { isFiller, sameCaptions } from '@/lib/topic-utils';
@@ -56,9 +57,11 @@ function overAllowance({ message, resetAt }: { message: string; resetAt?: string
 }
 
 // Past the limit, a paid video ID must not carry another video's captions.
-async function hasOwnCaptions(videoId: string, transcript: unknown) {
+async function hasOwnCaptions(videoId: string, transcript: unknown, videoInfo: unknown) {
+  if (!hasCaptions(transcript)) return false;
   const row = await findAnalysis(await createClient(), videoId);
-  return !!row && hasCaptions(transcript) && sameCaptions(transcript, cachedAnalysis(row).transcript);
+  return (!!row && sameCaptions(transcript, cachedAnalysis(row).transcript))
+    || !!await serverCaptions(videoId, transcript, videoInfo ?? undefined);
 }
 
 export async function createInitialAnalysisFlow(videoId: unknown, signal?: AbortSignal): Promise<NextResponse> {
@@ -215,8 +218,9 @@ export function withInitialAnalysis(name: Exclude<Operation, 'themes'>,
         throw missingIntent();
       }
       const identity = await eligible(videoId);
-      if (identity.overLimit && name !== 'transcript' && !await hasOwnCaptions(videoId, body.transcript)) {
-        throw overAllowance(identity.overLimit);
+      if (identity.overLimit && name !== 'transcript' && !await hasOwnCaptions(videoId, body.transcript, body.videoInfo)) {
+        const { message, resetAt } = identity.overLimit;
+        throw overAllowance({ message: `We couldn't confirm that these captions belong to this video, so it counts as a new one. ${message}`, resetAt });
       }
       // Reuse avoids a fresh operation claim, but must still prove capability ownership
       // before touching shared coordination (a forged flow must not strand a lease).
