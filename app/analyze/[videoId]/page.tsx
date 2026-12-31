@@ -512,12 +512,13 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     setThemes(listOrEmpty(data.themes));
   }
 
-  function startQuestions(flow: AnalysisFlow) {
+  // The analysis flow closes with highlights. The saved video authorizes this request instead.
+  function startQuestions() {
     if (video.storedQuestions?.length || video.questions?.length) return;
     abortManager.current.background('suggested-questions', 60_000, async signal => {
       const request = paidFetch('/api/suggested-questions', postJson({
-        transcript, topics: [], videoTitle: videoInfo?.title, language: videoInfo?.language,
-      }, signal, flow));
+        videoId, transcript, topics: [], videoTitle: videoInfo?.title, language: videoInfo?.language,
+      }, signal));
       const response = await awaitWithSignal(request, signal);
       const data = response.ok && await awaitWithSignal(response.json(), signal).catch(() => null);
       signal.throwIfAborted();
@@ -528,7 +529,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     });
   }
 
-  // Questions and highlights start together. The update needs the saved row.
+  // The update needs the saved row.
   useEffect(() => {
     if (!userId || !highlightsSaved || !video.questions) return;
     const manager = abortManager.current;
@@ -558,10 +559,6 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       highlightHandoff.current = null;
       let flow = { videoId, flowId: handoff || await requestAnalysisIntent(videoId, signal) };
       signal.throwIfAborted();
-      // Free viewers have two concurrent slots. Do not crowd out the deliberate
-      // click while a summary is still pending.
-      const deferQuestions = summary === null;
-      if (!deferQuestions) startQuestions(flow);
       const generate = (flow: AnalysisFlow) => paidFetch('/api/video-analysis', postJson({
         videoId, videoInfo, transcript, mode, forceRegenerate,
       }, signal, flow));
@@ -590,7 +587,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       if (result.cached && !sameCaptions(transcript, result.transcript)) {
         throw new Error(failure);
       }
-      if (deferQuestions) startQuestions(flow);
+      startQuestions();
       showHighlights(result);
       setVideo(previous => ({ ...previous, highlightsSaved: true }));
       abortManager.current.background('confirm-share-ready', 60_000, async signal => {
