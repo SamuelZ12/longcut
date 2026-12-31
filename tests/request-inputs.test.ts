@@ -6,13 +6,14 @@ import { POST as unsubscribe } from '@/app/api/newsletter/unsubscribe/route';
 import { GET, POST, DELETE } from '@/app/api/notes/route';
 
 const database = vi.hoisted(() => vi.fn(() => { throw Error('unexpected database access'); }));
+const denied = vi.hoisted(() => () => { throw Error('writes must use the service role'); });
 vi.mock('@/lib/supabase/server', () => ({ createClient: database }));
-vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: database }));
+vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({ from: database, rpc: database }) }));
 vi.mock('@/lib/security-middleware', () => ({
   SECURITY_PRESETS: {},
   withSecurity: (handler: unknown) => handler,
   withUser: (handler: (req: Request, viewer: unknown) => Promise<Response>) => (request: Request) =>
-    handler(request, { user: { id: 'viewer' }, supabase: { from: database, rpc: database } }),
+    handler(request, { user: { id: 'viewer' }, supabase: { from: denied, rpc: denied } }),
 }));
 
 const send = (body: string) => new NextRequest('http://localhost/api/test', { method: 'POST', body });

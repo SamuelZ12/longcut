@@ -1,6 +1,6 @@
 import { checked } from './supabase/result';
 import { errorMessage } from './error-message';
-import { SupabaseClient } from '@supabase/supabase-js';
+import { createServiceRoleClient } from './supabase/admin';
 import { dependencyUnavailable } from '@/lib/dependency-unavailable';
 
 interface VideoAnalysisParams {
@@ -18,10 +18,10 @@ interface VideoAnalysisParams {
 }
 
 // A just-created account may have to wait for its profile before the foreign key can resolve.
-export async function saveVideoAnalysisWithRetry(client: SupabaseClient, params: VideoAnalysisParams) {
+export async function saveVideoAnalysisWithRetry(params: VideoAnalysisParams) {
   for (let attempt = 1; ; attempt++) {
     try {
-      const { data } = checked(await client.rpc('insert_video_analysis_server', {
+      const { data } = checked(await createServiceRoleClient().rpc('insert_video_analysis_server', {
         p_youtube_id: params.youtubeId,
         p_title: params.title,
         p_author: params.author,
