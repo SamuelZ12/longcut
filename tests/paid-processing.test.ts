@@ -43,7 +43,6 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({
   rpc: async (name: string, params: unknown) => {
     state.rpc(name, params);
     if (name === 'get_usage_breakdown' || name === 'get_image_usage_breakdown') return { data: [], error: state.usageError };
-    if (name === 'insert_video_analysis_server') return { data: 'saved-id', error: state.saveError };
     if (name === 'consume_video_credit_atomically' || name === 'consume_image_credit_atomically') {
       const data = state.quotaLost ? { allowed: false, reason: 'LIMIT_REACHED' } : { allowed: true, generation_id: 'generation-id' };
       return { data: { ...data, base_remaining: state.imageBalance }, error: state.creditError };
@@ -59,6 +58,7 @@ vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
       data: { allowed: state.limiterAllowed, remaining: 2, reset_at: new Date().toISOString(), retry_after: 60 },
       error: state.limiterError,
     };
+    if (name === 'insert_video_analysis_server') return { data: 'saved-id', error: state.saveError };
     if (name === 'guest_usage_server') return { data: state.guestUsed || args.p_record, error: state.guestError };
     if (name === 'reserve_transcript_spend') return { data: { allowed: true, reservation_id: 'test-reservation' }, error: null };
     if (name === 'transition_transcript_spend') return { data: true, error: null };
@@ -742,11 +742,10 @@ it('keeps query parameters out of denial audits', async () => {
 
 it('retries a returned foreign key error after a new profile becomes available', async () => {
   const { saveVideoAnalysisWithRetry } = await import('@/lib/video-save-utils');
-  const { createClient } = await import('@/lib/supabase/server');
   vi.useFakeTimers();
   try {
     state.saveError = { code: '23503', message: 'violates foreign key constraint' };
-    const saved = saveVideoAnalysisWithRetry(await createClient(), {
+    const saved = saveVideoAnalysisWithRetry({
       youtubeId: 'abcdefghijk', title: 'Example', author: null, thumbnailUrl: null,
       duration: 10, transcript: [], topics: [], userId: 'viewer',
     });
@@ -882,11 +881,10 @@ it('keeps usable quote text when the model supplies an impossible time', async (
 
 it('does not retry a definite permission error mentioning profiles', async () => {
   const { saveVideoAnalysisWithRetry } = await import('@/lib/video-save-utils');
-  const { createClient } = await import('@/lib/supabase/server');
   state.saveError = { code: '42501', message: 'permission denied for table profiles' };
   vi.useFakeTimers();
   try {
-    const result = saveVideoAnalysisWithRetry(await createClient(), {
+    const result = saveVideoAnalysisWithRetry({
       youtubeId: 'abcdefghijk', title: 'Video', author: null, thumbnailUrl: null,
       duration: 10, transcript: [], topics: [], userId: 'viewer',
     });

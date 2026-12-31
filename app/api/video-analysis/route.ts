@@ -161,7 +161,7 @@ async function handler(req: NextRequest) {
 
     const { topics, candidates, modelUsed } = await generate(input, req.signal);
     if (req.signal.aborted) return noCredits({ error: 'Request cancelled' }, 499);
-    const saved = await saveVideoAnalysisWithRetry(client, {
+    const saved = await saveVideoAnalysisWithRetry({
       youtubeId: videoId, userId: user?.id || null, title: videoInfo.title || `YouTube Video ${videoId}`,
       author: videoInfo.author || null, duration: videoInfo.duration, thumbnailUrl: videoInfo.thumbnail || null,
       transcript, topics, modelUsed, language: videoInfo.language || null, availableLanguages: videoInfo.availableLanguages || null,
