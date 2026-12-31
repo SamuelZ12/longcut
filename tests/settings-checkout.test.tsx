@@ -174,7 +174,7 @@ it('prevents a top-up from racing the upgrade redirect', async () => {
   const { default: Pricing } = await import('@/app/pricing/pricing-content');
   const pending = Promise.withResolvers<Response>();
   state.confirm.mockReturnValue(pending.promise);
-  const view = render(<Pricing ownerId="viewer" tier="free" status={null} cancelAtPeriodEnd={false} />);
+  const view = render(<Pricing ownerId="viewer" tier="free" status={null} />);
   const buy = view.getByRole('button', { name: 'Buy Credits' });
   fireEvent.click(view.getByRole('button', { name: 'Upgrade' }));
   expect(buy.hasAttribute('disabled')).toBe(true);
@@ -294,3 +294,24 @@ it('checks once more after a top-up settles at 24 seconds', async () => {
   expect(state.confirm).toHaveBeenCalledTimes(6);
   expect(state.success).toHaveBeenCalledOnce();
 });
+
+const saved = vi.hoisted(() => ({ profile: {} as Record<string, unknown> }));
+vi.mock('@/lib/supabase/server', () => ({ createClient: async () => {
+  const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: saved.profile, error: null }) };
+  return { auth: { getUser: async () => ({ data: { user: { id: 'viewer' } } }) }, from: () => query };
+} }));
+
+it.each([['active', 'Manage billing'], ['past_due', 'Update payment method']])(
+  'shows a Pro customer (%s) with a scheduled cancellation "%s", not an upgrade', async (status, label) => {
+    saved.profile = {
+      subscription_tier: 'pro', subscription_status: status, stripe_subscription_id: 'plan', cancel_at_period_end: true,
+      subscription_current_period_end: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    const { default: PricingPage } = await import('@/app/pricing/page');
+    const view = render(await PricingPage());
+    expect(view.queryByRole('button', { name: 'Upgrade' })).toBeNull();
+    state.confirm.mockResolvedValue(Response.json({ url: '#portal' }));
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: label })); });
+    expect(state.confirm.mock.calls[0][0]).toBe('/api/stripe/create-portal-session');
+  },
+);
