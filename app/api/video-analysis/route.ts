@@ -50,7 +50,7 @@ async function generate(input: Input, signal: AbortSignal, cached?: Cached) {
   let videoInfo: Partial<Input['videoInfo']> = input.videoInfo;
   // A cached theme may only use the server's transcript and metadata.
   if (cached) {
-    transcript = cached.transcript;
+    transcript = cachedAnalysis(cached).transcript;
     videoInfo = {
       title: cached.title, author: cached.author ?? undefined, duration: cached.duration,
       language: cached.language ?? undefined,

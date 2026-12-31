@@ -7,6 +7,7 @@ import { dependencyUnavailable, requireAcknowledgement } from '@/lib/dependency-
 import { supadataNativeCacheIdentity } from '@/lib/supadata-transcript-provider';
 import { retryDetails } from '@/lib/api-error';
 import { extractVideoId } from '@/lib/utils';
+import { withoutOverlaps } from '@/lib/transcript-sentence-merger';
 import { awaitWithSignal, requestDeadline } from '@/lib/promise-utils';
 
 const ownerContext = new AsyncLocalStorage<{ key: string; owner: string; signal: AbortSignal; possiblyDispatched: boolean }>();
@@ -55,7 +56,8 @@ function hit(payload: CachedTranscript, expectedDuration?: number): NextResponse
   // Do not replay another visitor's request correlation identifier.
   const requestId = crypto.randomUUID();
   const duration = payload.transcriptDuration;
-  return NextResponse.json({ ...payload, requestId, transcriptCache: 'hit',
+  // Entries live for 30 days, so some still hold overlapping captions.
+  return NextResponse.json({ ...payload, transcript: withoutOverlaps(payload.transcript), requestId, transcriptCache: 'hit',
     isPartial: expectedDuration ? duration < expectedDuration * 0.5 : false,
     coverageRatio: expectedDuration ? Math.round(duration / expectedDuration * 100) : undefined,
   }, {

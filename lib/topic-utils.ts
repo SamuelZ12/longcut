@@ -52,6 +52,28 @@ function normalizeSegments(segments: TopicSegment[]): TopicSegment[] {
   }));
 }
 
+// Highlights saved before captions ended at the next line run past their quote. Move each saved clip edge
+// by as much as its caption shrank.
+export function clipsWithinCaptions(topics: Topic[], saved: TranscriptSegment[], captions: TranscriptSegment[]): Topic[] {
+  function moved(time: number, index?: number, offset?: number) {
+    const before = saved[index ?? -1];
+    const after = captions[index ?? -1];
+    const place = before && time - before.start;
+    if (!before || !after || before.duration <= after.duration || place < 0 || place > before.duration + 0.01) return time;
+    // An offset inside the caption was turned into a time by its share of the text.
+    const inside = !!offset && offset < after.text.length;
+    return after.start + (inside ? place * after.duration / before.duration : Math.min(place, after.duration));
+  }
+  return topics.map(topic => Array.isArray(topic.segments) ? {
+    ...topic, segments: topic.segments.map(segment => {
+      if (!segment) return segment;
+      const start = moved(Number(segment.start), segment.startSegmentIdx, segment.startCharOffset);
+      const end = moved(Number(segment.end), segment.endSegmentIdx, segment.endCharOffset);
+      return end > start ? { ...segment, start, end } : segment;
+    }),
+  } : topic);
+}
+
 function timeAt({ text, start, duration }: TranscriptSegment, offset: number) {
   if (!text || duration <= 0) return start;
   return start + duration * (Math.max(0, Math.min(offset, text.length)) / text.length);

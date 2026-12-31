@@ -8,8 +8,28 @@ export function quoteKey({ timestamp, text }: { timestamp: string; text: string 
   return `${timestamp}|${normalizeWhitespace(text)}`;
 }
 
+const ignored = /[.,?"'‘’“”!—…–]/g;
+
 export function normalizeForMatching(text: string) {
-  return normalizeWhitespace(text.toLowerCase().replace(/[.,?"'!—…–]/g, ''));
+  return normalizeWhitespace(text.toLowerCase().replace(ignored, ''));
+}
+
+// Where the character at an offset of normalizeForMatching(text) sits in the text itself.
+function originalOffset(text: string, offset: number) {
+  let seen = 0;
+  let space = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (/\s/.test(text[i])) {
+      if (seen) space = 1;
+      continue;
+    }
+    if (text[i].search(ignored) >= 0) continue;
+    seen += space;
+    space = 0;
+    if (seen >= offset) return i;
+    seen += text[i].toLowerCase().length;
+  }
+  return text.length;
 }
 
 function words(text: string) {
@@ -51,14 +71,17 @@ function literalMatcher(original: string[], lines: string[], matchStrategy: 'exa
       const next = pos + lines[i].length;
       if (start >= pos && start < next) {
         startSegmentIdx = i;
-        startCharOffset = Math.min(start - pos, original[i].length - 1);
+        const offset = matchStrategy === 'exact' ? start - pos : originalOffset(original[i], start - pos);
+        startCharOffset = Math.min(offset, original[i].length - 1);
       }
       // When an exact quote includes the separator, end it at the preceding caption.
       const endsHere = end > pos && end <= next;
       if (startSegmentIdx >= 0 && (endsHere || (matchStrategy === 'exact' && end === next + 1))) {
+        const endCharOffset = end >= next ? original[i].length
+          : matchStrategy === 'exact' ? end - pos : originalOffset(original[i], end - pos - 1) + 1;
         return {
           found: true, startSegmentIdx, endSegmentIdx: i, startCharOffset,
-          endCharOffset: Math.min(end - pos, original[i].length),
+          endCharOffset,
           matchStrategy, similarity, confidence: similarity,
         };
       }
@@ -93,7 +116,7 @@ export function findTextInTranscript(
   target: string,
   { startIdx = 0, minSimilarity = 0.85, maxSegmentWindow = 30 } = {},
 ) {
-  const literal = index.exact(target, startIdx) ?? index.normalized(normalizeWhitespace(target), startIdx);
+  const literal = index.exact(target, startIdx) ?? index.normalized(normalizeForMatching(target), startIdx);
   if (literal) return literal;
 
   const normalized = normalizeForMatching(target);

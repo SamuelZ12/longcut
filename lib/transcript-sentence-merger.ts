@@ -81,8 +81,23 @@ function splitLongSentence(group: TranscriptSegment[]) {
   return result;
 }
 
+// Automatic captions stay on screen while the next line appears. Their own words end where it starts.
+export function withoutOverlaps(captions: TranscriptSegment[]) {
+  const rows = captions.slice();
+  let next: number | undefined;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const { start, duration } = rows[i];
+    // Lines that start together share the end of the last one.
+    if (rows[i + 1]?.start > start) next = rows[i + 1].start;
+    if (next !== undefined && next > start && start + duration > next) rows[i] = { ...rows[i], duration: next - start };
+  }
+  return rows;
+}
+
 export function mergeTranscriptSegmentsIntoSentences(captions: TranscriptSegment[]) {
-  return sentenceGroups(captions ?? []).flatMap(splitLongSentence);
+  const sentences = sentenceGroups(withoutOverlaps(captions ?? [])).flatMap(splitLongSentence);
+  // Adding up durations can leave a rounding error, and the same video must always give the same captions.
+  return withoutOverlaps(sentences);
 }
 
 export function ensureMergedFormat(transcript: TranscriptSegment[]) {
@@ -92,6 +107,9 @@ export function ensureMergedFormat(transcript: TranscriptSegment[]) {
   const sample = transcript.slice(0, 100);
   const ratio = sample.filter(segment => /[.!?。！？‼⁇⁈]$/.test(segment.text?.trim() || '')).length / sample.length;
   const average = sample.reduce((sum, segment) => sum + (segment.text?.length || 0), 0) / sample.length;
-  if (ratio > 0.8 || (ratio >= 0.15 && average > 40)) return transcript;
+  if (ratio > 0.8 || (ratio >= 0.15 && average > 40)) {
+    // Some old rows hold their times as text.
+    return withoutOverlaps(transcript.map(row => ({ ...row, start: Number(row.start), duration: Number(row.duration) })));
+  }
   return mergeTranscriptSegmentsIntoSentences(normalizeTranscript(transcript));
 }
