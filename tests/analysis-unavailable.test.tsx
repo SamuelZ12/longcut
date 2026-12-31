@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const state = vi.hoisted(() => ({
-  mode: 'fast', realTabs: false, fetchNotes: vi.fn(async () => [] as unknown[]), saveNote: vi.fn(), deleteNote: vi.fn(),
+  loadingUser: false, mode: 'fast', realTabs: false, fetchNotes: vi.fn(async () => [] as unknown[]), saveNote: vi.fn(), deleteNote: vi.fn(),
   videoId: 'abcdefghijk', seek: vi.fn(), reportError: vi.fn(),
   cacheStatus: 503, limitStatus: 200, paidStatus: 200, cache: null as any,
   failNetwork: false, requests: [] as string[], paid: vi.fn(),
@@ -17,7 +17,7 @@ vi.mock('next/navigation', () => ({
   useParams: () => ({ videoId: state.videoId }), useSearchParams: () => state.search,
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
 }));
-vi.mock('@/contexts/auth-context', () => ({ useAuth: () => ({ user: state.user }) }));
+vi.mock('@/contexts/auth-context', () => ({ useAuth: () => ({ user: state.user, loading: state.loadingUser }) }));
 vi.mock('@/lib/hooks/use-mode-preference', () => ({ useModePreference: () => ({ mode: state.mode, isLoading: false }) }));
 vi.mock('@/lib/hooks/use-translation', () => ({ useTranslation: () => ({ translationCache: new Map(), handleLanguageChange: () => {} }) }));
 vi.mock('@/lib/hooks/use-subscription', () => ({ useSubscription: () => ({ fetchSubscriptionStatus: async () => null }) }));
@@ -81,7 +81,7 @@ const cached = (summary: string | null = 'Existing summary') => ({
   videoInfo: { title: 'Test video', duration: 10 },
 });
 beforeEach(() => {
-  Object.assign(state, { mode: 'fast', realTabs: false, videoId: 'abcdefghijk', cacheStatus: 503, limitStatus: 200, paidStatus: 200,
+  Object.assign(state, { loadingUser: false, mode: 'fast', realTabs: false, videoId: 'abcdefghijk', cacheStatus: 503, limitStatus: 200, paidStatus: 200,
     cache: null, failNetwork: false, saveFails: false, persist: null, transcriptError: null, requests: [], search: new URLSearchParams(), user: null });
   vi.clearAllMocks();
   sessionStorage.clear();
@@ -1340,5 +1340,20 @@ it('saves a kept summary only after highlights being written, which a failed sav
   expect(updates).toEqual([]);
   await act(async () => { finish(); await vi.advanceTimersByTimeAsync(100); });
   expect(updates).toHaveLength(1);
+  vi.useRealTimers();
+});
+
+it.each([['a session that was still loading', true, 0], ['a guest who signs in', false, 1]])('saves an opened video only for a sign-in: %s', async (_, loadingUser, saves) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  Object.assign(state, { cacheStatus: 200, loadingUser });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, options) => input === '/api/link-video'
+    ? (state.requests.push('/api/link-video'), Response.json({ success: true, videoDbId: 'row' })) : original(input, options));
+  const view = render(<AnalyzePage />);
+  await screen.findByRole('button', { name: 'Analyze video' });
+  Object.assign(state, { loadingUser: false, user: { id: 'viewer' } });
+  view.rerender(<AnalyzePage />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(state.requests.filter(path => path === '/api/link-video')).toHaveLength(saves);
   vi.useRealTimers();
 });

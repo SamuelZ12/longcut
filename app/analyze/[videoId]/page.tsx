@@ -258,12 +258,16 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
 
   const highlightGenerationElapsedTime = useElapsedTimer(highlightGenerationStartTime);
 
-  const { user } = useAuth();
+  const { user, loading: isLoadingUser } = useAuth();
   const [authModal, setAuthModal] = useState<AuthModalTrigger | null>(null);
 
-  const storeCurrentVideoForAuth = useCallback((id = videoId) => {
-    if (id && !user) rememberRedirect('pendingVideoId', id);
+  const storeCurrentVideoForAuth = useCallback(() => {
+    if (videoId && !user) rememberRedirect('pendingVideoId', videoId);
   }, [user, videoId]);
+  // Signing in saves the remembered video. Someone whose session is still loading is not signing in.
+  useEffect(() => {
+    if (!isLoadingUser) storeCurrentVideoForAuth();
+  }, [isLoadingUser, storeCurrentVideoForAuth]);
 
   const handleAuthRequired = useCallback(() => {
     storeCurrentVideoForAuth();
@@ -445,7 +449,6 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       highlightHandoff.current = submitted;
       pendingSummary.current = undefined;
       paidWorkBlocked.current = false;
-      storeCurrentVideoForAuth(id);
       clearVideo(id);
 
       // Opening a link never grants permission to start paid work, including on a cache miss.
@@ -497,7 +500,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
         setPageState('ready');
       }
     }
-  }, [normalizedUrl, forceRegenerate, storeCurrentVideoForAuth, clearVideo, loadCaptions, openCaptions, startSummary]);
+  }, [normalizedUrl, forceRegenerate, clearVideo, loadCaptions, openCaptions, startSummary]);
 
   const initialized = useRef(false);
   useEffect(() => {
