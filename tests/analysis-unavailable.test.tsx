@@ -951,7 +951,7 @@ it('asks for questions once highlights are saved, without the finished flow', as
   expect(new Headers(asked?.headers).has('x-analysis-flow')).toBe(false);
   expect(JSON.parse(String(asked?.body))).toMatchObject({ videoId: state.videoId, topics: [{ title: 'Conclusion' }] });
   await act(async () => questions.resolve(Response.json({ questions: ['What did the speaker conclude?'] })));
-  await waitFor(() => expect(screen.getByTestId('questions').textContent).toMatch(/^What did the speaker conclude\?\|/));
+  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('What did the speaker conclude?|What evidence backs the main claim?|How do the key steps connect?'));
 });
 
 it.each([['Late summary', 1], [null, 0]])('the takeaways button waits for the running summary (%s)', async (summaryContent, shown) => {
@@ -990,7 +990,7 @@ it('reuses questions another viewer already saved', async () => {
   render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
-  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('Saved question?'));
+  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('Saved question?|What evidence backs the main claim?|How do the key steps connect?'));
   expect(state.paid).not.toHaveBeenCalledWith('/api/suggested-questions');
 });
 

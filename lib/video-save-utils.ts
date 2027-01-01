@@ -10,7 +10,7 @@ import { mergeTranscriptSegmentsIntoSentences } from './transcript-sentence-merg
 import { findVideoId } from './video-cache';
 import { fetchYouTubeVideoInfo } from './video-info-provider';
 import type { SavableCaptions } from './server-captions';
-import { serverMade, type ServerMade } from './server-made';
+import { requireServerMade, serverMade, type ServerMade } from './server-made';
 import type { Topic } from './types';
 import { fetchYouTubeTranscript } from './youtube-transcript-provider';
 
@@ -45,7 +45,9 @@ export async function claimVideo(id: string, userId: string, topicTitle: string)
 }
 
 /** Replaces a placeholder title once YouTube gives the real one. */
-export async function nameVideo(id: string, placeholder: string, { title, author, thumbnail }: VideoDetails) {
+export async function nameVideo(id: string, placeholder: string, details: VideoDetails) {
+  requireServerMade(details);
+  const { title, author, thumbnail } = details;
   checked(await createServiceRoleClient().from('video_analyses')
     .update({ title, author, thumbnail_url: thumbnail }).eq('id', id).eq('title', placeholder));
 }
@@ -83,7 +85,8 @@ export async function saveVideoWithoutHighlights(videoId: string): Promise<{ id?
 
 // A just-created account may have to wait for its profile before the foreign key can resolve.
 export async function saveVideoAnalysisWithRetry(params: VideoAnalysisParams) {
-  const { details, captions } = params;
+  const { details, captions, topics } = params;
+  requireServerMade(details, captions, topics);
   for (let attempt = 1; ; attempt++) {
     try {
       if (params.fillerTitle) await clearFiller(params.youtubeId, params.fillerTitle);
@@ -94,7 +97,7 @@ export async function saveVideoAnalysisWithRetry(params: VideoAnalysisParams) {
         p_duration: videoLength(captions.duration, captions.transcript),
         p_thumbnail_url: details.thumbnail || null,
         p_transcript: captions.transcript,
-        p_topics: params.topics,
+        p_topics: topics,
         p_summary: null,
         p_suggested_questions: null,
         p_model_used: params.modelUsed ?? null,

@@ -5,6 +5,7 @@ import { getFallbackVideoInfo } from './video-info-provider';
 import { createServiceRoleClient } from './supabase/admin';
 import { checked } from './supabase/result';
 import { findAnalysis, savedCaptions, usesCaptions } from './video-cache';
+import { requireServerMade, type ServerMade } from './server-made';
 import type { TranscriptSegment } from './types';
 
 /** Everything the browser supplies to a prompt whose result other viewers will read. */
@@ -37,7 +38,8 @@ async function fillMissing(id: string, column: keyof typeof empty, value: unknow
 }
 
 /** Saves questions this server made from a video that sharedVideo returned. */
-export function shareQuestions(id: string, questions: string[]) {
+export async function shareQuestions(id: string, questions: ServerMade<string[]>) {
+  requireServerMade(questions);
   return fillMissing(id, 'suggested_questions', questions);
 }
 
@@ -58,7 +60,9 @@ function receipt(videoId: string, { title, author, language, captions }: PromptS
  * Saves a summary this server has just made. A new video has no row yet, so the browser gets a receipt
  * instead: proof that this server wrote exactly this text from exactly these captions.
  */
-export async function shareSummary(videoId: string, source: PromptSource, summary: string) {
+export async function shareSummary(videoId: string, source: PromptSource, made: ServerMade<{ summary: string }>) {
+  requireServerMade(made);
+  const { summary } = made;
   try {
     const video = await findAnalysis(createServiceRoleClient(), videoId);
     if (video && madeFrom(video, source)) {

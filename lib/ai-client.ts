@@ -1,5 +1,5 @@
 import { initialAIContext } from './initial-ai-context';
-import { generateStructuredContent, generateWithProvider, type ProviderGenerateParams } from './ai-providers';
+import { generateStructuredContent, generateWithProvider, type ProviderGenerateParams, type ProviderKey } from './ai-providers';
 
 type Options = Omit<ProviderGenerateParams, 'prompt'>;
 
@@ -12,6 +12,6 @@ export async function generateAIResponse(prompt: string, options: Options = {}) 
 }
 
 /** Without a backup. The lint rules allow it only where the caller picks one. */
-export async function askOneProvider(provider: string, prompt: string, options: Options = {}) {
+export async function askOneProvider(provider: ProviderKey, prompt: string, options: Options = {}) {
   return (await generateWithProvider(provider, withFlowSignal(prompt, options))).content;
 }

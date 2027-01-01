@@ -8,6 +8,7 @@ import { SECURITY_PRESETS, withSecurity } from '@/lib/security-middleware';
 import { RATE_LIMITS } from '@/lib/rate-limiter';
 import { generateAIResponse } from '@/lib/ai-client';
 import { suggestedQuestionsSchema } from '@/lib/schemas';
+import { serverMade } from '@/lib/server-made';
 import { shareQuestions, sharedVideo } from '@/lib/shared-analysis';
 
 async function handler(request: NextRequest) {
@@ -74,8 +75,8 @@ ${transcriptContext(transcript)}
 
     const raw = await generateAIResponse(prompt, { temperature: 0.6, zodSchema: suggestedQuestionsSchema });
     const parsed = suggestedQuestionsSchema.parse(JSON.parse(raw));
-    const questions = [...new Set(parsed.map(q => q.replace(/\s+/g, ' ').trim()))]
-      .filter(q => q && !excludeLower.has(q.toLowerCase()));
+    const questions = serverMade([...new Set(parsed.map(q => q.replace(/\s+/g, ' ').trim()))]
+      .filter(q => q && !excludeLower.has(q.toLowerCase())));
     if (shared && questions.length) {
       await shareQuestions(shared.id, questions).catch(() => console.error('Questions not saved'));
     }

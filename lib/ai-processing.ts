@@ -21,7 +21,6 @@ type Chunk = { start: number; end: number; segments: TranscriptSegment[] };
 
 interface GenerateTopicsOptions {
   signal?: AbortSignal;
-  onAnswer?: () => void;
   videoInfo?: Partial<VideoInfo>;
   chunkDurationSeconds?: number;
   chunkOverlapSeconds?: number;
@@ -35,6 +34,9 @@ interface GenerateTopicsOptions {
   proModel?: string;
   language?: string;
 }
+
+// onMiss reports a request that brought back nothing usable, which is not the same as finding nothing.
+type Search = GenerateTopicsOptions & { onMiss?: () => void };
 
 const CHUNK_MAX_CANDIDATES = 2;
 const CHUNK_CONCURRENCY = 4;
@@ -250,22 +252,24 @@ ${transcriptWithTimestamps}
 
 async function askForList<T>(
   prompt: string, provider: ProviderKey, model: string, temperature: number, zodSchema: z.ZodArray<z.ZodType<T>>,
-  { signal, onAnswer }: GenerateTopicsOptions,
+  { signal, onMiss }: Search,
 ): Promise<T[]> {
   try {
     signal?.throwIfAborted();
     const response = await askOneProvider(provider, prompt, { model, temperature, zodSchema, signal });
-    onAnswer?.();
     const parsed = response && safeJsonParse(response);
     // A damaged final row should not discard earlier, complete selections.
     const rows = (parsed as { items?: unknown })?.items ?? parsed;
-    return listOrEmpty(rows).map(row => zodSchema.element.safeParse(row))
+    const usable = listOrEmpty(rows).map(row => zodSchema.element.safeParse(row))
       .filter(result => result.success).map(result => result.data);
+    if (!usable.length && !(Array.isArray(rows) && !rows.length)) onMiss?.();
+    return usable;
   } catch (error) {
     signal?.throwIfAborted();
     // Asking again with other prompts would only use up the attempts that a backup needs.
     if (error instanceof LocationRefusedError) throw error;
     console.error('Highlight generation failed:', error);
+    onMiss?.();
     return [];
   }
 }
@@ -289,7 +293,7 @@ function allowed(options: GenerateTopicsOptions) {
 }
 
 async function highlightsFromChunks(
-  chunks: Chunk[], duration: number, options: GenerateTopicsOptions,
+  chunks: Chunk[], duration: number, options: Search,
   provider: ProviderKey, model: string, limit: number,
 ) {
   async function collect(chunk: Chunk) {
@@ -376,7 +380,7 @@ export async function retryProviderBackedTopicGeneration<T>({
 }
 
 async function generateHighlights(
-  transcript: TranscriptSegment[], options: GenerateTopicsOptions, provider: ProviderKey, limit: number,
+  transcript: TranscriptSegment[], options: Search, provider: ProviderKey, limit: number,
 ) {
   const model = getProviderBackedTopicModel({ ...options, provider });
   const fullOnly = getProviderBehavior(provider).forceFullTranscriptTopicGeneration;
@@ -457,14 +461,19 @@ export async function generateTopicsFromTranscript(
 ): Promise<{ topics: ServerMade<Topic[]>; candidates?: TopicCandidate[]; modelUsed: string; failed: boolean }> {
   const limit = Math.max(1, Math.min(options.maxTopics ?? 5, 5));
   const primaryProvider = getEffectiveProviderKey(options.provider);
-  let answered = false;
-  const shared = { ...options, onAnswer: () => { answered = true; } };
   const settings = (provider: ProviderKey) => provider === primaryProvider
-    ? shared : { ...shared, fastModel: undefined, proModel: undefined };
+    ? options : { ...options, fastModel: undefined, proModel: undefined };
+  // Whether one provider read the whole video without a missing or unusable reply.
+  let searched = false;
   const { result, providerUsed } = await retryProviderBackedTopicGeneration({
     primaryProvider,
     availableProviderKeys: availableProviders(),
-    run: provider => generateHighlights(transcript, settings(provider), provider, limit),
+    run: async provider => {
+      let missed = false;
+      const found = await generateHighlights(transcript, { ...settings(provider), onMiss: () => { missed = true; } }, provider, limit);
+      searched ||= !missed;
+      return found;
+    },
     isUsableResult: value => !!value?.topics.length,
   });
   options.signal?.throwIfAborted();
@@ -489,8 +498,7 @@ export async function generateTopicsFromTranscript(
       key: quoteKey(item.quote), title: item.title, quote: { timestamp: item.quote.timestamp, text: item.quote.text },
     }));
   }
-  // No model answered, which is not the same as a model finding nothing.
-  return { topics: serverMade(topics), candidates, modelUsed, failed: !answered };
+  return { topics: serverMade(topics), candidates, modelUsed, failed: !topics.length && !searched };
 }
 
 const THEME_STOP_WORDS = new Set([

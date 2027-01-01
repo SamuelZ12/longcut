@@ -121,7 +121,16 @@ vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
     return Object.assign(result, { abortSignal: () => result });
   },
 }) }));
-vi.mock('@/lib/ai-processing', () => ({ generateTopicsFromTranscript: state.topics, generateThemesFromTranscript: state.themes }));
+vi.mock('@/lib/ai-processing', async () => {
+  const { serverMade } = await import('@/lib/server-made');
+  return {
+    generateThemesFromTranscript: state.themes,
+    generateTopicsFromTranscript: async (...args: unknown[]) => {
+      const result = await state.topics(...args);
+      return result?.topics ? { ...result, topics: serverMade(result.topics) } : result;
+    },
+  };
+});
 vi.mock('@/lib/ai-client', () => ({
   generateAIResponse: state.text, askOneProvider: (_: string, ...rest: unknown[]) => state.text(...rest),
 }));

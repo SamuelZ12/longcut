@@ -24,9 +24,9 @@ function adapter(key: ProviderKey) {
 }
 
 /** One provider and no backup. Only highlight generation uses this: it picks its own backup, because that one needs other prompts. */
-export async function generateWithProvider(provider: string, params: ProviderGenerateParams) {
+export async function generateWithProvider(provider: ProviderKey, params: ProviderGenerateParams) {
   params.signal?.throwIfAborted();
-  return adapter(getEffectiveProviderKey(provider)).generate(params);
+  return adapter(provider).generate(params);
 }
 
 export async function generateStructuredContent(params: ProviderGenerateParams) {

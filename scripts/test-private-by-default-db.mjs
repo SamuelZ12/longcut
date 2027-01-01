@@ -13,7 +13,7 @@ const ok = (sql, role) => { const out = run(sql, role); assert.ok(!out.startsWit
 const make = name => ok(`CREATE TABLE ${name}_table(id serial PRIMARY KEY, secret text);
   CREATE FUNCTION ${name}_function() RETURNS text LANGUAGE sql SECURITY DEFINER AS $$ SELECT 'secret' $$;
   CREATE MATERIALIZED VIEW ${name}_view AS SELECT 1 AS revenue;`);
-const uses = name => [`SELECT ${name}_function()`, `SELECT * FROM ${name}_table`, `SELECT * FROM ${name}_view`,
+const uses = name => [`SELECT ${name}_function()`, `SELECT * FROM ${name}_table`, `SELECT * FROM ${name}_view`, `SELECT nextval('${name}_table_id_seq')`,
   `INSERT INTO ${name}_table(secret) VALUES ('x')`];
 
 try {

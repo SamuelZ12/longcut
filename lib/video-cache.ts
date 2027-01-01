@@ -4,7 +4,7 @@ import { checked } from './supabase/result';
 import { buildVideoSlug, workspacePath } from './utils';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ensureMergedFormat, withoutOverlaps } from './transcript-sentence-merger';
-import { clipsWithinCaptions, isFiller, normalizeTranscript, sameCaptions } from './topic-utils';
+import { captionFields, clipsWithinCaptions, isFiller, normalizeTranscript, sameCaptions } from './topic-utils';
 import { serverMade } from './server-made';
 import type { Topic, TranscriptSegment } from './types';
 
@@ -80,7 +80,7 @@ export function usesCaptions(row: AnalysisRow, captions: TranscriptSegment[]) {
 /** The captions on screen, if they are this video's own. */
 export function ownCaptions(row: AnalysisRow, transcript: TranscriptSegment[]) {
   return usesCaptions(row, transcript) ? serverMade({
-    transcript, language: row.language ?? undefined, availableLanguages: row.available_languages ?? undefined, duration: row.duration,
+    transcript: captionFields(transcript), language: row.language ?? undefined, availableLanguages: row.available_languages ?? undefined, duration: row.duration,
   }) : null;
 }
 

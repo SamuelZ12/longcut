@@ -217,3 +217,16 @@ test('overlap cannot skip a new caption after a long one', async () => {
   const prompts = ask.mock.calls.filter(([, options]) => options?.temperature === 0.6);
   for (const { text } of source) expect(prompts.some(([prompt]) => prompt.includes(text))).toBe(true);
 });
+
+test.each([
+  ['finds nothing', ['[]'], false], ['answers nonsense', ['not JSON'], true], ['answers the wrong shape', ['{}'], true],
+  ['misses one part of the video', ['[]', '[]', new Error('timed out'), '[]'], true],
+] as const)('tells a failed search from an empty one when the model %s', async (_, replies, failed) => {
+  for (const key of ['XAI_API_KEY', 'MINIMAX_API_KEY', 'OPENAI_API_KEY']) vi.stubEnv(key, '');
+  ask.mockReset();
+  for (const reply of replies.slice(0, -1)) {
+    if (reply instanceof Error) ask.mockRejectedValueOnce(reply); else ask.mockResolvedValueOnce(reply);
+  }
+  ask.mockResolvedValue(String(replies.at(-1)));
+  expect(await generateTopicsFromTranscript(captions, { provider: 'gemini', theme: 'Weather' })).toMatchObject({ topics: [], failed });
+});

@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { errorMessage } from './error-message';
 import { stringValue } from './fields';
-import { normalizeTranscript, sameCaptions, videoLength } from './topic-utils';
+import { captionFields, normalizeTranscript, sameCaptions, videoLength } from './topic-utils';
 import { recentCaptions } from './transcript-cache';
 import { serverMade, type ServerMade } from './server-made';
 import type { TranscriptSegment } from './types';
@@ -54,7 +54,7 @@ export async function serverCaptions(videoId: string, transcript: TranscriptSegm
   if (receipt) {
     const length = receipt.split('.')[0];
     const captions = { transcript, language, availableLanguages: (info?.availableLanguages ?? undefined) as string[] | undefined };
-    if (sameSignature(captionReceipt(videoId, captions, length), receipt)) return serverMade({ ...captions, duration: Number(length) });
+    if (sameSignature(captionReceipt(videoId, captions, length), receipt)) return serverMade({ ...captions, transcript: captionFields(transcript), duration: Number(length) });
   }
   for (const requested of new Set([undefined, language])) {
     const cached = await recentCaptions(videoId, requested).catch(error => {

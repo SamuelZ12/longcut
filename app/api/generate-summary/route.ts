@@ -10,6 +10,7 @@ import { summaryTakeawaysSchema } from '@/lib/schemas';
 import { normalizeTimestampSources } from '@/lib/timestamp-normalization';
 import { buildTakeawaysPrompt, responseLanguage } from '@/lib/prompts/transcript';
 import { safeJsonParse } from '@/lib/json-utils';
+import { serverMade } from '@/lib/server-made';
 import { shareSummary } from '@/lib/shared-analysis';
 import { initialAIContext } from '@/lib/initial-ai-context';
 
@@ -68,7 +69,7 @@ async function handler(request: NextRequest) {
     );
     const summaryContent = ['## Key takeaways', ...lines].join('\n');
     const videoId = initialAIContext.getStore()?.flow.videoId;
-    const receipt = videoId && await shareSummary(videoId, { title, author, language: targetLanguage, captions: transcript }, summaryContent);
+    const receipt = videoId && await shareSummary(videoId, { title, author, language: targetLanguage, captions: transcript }, serverMade({ summary: summaryContent }));
     return NextResponse.json({ summaryContent, receipt });
   } catch (error) {
     console.error('Summary generation failed:', error instanceof Error ? error.name : 'unknown');

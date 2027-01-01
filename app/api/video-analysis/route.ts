@@ -19,7 +19,7 @@ import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAcces
 import { claimVideo, lookUpVideoInfo, nameVideo, saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
 import { serverCaptions } from '@/lib/server-captions';
 import { isPlaceholderTitle } from '@/lib/video-info-provider';
-import { cachedAnalysis, findAnalysis, linkVideo, ownCaptions, savedDetails, usesCaptions } from '@/lib/video-cache';
+import { cachedAnalysis, findAnalysis, linkVideo, ownCaptions, savedDetails } from '@/lib/video-cache';
 import { rethrowUnavailable, dependencyUnavailable } from '@/lib/dependency-unavailable';
 
 type Input = z.infer<typeof videoAnalysisRequestSchema>;
@@ -159,10 +159,11 @@ async function handler(req: NextRequest) {
     }
 
     // Saving would replace the shared captions, so the first highlights must use them.
-    if (unfinished && !usesCaptions(unfinished, transcript)) return captionConflict(unfinished.language, videoInfo.language);
+    const own = row && ownCaptions(row, transcript);
+    if (unfinished && !own) return captionConflict(unfinished.language, videoInfo.language);
 
     // Everyone reads what is saved here, so the captions and title come from this server, not from the request.
-    const captions = (row && ownCaptions(row, transcript)) || await serverCaptions(videoId, transcript, videoInfo);
+    const captions = own ?? await serverCaptions(videoId, transcript, videoInfo);
     if (!captions) return noCredits({ error: "We couldn't confirm this video's captions. Reload the page, then try again." }, 409);
     const { language, availableLanguages } = captions;
     const duration = videoLength(captions.duration, transcript);
