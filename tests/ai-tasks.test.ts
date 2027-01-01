@@ -49,7 +49,7 @@ const reel = [{ title: 'The start', quote: { timestamp: '[00:15-00:30]', text: '
 const takeaways = [0, 1, 2, 3].map(i => ({ label: `Point ${i}`, insight: 'Useful', timestamps: ['00:15'] }));
 /** `shows` is the part of the answer that must reach the caller. `empty` is a reply with nothing in it, when that isn't plain nonsense. */
 interface Task { body?: object; answer?: unknown; shows?: string; empty?: unknown; row?: typeof saved; oneProvider?: boolean }
-const tasks: Record<string, Task[]> = {
+const tasks: Record<string, [Task, ...Task[]]> = {
   chat: [{ body: { message: 'Does it work?' }, answer: { answer: 'It works [00:15].' }, shows: 'It works [00:15].' }],
   'generate-image': [{ body: { videoId: 'abcdefghijk' }, oneProvider: true }],
   'generate-summary': [
@@ -59,7 +59,8 @@ const tasks: Record<string, Task[]> = {
   'generate-topics': [{ body: { mode: 'smart' }, answer: reel, shows: 'The start' }],
   'notes/enhance': [{ body: { quote: 'I like it, you know, right here.' }, answer: 'I like it right here.', shows: 'I like it right here.', empty: '""' }],
   'quick-preview': [{ answer: { overview: 'A short overview.' }, shows: 'A short overview.', empty: { overview: '  ' } }],
-  'suggested-questions': [{ row: saved, answer: ['What is one?', 'What is two?', 'What is three?'], shows: 'What is two?' }],
+  'suggested-questions': [{ row: saved, answer: ['What is one?', 'What is two?', 'What is three?'], shows: 'What is two?' },
+    { row: saved, answer: ['What is one?'], shows: 'What is one?', empty: [' '] }],
   'top-quotes': [{ answer: [{ title: 'Start', quote: 'Sentence number 1.', timestamp: '00:15' }], shows: 'Sentence number 1.' }],
   translate: [{ body: { texts: ['Hello'], targetLanguage: 'es' }, answer: '[OUTPUT_0]Hola[/OUTPUT_0]', shows: 'Hola' }],
   'video-analysis': [{ answer: reel, shows: 'The start' }, { row: saved, body: { theme: 'Beginnings' }, answer: reel, shows: 'The start' }],

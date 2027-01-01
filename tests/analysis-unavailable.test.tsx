@@ -980,17 +980,20 @@ it('generates the missing summary of a counted video when no allowance is left',
   await waitFor(() => expect(state.paid.mock.calls).toEqual([['/api/generate-summary']]));
 });
 
-it('reuses questions another viewer already saved', async () => {
+it.each([
+  [['Saved question?'], 'Saved question?|What evidence backs the main claim?|How do the key steps connect?'],
+  [['One?', 'Two?', 'Three?', 'Four?'], 'One?|Two?|Three?|Four?'],
+])('reuses questions another viewer already saved: %j', async (suggestedQuestions, shown) => {
   state.cacheStatus = 200;
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (input, init) => input === '/api/video-analysis'
     ? Response.json({ cached: true, transcript, topics: [{ id: 'topic-0', title: 'Conclusion', duration: 0, segments: [] }],
-      videoDbId: 'saved', suggestedQuestions: ['Saved question?'] })
+      videoDbId: 'saved', suggestedQuestions })
     : original(input, init));
   render(<AnalyzePage />);
   fireEvent.click(await screen.findByRole('button', { name: 'Analyze video' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Generate highlights' }));
-  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe('Saved question?|What evidence backs the main claim?|How do the key steps connect?'));
+  await waitFor(() => expect(screen.getByTestId('questions').textContent).toBe(shown));
   expect(state.paid).not.toHaveBeenCalledWith('/api/suggested-questions');
 });
 

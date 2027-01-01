@@ -15,5 +15,5 @@ export function buildSuggestedQuestionFallbacks(
   count = 3, exclude: Iterable<string> = [], existing: Iterable<string> = [],
 ) {
   const used = new Set([...exclude, ...existing].map(text => text.trim().toLowerCase()));
-  return questions.filter(text => !used.has(text.toLowerCase())).slice(0, count);
+  return questions.filter(text => !used.has(text.toLowerCase())).slice(0, Math.max(0, count));
 }

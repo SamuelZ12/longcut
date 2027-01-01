@@ -262,7 +262,8 @@ async function askForList<T>(
     const rows = (parsed as { items?: unknown })?.items ?? parsed;
     const usable = listOrEmpty(rows).map(row => zodSchema.element.safeParse(row))
       .filter(result => result.success).map(result => result.data);
-    if (!usable.length && !(Array.isArray(rows) && !rows.length)) onMiss?.();
+    // Only a complete empty list says there is nothing to find. A cut-off reply is repaired into one.
+    if (!usable.length && !/^\s*(?:```\w*)?\s*(?:\[\s*\]|\{\s*"items"\s*:\s*\[\s*\]\s*\})/.test(response)) onMiss?.();
     return usable;
   } catch (error) {
     signal?.throwIfAborted();
@@ -344,8 +345,8 @@ async function highlightsFromChunks(
   }
   const firstCount = Math.min(3, limit);
   const groups = await Promise.all([
-    select(early, 'first 3/5 of the video', 1, firstCount).catch(() => []),
-    select(late, 'final 2/5 of the video', 0, limit - firstCount).catch(() => []),
+    select(early, 'first 3/5 of the video', 1, firstCount),
+    select(late, 'final 2/5 of the video', 0, limit - firstCount),
   ]);
   return { topics: groups.flat(), candidates };
 }

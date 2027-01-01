@@ -77,7 +77,8 @@ ${transcriptContext(transcript)}
     const parsed = suggestedQuestionsSchema.parse(JSON.parse(raw));
     const questions = serverMade([...new Set(parsed.map(q => q.replace(/\s+/g, ' ').trim()))]
       .filter(q => q && !excludeLower.has(q.toLowerCase())));
-    if (shared && questions.length) {
+    if (!questions.length) return apiError(502, 'Failed to suggest questions');
+    if (shared) {
       await shareQuestions(shared.id, questions).catch(() => console.error('Questions not saved'));
     }
     // The page fills any gap with stock questions. This route only returns real ones.

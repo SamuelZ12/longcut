@@ -72,6 +72,8 @@ eslintConfig.push(
     ignores: ["**/__tests__/**", "lib/ai-providers/**", "lib/ai-client.ts", "lib/ai-processing.ts"],
     rules: restrictImports(...oneProvider, stockQuestions),
   },
+  { files: ["lib/video-save-utils.ts", "lib/shared-analysis.ts"], rules: { "no-restricted-syntax": ["error", lazyModels] } },
+  { files: ["app/**/route.ts"], rules: restrictImports(...oneProvider, stockQuestions) },
   { files: ["lib/ai-providers/**", "lib/ai-client.ts", "lib/ai-processing.ts"], rules: restrictImports(stockQuestions) },
 );
 
