@@ -12,6 +12,8 @@
     "test:video-writes-db": "node scripts/test-video-writes-db.mjs",
     "test:credit-writes-db": "node scripts/test-credit-writes-db.mjs",
     "test:account-data-db": "node scripts/test-account-data-db.mjs",
+    "test:private-by-default-db": "node scripts/test-private-by-default-db.mjs",
+    "check:db": "node scripts/check-db.mjs",
     "dev": "next dev --turbopack",
     "build": "next build --turbopack",
     "start": "next start",

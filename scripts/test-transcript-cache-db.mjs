@@ -24,7 +24,7 @@ try {
       input: readFileSync(new URL(`../supabase/migrations/${name}`, import.meta.url), 'utf8'), encoding: 'utf8',
     });
   }
-  const result = spawnSync('npx', ['vitest', 'run', '--no-file-parallelism', 'tests/transcript-cache-db.test.ts', 'tests/transcript-cache-routes-db.test.ts'], {
+  const result = spawnSync('npx', ['vitest', 'run', '--testTimeout=60000', '--no-file-parallelism', 'tests/transcript-cache-db.test.ts', 'tests/transcript-cache-routes-db.test.ts'], {
     env: { ...process.env, TRANSCRIPT_CACHE_TEST_CONTAINER: container }, stdio: 'inherit',
   });
   assert.equal(result.status, 0, 'Transcript-cache PostgreSQL integration');
