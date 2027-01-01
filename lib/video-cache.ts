@@ -5,6 +5,7 @@ import { buildVideoSlug, workspacePath } from './utils';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ensureMergedFormat, withoutOverlaps } from './transcript-sentence-merger';
 import { clipsWithinCaptions, isFiller, normalizeTranscript, sameCaptions } from './topic-utils';
+import { serverMade } from './server-made';
 import type { Topic, TranscriptSegment } from './types';
 
 interface AnalysisRow {
@@ -74,6 +75,18 @@ export function savedCaptions(row: AnalysisRow) {
 
 export function usesCaptions(row: AnalysisRow, captions: TranscriptSegment[]) {
   return savedCaptions(row).some(saved => sameCaptions(captions, saved));
+}
+
+/** The captions on screen, if they are this video's own. */
+export function ownCaptions(row: AnalysisRow, transcript: TranscriptSegment[]) {
+  return usesCaptions(row, transcript) ? serverMade({
+    transcript, language: row.language ?? undefined, availableLanguages: row.available_languages ?? undefined, duration: row.duration,
+  }) : null;
+}
+
+/** The title, channel and picture a saved video already has. */
+export function savedDetails(row: AnalysisRow) {
+  return serverMade({ title: row.title, author: row.author ?? undefined, thumbnail: row.thumbnail_url ?? undefined });
 }
 
 // Who created a video is an account ID, which only the server may read.

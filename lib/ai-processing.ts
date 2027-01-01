@@ -8,6 +8,7 @@ import {
   getProviderModelDefaults, LocationRefusedError, type ProviderKey,
 } from '@/lib/ai-providers';
 import { topicGenerationSchema } from '@/lib/schemas';
+import { serverMade, type ServerMade } from '@/lib/server-made';
 import { formatMinutes, parseTimestampRange } from '@/lib/timestamp-utils';
 import { formatTranscriptWithTimestamps, languageRequirement } from './prompts/transcript';
 import { getLanguageName } from '@/lib/language-utils';
@@ -453,7 +454,7 @@ function startTime({ segments, quote }: Highlight & Pick<Topic, 'segments'>) {
 
 export async function generateTopicsFromTranscript(
   transcript: TranscriptSegment[], options: GenerateTopicsOptions = {},
-): Promise<{ topics: Topic[]; candidates?: TopicCandidate[]; modelUsed: string; failed: boolean }> {
+): Promise<{ topics: ServerMade<Topic[]>; candidates?: TopicCandidate[]; modelUsed: string; failed: boolean }> {
   const limit = Math.max(1, Math.min(options.maxTopics ?? 5, 5));
   const primaryProvider = getEffectiveProviderKey(options.provider);
   let answered = false;
@@ -489,7 +490,7 @@ export async function generateTopicsFromTranscript(
     }));
   }
   // No model answered, which is not the same as a model finding nothing.
-  return { topics, candidates, modelUsed, failed: !answered };
+  return { topics: serverMade(topics), candidates, modelUsed, failed: !answered };
 }
 
 const THEME_STOP_WORDS = new Set([

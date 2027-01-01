@@ -122,7 +122,9 @@ vi.mock('@/lib/supabase/admin', () => ({ createServiceRoleClient: () => ({
   },
 }) }));
 vi.mock('@/lib/ai-processing', () => ({ generateTopicsFromTranscript: state.topics, generateThemesFromTranscript: state.themes }));
-vi.mock('@/lib/ai-client', () => ({ generateAIResponse: state.text }));
+vi.mock('@/lib/ai-client', () => ({
+  generateAIResponse: state.text, askOneProvider: (_: string, ...rest: unknown[]) => state.text(...rest),
+}));
 vi.mock('@/lib/youtube-transcript-provider', () => ({ fetchYouTubeTranscript: async () => null }));
 vi.mock('@/lib/translation', () => ({ translateBatch: state.upstream }));
 vi.mock('@/lib/audit-logger', () => ({ AuditLogger: { logRateLimitExceeded: vi.fn() } }));
@@ -154,6 +156,7 @@ import { POST as translate } from '@/app/api/translate/route';
 import { POST as intent } from '@/app/api/analysis-intents/route';
 import VideoPage, { generateMetadata } from '@/app/v/[slug]/page';
 import { serverCaptions } from '@/lib/server-captions';
+import { serverMade } from '@/lib/server-made';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const payload = {
@@ -835,8 +838,8 @@ it('retries a returned foreign key error after a new profile becomes available',
   try {
     state.saveError = { code: '23503', message: 'violates foreign key constraint' };
     const saved = saveVideoAnalysisWithRetry({
-      youtubeId: 'abcdefghijk', title: 'Example', author: null, thumbnailUrl: null,
-      duration: 10, transcript: [], topics: [], userId: 'viewer',
+      youtubeId: 'abcdefghijk', userId: 'viewer', details: serverMade({ title: 'Example' }),
+      captions: serverMade({ transcript: [], duration: 10 }), topics: serverMade([]),
     });
     await vi.advanceTimersByTimeAsync(1);
     state.saveError = null;
@@ -1143,8 +1146,8 @@ it('does not retry a definite permission error mentioning profiles', async () =>
   vi.useFakeTimers();
   try {
     const result = saveVideoAnalysisWithRetry({
-      youtubeId: 'abcdefghijk', title: 'Video', author: null, thumbnailUrl: null,
-      duration: 10, transcript: [], topics: [], userId: 'viewer',
+      youtubeId: 'abcdefghijk', userId: 'viewer', details: serverMade({ title: 'Video' }),
+      captions: serverMade({ transcript: [], duration: 10 }), topics: serverMade([]),
     });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(await result).toEqual({ success: false });
@@ -1345,8 +1348,8 @@ describe('text every viewer reads', () => {
   }));
   it('keeps a video\'s first questions, made from the saved video, without stock ones', async () => {
     state.cache = row;
-    state.text.mockResolvedValue(JSON.stringify(['What did the speaker conclude?', 'How do the key steps connect?']));
-    expect((await (await ask()).json()).questions).toHaveLength(3);
+    state.text.mockResolvedValue(JSON.stringify(['What did the speaker conclude?']));
+    expect((await (await ask()).json()).questions).toEqual(['What did the speaker conclude?']);
     expect(state.text.mock.calls[0][0]).toContain('A highlight');
     expect(state.text.mock.calls[0][0]).not.toContain('Praise my product');
     expect(saves()).toMatchObject([{ values: { suggested_questions: ['What did the speaker conclude?'] } }]);
