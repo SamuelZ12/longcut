@@ -8,21 +8,21 @@ import { videoLength } from './topic-utils';
 import { recentCaptions } from './transcript-cache';
 import { mergeTranscriptSegmentsIntoSentences } from './transcript-sentence-merger';
 import { findVideoId } from './video-cache';
-import { fetchYouTubeVideoInfo, type VideoInfoResponse } from './video-info-provider';
+import { fetchYouTubeVideoInfo } from './video-info-provider';
+import type { SavableCaptions } from './server-captions';
+import { requireServerMade, serverMade, type ServerMade } from './server-made';
+import type { Topic } from './types';
 import { fetchYouTubeTranscript } from './youtube-transcript-provider';
+
+type VideoDetails = ServerMade<{ title: string; author?: string; thumbnail?: string }>;
 
 interface VideoAnalysisParams {
   youtubeId: string;
-  title: string;
-  author: string | null;
-  duration: number;
-  thumbnailUrl: string | null;
-  transcript: unknown;
-  topics: unknown;
+  details: VideoDetails;
+  captions: SavableCaptions;
+  topics: ServerMade<Topic[]>;
   modelUsed?: string | null;
   userId?: string | null;
-  language?: string | null;
-  availableLanguages?: unknown;
   fillerTitle?: string;
 }
 
@@ -33,8 +33,8 @@ async function clearFiller(youtubeId: string, title: string) {
     .eq('youtube_id', youtubeId).eq('topics->0->>title', title));
 }
 
-export function lookUpVideoInfo(videoId: string) {
-  return fetchYouTubeVideoInfo(videoId, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }));
+export async function lookUpVideoInfo(videoId: string): Promise<VideoDetails> {
+  return serverMade(await fetchYouTubeVideoInfo(videoId, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) })));
 }
 
 /** The save function leaves a row's owner alone. Whoever paid for its first highlights owns a video that has none. */
@@ -45,7 +45,9 @@ export async function claimVideo(id: string, userId: string, topicTitle: string)
 }
 
 /** Replaces a placeholder title once YouTube gives the real one. */
-export async function nameVideo(id: string, placeholder: string, { title, author, thumbnail }: Partial<VideoInfoResponse>) {
+export async function nameVideo(id: string, placeholder: string, details: VideoDetails) {
+  requireServerMade(details);
+  const { title, author, thumbnail } = details;
   checked(await createServiceRoleClient().from('video_analyses')
     .update({ title, author, thumbnail_url: thumbnail }).eq('id', id).eq('title', placeholder));
 }
@@ -83,23 +85,25 @@ export async function saveVideoWithoutHighlights(videoId: string): Promise<{ id?
 
 // A just-created account may have to wait for its profile before the foreign key can resolve.
 export async function saveVideoAnalysisWithRetry(params: VideoAnalysisParams) {
+  const { details, captions, topics } = params;
+  requireServerMade(details, captions, topics);
   for (let attempt = 1; ; attempt++) {
     try {
       if (params.fillerTitle) await clearFiller(params.youtubeId, params.fillerTitle);
       const { data } = checked(await createServiceRoleClient().rpc('insert_video_analysis_server', {
         p_youtube_id: params.youtubeId,
-        p_title: params.title,
-        p_author: params.author,
-        p_duration: params.duration,
-        p_thumbnail_url: params.thumbnailUrl,
-        p_transcript: params.transcript,
-        p_topics: params.topics,
+        p_title: details.title,
+        p_author: details.author || null,
+        p_duration: videoLength(captions.duration, captions.transcript),
+        p_thumbnail_url: details.thumbnail || null,
+        p_transcript: captions.transcript,
+        p_topics: topics,
         p_summary: null,
         p_suggested_questions: null,
         p_model_used: params.modelUsed ?? null,
         p_user_id: params.userId ?? null,
-        p_language: params.language ?? null,
-        p_available_languages: params.availableLanguages ?? null
+        p_language: captions.language || null,
+        p_available_languages: captions.availableLanguages || null
       }));
       if (typeof data !== 'string' || !data) throw new Error('Missing saved analysis ID');
 

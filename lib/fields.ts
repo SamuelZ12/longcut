@@ -16,3 +16,7 @@ export function listOrEmpty(value: unknown): unknown[];
 export function listOrEmpty(value: unknown) {
   return Array.isArray(value) ? value : [];
 }
+
+export function questionList(value: unknown[] | null | undefined) {
+  return listOrEmpty(value).map(trimmed).filter(Boolean);
+}

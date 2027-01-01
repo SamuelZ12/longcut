@@ -26,6 +26,9 @@ export interface ProviderGenerateResult {
   model: string;
 }
 
+/** Every adapter throws this when its provider refuses the visitor's location, so one rule can pick the backup. */
+export class LocationRefusedError extends Error {}
+
 export interface ProviderAdapter {
   readonly defaultModel: string;
   generate(params: ProviderGenerateParams): Promise<ProviderGenerateResult>;

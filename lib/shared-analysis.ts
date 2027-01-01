@@ -5,6 +5,7 @@ import { getFallbackVideoInfo } from './video-info-provider';
 import { createServiceRoleClient } from './supabase/admin';
 import { checked } from './supabase/result';
 import { findAnalysis, savedCaptions, usesCaptions } from './video-cache';
+import { requireServerMade, type ServerMade } from './server-made';
 import type { TranscriptSegment } from './types';
 
 /** Everything the browser supplies to a prompt whose result other viewers will read. */
@@ -29,11 +30,17 @@ function madeFrom(video: SavedVideo, { title, author, language, captions }: Prom
 
 const empty = { summary: '""', suggested_questions: '[]' };
 
-/** Adds what a shared video is missing. Never replaces what it has. */
-export async function fillMissing(id: string, column: keyof typeof empty, value: unknown) {
+// Adds what a shared video is missing. Never replaces what it has. Not exported: callers say what they save, and how it was made.
+async function fillMissing(id: string, column: keyof typeof empty, value: unknown) {
   checked(await createServiceRoleClient().from('video_analyses')
     .update({ [column]: value, updated_at: new Date().toISOString() }).eq('id', id)
     .or(`${column}.is.null,${column}.in.(null,${JSON.stringify(empty[column])})`));
+}
+
+/** Saves questions this server made from a video that sharedVideo returned. */
+export async function shareQuestions(id: string, questions: ServerMade<string[]>) {
+  requireServerMade(questions);
+  return fillMissing(id, 'suggested_questions', questions);
 }
 
 /** The saved video these captions belong to, for work whose result can be shared. */
@@ -53,7 +60,9 @@ function receipt(videoId: string, { title, author, language, captions }: PromptS
  * Saves a summary this server has just made. A new video has no row yet, so the browser gets a receipt
  * instead: proof that this server wrote exactly this text from exactly these captions.
  */
-export async function shareSummary(videoId: string, source: PromptSource, summary: string) {
+export async function shareSummary(videoId: string, source: PromptSource, made: ServerMade<{ summary: string }>) {
+  requireServerMade(made);
+  const { summary } = made;
   try {
     const video = await findAnalysis(createServiceRoleClient(), videoId);
     if (video && madeFrom(video, source)) {

@@ -9,20 +9,6 @@ import { quickPreviewSchema } from '@/lib/schemas';
 import { safeJsonParse } from '@/lib/json-utils';
 import { getLanguageName } from '@/lib/language-utils';
 
-function fallback({ videoTitle, channelName, videoDescription }: {
-  videoTitle?: string; channelName?: string; videoDescription?: string;
-}) {
-  if (videoDescription && videoDescription.trim()) {
-    const excerpt = videoDescription.trim().split(/\s+/).slice(0, 40).join(' ');
-    const prefix = videoTitle ? `Preview of "${videoTitle}":` : 'Preview:';
-    return `${prefix} ${excerpt}${excerpt.endsWith('.') ? '' : '...'}`;
-  }
-  if (videoTitle && channelName) return `${channelName} digs into "${videoTitle}". We’re surfacing the key ideas for you...`;
-  if (videoTitle) return `Analyzing "${videoTitle}" to capture the standout moments and takeaways...`;
-  if (channelName) return `Exploring the latest from ${channelName}. Highlights coming together...`;
-  return 'Analyzing this video to surface the big ideas and timestamps...';
-}
-
 function excerpt(segments: TranscriptSegment[]) {
   const words: string[] = [];
   const limit = 500;
@@ -50,8 +36,7 @@ async function handler(request: NextRequest) {
       return apiError(400, 'Invalid request');
     }
     const trimmedPreview = excerpt(transcript);
-    const backup = fallback(body);
-    if (!trimmedPreview) return NextResponse.json({ preview: backup });
+    if (!trimmedPreview) return apiError(400, 'Transcript is required');
 
     const languageInstruction = language && language !== 'en'
       ? `\n<languageRequirement>IMPORTANT: Generate the overview in ${getLanguageName(language)} to match the video's language.</languageRequirement>`
@@ -80,15 +65,11 @@ ${trimmedPreview}
 ]]></transcriptExcerpt>
 </task>`;
 
-    try {
-      const raw = await generateAIResponse(prompt, { temperature: 0.7, zodSchema: quickPreviewSchema });
-      const { overview } = quickPreviewSchema.parse(safeJsonParse(raw));
-      return NextResponse.json({ preview: overview.trim() || backup });
-    } catch {
-      return NextResponse.json({ preview: backup });
-    }
+    const raw = await generateAIResponse(prompt, { temperature: 0.7, zodSchema: quickPreviewSchema });
+    const preview = quickPreviewSchema.parse(safeJsonParse(raw)).overview.trim();
+    return preview ? NextResponse.json({ preview }) : apiError(502, 'Failed to generate preview');
   } catch {
-    return apiError(500, 'Failed to generate preview');
+    return apiError(502, 'Failed to generate preview');
   }
 }
 

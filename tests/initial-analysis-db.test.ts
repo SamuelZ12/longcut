@@ -80,7 +80,7 @@ import { withCaptionReceipt } from '@/lib/server-captions';
 import { initialAIAttempt } from '@/lib/initial-ai-context';
 import { withInitialAnalysis } from '@/lib/initial-analysis-spend';
 import { NextResponse } from 'next/server';
-import { generateAIResponse } from '@/lib/ai-client';
+import { askOneProvider } from '@/lib/ai-client';
 
 const videoId = 'abcdefghijk';
 const payload = { videoId, url: `https://youtu.be/${videoId}`, transcript: [{ text: 'Useful sentence.', start: 0, duration: 5 }],
@@ -334,7 +334,7 @@ describe.skipIf(!local)('initial-analysis actual PostgreSQL admission and mocked
     vi.stubEnv('GEMINI_API_KEY', 'mock');
     state.paid.mockImplementation(async () => Response.json({ error: { message: 'rate limit' } }, { status: 429 }));
     const route = withInitialAnalysis('summary', async () => {
-      const generate = () => generateAIResponse('Test prompt', { provider: 'gemini' });
+      const generate = () => askOneProvider('gemini', 'Test prompt');
       await expect(generate()).rejects.toThrow('All Gemini models failed');
       expect(state.paid).toHaveBeenCalledTimes(2);
       // Exercise admission again even when the model list contains exactly two entries.

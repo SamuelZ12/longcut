@@ -1,13 +1,14 @@
 import { listOrEmpty } from './fields';
 import type { TranscriptSegment, Topic, TopicCandidate, VideoInfo, TopicGenerationMode } from '@/lib/types';
 import { quoteKey, normalizeForMatching, buildTranscriptIndex, findTextInTranscript, type TranscriptIndex } from '@/lib/quote-matcher';
-import { generateAIResponse } from '@/lib/ai-client';
+import { askOneProvider, generateAIResponse } from '@/lib/ai-client';
 import { initialAIContext } from '@/lib/initial-ai-context';
 import {
   availableProviders, backupProvider, getProviderBehavior, getEffectiveProviderKey,
-  getProviderModelDefaults, refusesLocation, type ProviderKey,
+  getProviderModelDefaults, LocationRefusedError, type ProviderKey,
 } from '@/lib/ai-providers';
 import { topicGenerationSchema } from '@/lib/schemas';
+import { serverMade, type ServerMade } from '@/lib/server-made';
 import { formatMinutes, parseTimestampRange } from '@/lib/timestamp-utils';
 import { formatTranscriptWithTimestamps, languageRequirement } from './prompts/transcript';
 import { getLanguageName } from '@/lib/language-utils';
@@ -33,6 +34,9 @@ interface GenerateTopicsOptions {
   proModel?: string;
   language?: string;
 }
+
+// onMiss reports a request that brought back nothing usable, which is not the same as finding nothing.
+type Search = GenerateTopicsOptions & { onMiss?: () => void };
 
 const CHUNK_MAX_CANDIDATES = 2;
 const CHUNK_CONCURRENCY = 4;
@@ -248,21 +252,25 @@ ${transcriptWithTimestamps}
 
 async function askForList<T>(
   prompt: string, provider: ProviderKey, model: string, temperature: number, zodSchema: z.ZodArray<z.ZodType<T>>,
-  signal?: AbortSignal,
+  { signal, onMiss }: Search,
 ): Promise<T[]> {
   try {
     signal?.throwIfAborted();
-    const response = await generateAIResponse(prompt, { provider, model, temperature, zodSchema, signal });
+    const response = await askOneProvider(provider, prompt, { model, temperature, zodSchema, signal });
     const parsed = response && safeJsonParse(response);
     // A damaged final row should not discard earlier, complete selections.
     const rows = (parsed as { items?: unknown })?.items ?? parsed;
-    return listOrEmpty(rows).map(row => zodSchema.element.safeParse(row))
+    const usable = listOrEmpty(rows).map(row => zodSchema.element.safeParse(row))
       .filter(result => result.success).map(result => result.data);
+    // Only a complete empty list says there is nothing to find. A cut-off reply is repaired into one.
+    if (!usable.length && !/^\s*(?:```\w*)?\s*(?:\[\s*\]|\{\s*"items"\s*:\s*\[\s*\]\s*\})/.test(response)) onMiss?.();
+    return usable;
   } catch (error) {
     signal?.throwIfAborted();
     // Asking again with other prompts would only use up the attempts that a backup needs.
-    if (refusesLocation(error)) throw error;
+    if (error instanceof LocationRefusedError) throw error;
     console.error('Highlight generation failed:', error);
+    onMiss?.();
     return [];
   }
 }
@@ -286,12 +294,12 @@ function allowed(options: GenerateTopicsOptions) {
 }
 
 async function highlightsFromChunks(
-  chunks: Chunk[], duration: number, options: GenerateTopicsOptions,
+  chunks: Chunk[], duration: number, options: Search,
   provider: ProviderKey, model: string, limit: number,
 ) {
   async function collect(chunk: Chunk) {
     const prompt = buildChunkPrompt(chunk, options);
-    const topics = await askForList(prompt, provider, model, 0.6, topicGenerationSchema, options.signal);
+    const topics = await askForList(prompt, provider, model, 0.6, topicGenerationSchema, options);
     return topics.slice(0, CHUNK_MAX_CANDIDATES).filter(allowed(options)).map(({ title, quote }) => ({
       title, quote, chunkStart: chunk.start, chunkEnd: chunk.end,
     }));
@@ -316,7 +324,7 @@ async function highlightsFromChunks(
       candidateIndex: z.number().int().min(1),
       title: z.string().min(1).max(120),
     })).max(count);
-    const selections = await askForList(prompt, provider, model, 0.4, schema, options.signal);
+    const selections = await askForList(prompt, provider, model, 0.4, schema, options);
     const selected = uniqueBy(selections, row => row.candidateIndex)
       .filter(row => group[row.candidateIndex - 1]).slice(0, count)
       .map(({ candidateIndex, title }) => {
@@ -337,8 +345,8 @@ async function highlightsFromChunks(
   }
   const firstCount = Math.min(3, limit);
   const groups = await Promise.all([
-    select(early, 'first 3/5 of the video', 1, firstCount).catch(() => []),
-    select(late, 'final 2/5 of the video', 0, limit - firstCount).catch(() => []),
+    select(early, 'first 3/5 of the video', 1, firstCount),
+    select(late, 'final 2/5 of the video', 0, limit - firstCount),
   ]);
   return { topics: groups.flat(), candidates };
 }
@@ -373,14 +381,14 @@ export async function retryProviderBackedTopicGeneration<T>({
 }
 
 async function generateHighlights(
-  transcript: TranscriptSegment[], options: GenerateTopicsOptions, provider: ProviderKey, limit: number,
+  transcript: TranscriptSegment[], options: Search, provider: ProviderKey, limit: number,
 ) {
   const model = getProviderBackedTopicModel({ ...options, provider });
   const fullOnly = getProviderBehavior(provider).forceFullTranscriptTopicGeneration;
   const fast = options.fastModel ?? getProviderModelDefaults(provider).fastModel;
   async function fullTranscript() {
     const prompt = buildTranscriptPrompt(transcript, options);
-    const topics = await askForList(prompt, provider, model, 0.7, topicGenerationSchema, options.signal);
+    const topics = await askForList(prompt, provider, model, 0.7, topicGenerationSchema, options);
     return uniqueBy(topics.filter(allowed(options)), byQuote);
   }
 
@@ -451,15 +459,22 @@ function startTime({ segments, quote }: Highlight & Pick<Topic, 'segments'>) {
 
 export async function generateTopicsFromTranscript(
   transcript: TranscriptSegment[], options: GenerateTopicsOptions = {},
-): Promise<{ topics: Topic[]; candidates?: TopicCandidate[]; modelUsed: string }> {
+): Promise<{ topics: ServerMade<Topic[]>; candidates?: TopicCandidate[]; modelUsed: string; failed: boolean }> {
   const limit = Math.max(1, Math.min(options.maxTopics ?? 5, 5));
   const primaryProvider = getEffectiveProviderKey(options.provider);
   const settings = (provider: ProviderKey) => provider === primaryProvider
     ? options : { ...options, fastModel: undefined, proModel: undefined };
+  // Whether one provider read the whole video without a missing or unusable reply.
+  let searched = false;
   const { result, providerUsed } = await retryProviderBackedTopicGeneration({
     primaryProvider,
     availableProviderKeys: availableProviders(),
-    run: provider => generateHighlights(transcript, settings(provider), provider, limit),
+    run: async provider => {
+      let missed = false;
+      const found = await generateHighlights(transcript, { ...settings(provider), onMiss: () => { missed = true; } }, provider, limit);
+      searched ||= !missed;
+      return found;
+    },
     isUsableResult: value => !!value?.topics.length,
   });
   options.signal?.throwIfAborted();
@@ -484,7 +499,7 @@ export async function generateTopicsFromTranscript(
       key: quoteKey(item.quote), title: item.title, quote: { timestamp: item.quote.timestamp, text: item.quote.text },
     }));
   }
-  return { topics, candidates, modelUsed };
+  return { topics: serverMade(topics), candidates, modelUsed, failed: !topics.length && !searched };
 }
 
 const THEME_STOP_WORDS = new Set([

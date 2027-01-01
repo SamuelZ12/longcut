@@ -14,9 +14,23 @@ npm run build         # Build production bundle with Turbopack
 npm start            # Start production server
 npm run lint         # Run ESLint on the codebase (warnings fail)
 npm run check        # Type check, lint, dead-code check (knip) and tests
+npm run check:db     # Database permission and spending tests, each on its own PostgreSQL (needs Docker)
 ```
 
-Run `npm run check` before finishing any change; it must pass. CI runs the same command on every PR and before deploy. To run it as a pre-commit hook too, run `git config core.hooksPath .githooks` once per clone. When knip reports unused code, delete it rather than adding an ignore.
+Run `npm run check` before finishing any change; it must pass. CI runs the same command on every PR and before deploy, and `npm run check:db` on every PR. To run it as a pre-commit hook too, run `git config core.hooksPath .githooks` once per clone. When knip reports unused code, delete it rather than adding an ignore.
+
+## Rules and what enforces them
+
+Each of these was broken at least twice. When a new mistake repeats, fix its cause, add a check that fails on the old code, and add a row. Drop a row once the mistake can't happen.
+
+| Rule | What enforces it |
+|---|---|
+| When AI work fails, say so. Never answer with a stand-in (equal slices as highlights, the original as a translation) | `tests/ai-tasks.test.ts` fails every model provider for every route, and fails if a new route that asks a model isn't listed |
+| Stock questions are for the screen, never saved | Lint: server code can't import `lib/suggested-question-fallback.ts` |
+| Every AI feature works when a provider refuses the visitor's location (Hong Kong) | `tests/ai-tasks.test.ts` for every route; lint on calls that skip the backup; `refusesHongKong` is required for each provider in `provider-config.ts` |
+| What everyone reads comes from this server, not from a request body | Types: the save functions take only `ServerMade` values (`lib/server-made.ts`); lint: only two files write `video_analyses` |
+| New tables and functions are closed to clients until a migration grants access | Database defaults (`20270103100000_private_by_default.sql`), tested by `npm run check:db` |
+| A new kind of write is tried on the live database in a rolled-back transaction before release. The live tables differ from a local rebuild | Nothing yet: judgment |
 
 ## Architecture & Structure
 
@@ -73,13 +87,12 @@ The app uses Next.js 15 App Router with two main pages:
 - `/api/check-limit`: Validates rate limits for authenticated/anonymous users
 - `/api/check-video-cache`: Checks if video analysis already exists
 - `/api/video-analysis`: Fetches/stores analyzed video data in Supabase
-- `/api/update-video-analysis`: Updates existing video analysis
+- `/api/update-video-analysis`: Saves a summary this server wrote before the video had a row, proven by its receipt
 - `/api/toggle-favorite`: Manages user video favorites
 - `/api/link-video`: Links video analysis to authenticated user account
 - `/api/notes`: CRUD operations for user notes
 - `/api/notes/all`: Fetches all notes across all videos for a user
 - `/api/csrf-token`: Provides CSRF tokens for secure state-changing requests
-- `/api/save-analysis`: Saves complete video analysis to database
 
 ### Key Technical Implementation
 
@@ -137,8 +150,6 @@ The application supports dynamic topic generation based on user-selected themes:
 
 #### Async Operation Management (`lib/promise-utils.ts`)
 - **AbortManager**: Centralized abort controller management with automatic cleanup and timeouts
-- **backgroundOperation**: Non-blocking operations that log errors without disrupting UI
-- **safePromise**: Returns `[data, error]` tuples for Go-style error handling
 - Prevents memory leaks from abandoned requests during navigation/unmount
 
 #### Notes System
@@ -156,9 +167,9 @@ Users can create, edit, and manage notes throughout the application:
 - `DELETE /api/notes`: Delete note by ID (requires auth)
 - `GET /api/notes/all`: Fetch all notes across all videos (requires auth)
 
-**Database Schema** (Supabase table: `notes`):
+**Database Schema** (Supabase table: `user_notes`):
 ```sql
-notes (
+user_notes (
   id: uuid PRIMARY KEY,
   user_id: uuid REFERENCES auth.users,
   video_id: uuid REFERENCES video_analyses,
@@ -245,7 +256,7 @@ The application uses aggressive parallel processing to minimize latency:
 2. **Analysis Generation**:
    - Topics generation + Summary generation (parallel using `Promise.allSettled`)
    - Suggested questions generation (background after topics complete)
-   - Database save operations (background via `backgroundOperation`)
+   - The server saves highlights, summaries and questions as it makes them
 
 3. **Cached Videos**:
    - Load all data from cache instantly
@@ -273,12 +284,12 @@ The application uses aggressive parallel processing to minimize latency:
 
 **Tables**:
 - `video_analyses`: Stores complete video analysis
-  - Fields: `id`, `youtube_id`, `user_id`, `title`, `author`, `thumbnail_url`, `duration`, `transcript`, `topics`, `summary`, `suggested_questions`, `created_at`, `updated_at`
-- `user_favorites`: User's favorited videos
-  - Fields: `user_id`, `video_analysis_id`, `created_at`
+  - Fields: `id`, `youtube_id`, `created_by` (server only), `title`, `author`, `thumbnail_url`, `duration`, `transcript`, `topics`, `summary`, `suggested_questions`, `created_at`, `updated_at`
+- `user_videos`: Each account's library and favorites
+  - Fields: `user_id`, `video_id`, `is_favorite`, `accessed_at`
 - `rate_limit_logs`: Tracks API usage for rate limiting
   - Fields: `identifier`, `action`, `timestamp`, `metadata`
-- `notes`: User notes on videos
+- `user_notes`: User notes on videos
   - Fields: `id`, `user_id`, `video_id`, `source`, `source_id`, `text`, `metadata`, `created_at`, `updated_at`
 
 **Caching Strategy**:
@@ -292,10 +303,9 @@ The application uses aggressive parallel processing to minimize latency:
 ### Development Patterns
 
 #### Error Handling
-- Use `backgroundOperation` for non-critical operations (saving to DB, generating suggestions)
+- Run non-critical requests (generating suggestions) with `AbortManager.background`
 - Display user-friendly error messages, log technical details server-side
 - Graceful degradation: If summary generation fails, show error but keep topics visible
-- Use `safePromise` for predictable error handling without try-catch
 
 #### State Updates
 - Batch related state updates together to minimize re-renders

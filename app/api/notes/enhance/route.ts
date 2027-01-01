@@ -10,8 +10,6 @@ const enhancePayloadSchema = z.object({
     .trim().min(12, "Quote is too short to enhance"),
 });
 
-const fillerPattern = /\b(?:uh|um|er|ah|you\s+know|i\s+mean|like|kinda|kind\s+of|sort\s+of|you\s+see|right|okay|ok|yeah|so\s+yeah|mmm|hmm|y'know)\b/gi;
-
 function wrapInCdata(text: string): string {
   return `<![CDATA[${text.replace(/]]>/g, "]]]]><![CDATA[>")}]]>`;
 }
@@ -26,12 +24,6 @@ function tidyWhitespace(text: string): string {
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[^\S\r\n]{2,}/g, " ")
     .trim();
-}
-
-function fallbackClean(text: string): string {
-  return text.split(/\n+/)
-    .map(line => line.replace(fillerPattern, "").replace(/\s+/g, " ").trim())
-    .filter(Boolean).join("\n") || text;
 }
 
 async function handler(req: NextRequest) {
@@ -62,7 +54,8 @@ async function handler(req: NextRequest) {
   }).then(text => tidyWhitespace(text ?? "")).catch(error => {
     if (!req.signal.aborted) console.error("AI enhancement failed:", error);
   });
-  return NextResponse.json({ cleanedText: result || fallbackClean(quote) });
+  if (!result) return apiError(502, "We couldn't clean up this text, so it's unchanged. Please try again.");
+  return NextResponse.json({ cleanedText: result });
 }
 
 export const POST = withUser(handler, {

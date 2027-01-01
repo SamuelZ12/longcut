@@ -22,11 +22,11 @@ it.each([summary, questions, quotes])('does not send unusable captions to a mode
   expect(generate).not.toHaveBeenCalled();
 });
 
-it('validates preview captions and optional fields before use while keeping empty previews local', async () => {
+it('validates preview captions and optional fields before use, and refuses an empty transcript', async () => {
   const row = { start: 0, duration: 1, text: 'Example' };
   expect((await preview(request([null]))).status).toBe(400);
   expect((await preview(request([row], { videoDescription: 1 }))).status).toBe(400);
   expect((await preview(request([row], { tags: 'wrong' }))).status).toBe(400);
-  expect((await preview(request([]))).status).toBe(200);
+  expect((await preview(request([]))).status).toBe(400);
   expect(generate).not.toHaveBeenCalled();
 });

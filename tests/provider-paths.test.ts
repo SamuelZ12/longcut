@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { generateTopicsFromTranscript } from '@/lib/ai-processing';
-import { generateStructuredContent } from '@/lib/ai-providers';
+import { generateStructuredContent, generateWithProvider } from '@/lib/ai-providers';
 
 const send = vi.fn<typeof fetch>();
 const reply = (content: unknown) => Response.json({ choices: [{ message: { content } }] });
@@ -23,7 +23,7 @@ afterEach(() => {
 test('only the primary provider gets the configured model', async () => {
   send.mockImplementation(async () => reply('Hello'));
   await generateStructuredContent({ prompt: 'Question' });
-  await generateStructuredContent({ prompt: 'Question', provider: 'grok' });
+  await generateWithProvider('grok', { prompt: 'Question' });
   expect(payloads().map(body => body.model)).toEqual(['preferred', 'grok-4-1-fast-non-reasoning']);
 });
 
@@ -38,14 +38,14 @@ test.each([undefined, 'custom'])('a highlight retry sends the alternate model wi
 
 test('Grok chat requests use the completion token limit', async () => {
   send.mockResolvedValueOnce(reply('Hello'));
-  await generateStructuredContent({ prompt: 'Question', provider: 'grok', maxOutputTokens: 177 });
+  await generateWithProvider('grok', { prompt: 'Question', maxOutputTokens: 177 });
   expect(payloads()[0].max_completion_tokens).toBe(177);
   expect(payloads()[0]).not.toHaveProperty('max_output_tokens');
 });
 
-test.each(['grok', 'minimax'])('%s assembles the entire reply before parsing', async provider => {
+test.each(['grok', 'minimax'] as const)('%s assembles the entire reply before parsing', async provider => {
   send.mockResolvedValueOnce(reply([{ text: '' }, { text: '["one"' }, { text: ',"two"]' }]));
-  const result = await generateStructuredContent({ prompt: 'Question', provider });
+  const result = await generateWithProvider(provider, { prompt: 'Question' });
   expect(JSON.parse(result.content)).toEqual(['one', 'two']);
 });
 
@@ -60,7 +60,7 @@ test('a MiniMax throttle in an HTTP 200 body activates implicit fallback', async
 
 test.each(['think', 'thinking'])('unclosed <%s> text is never returned as the answer', async tag => {
   send.mockResolvedValueOnce(reply('<' + tag + '>unfinished response'));
-  await expect(generateStructuredContent({ provider: 'minimax', prompt: 'Question' })).rejects.toThrow('empty response');
+  await expect(generateWithProvider('minimax', { prompt: 'Question' })).rejects.toThrow('empty response');
 });
 
 test.each(['throttle', 'timeout'])('an implicit Grok %s permits one alternate attempt', async failure => {
@@ -86,7 +86,7 @@ test('a Gemini location rejection goes to a backup for every task', async () => 
 
 test('an explicit provider still controls its own retries', async () => {
   send.mockResolvedValueOnce(new Response(null, { status: 429, statusText: 'Too Many Requests' }));
-  await expect(generateStructuredContent({ prompt: 'Question', provider: 'grok' })).rejects.toThrow('Too Many Requests');
+  await expect(generateWithProvider('grok', { prompt: 'Question' })).rejects.toThrow('Too Many Requests');
   expect(send).toHaveBeenCalledTimes(1);
 });
 
@@ -126,7 +126,7 @@ test('keeps cancellation as the failure when the second provider rejects late', 
 test('keeps a literal opening tag inside an answer after a reasoning prefix', async () => {
   const answer = JSON.stringify({ answer: 'An example starts with <think>.', timestamps: [] });
   send.mockResolvedValueOnce(reply('<think>hidden</think>\n' + answer));
-  expect((await generateStructuredContent({ provider: 'minimax', prompt: 'Question' })).content).toBe(answer);
+  expect((await generateWithProvider('minimax', { prompt: 'Question' })).content).toBe(answer);
 });
 
 test.each([[408, 'deadline exceeded', 2], [400, 'maximum 5000 tokens', 1]] as const)(
@@ -139,3 +139,15 @@ test.each([[408, 'deadline exceeded', 2], [400, 'maximum 5000 tokens', 1]] as co
     expect(send).toHaveBeenCalledTimes(count);
   },
 );
+
+test.each([['XAI_API_KEY', 2], ['OPENAI_API_KEY', 1]] as const)('a location refusal goes only to a provider that serves the location (%s)', async (key, calls) => {
+  vi.stubEnv('AI_PROVIDER', 'gemini');
+  for (const name of ['XAI_API_KEY', 'MINIMAX_API_KEY', 'OPENAI_API_KEY']) vi.stubEnv(name, name === key ? 'mock' : undefined);
+  vi.stubEnv('GEMINI_API_KEY', 'mock');
+  send.mockResolvedValueOnce(Response.json({ error: { message: 'User location is not supported for the API use.' } }, { status: 400 }))
+    .mockResolvedValueOnce(reply('Answer'));
+  const asked = generateStructuredContent({ prompt: 'Question' });
+  if (calls === 2) expect(await asked).toMatchObject({ content: 'Answer', provider: 'grok' });
+  else await expect(asked).rejects.toThrow('does not serve this location');
+  expect(send).toHaveBeenCalledTimes(calls);
+});

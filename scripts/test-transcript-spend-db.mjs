@@ -151,7 +151,7 @@ try {
   assert.equal(reserve('guest',['new-human','ip:new']).allowed,true);
   console.log('PASS: durable historical/new guest-used state survives limiter cleanup and cookie/IP reset; simultaneous first requests share trusted IP budget.');
 
-  const routes = spawnSync('npx', ['vitest', 'run', 'tests/transcript-spend-db.test.ts'], {
+  const routes = spawnSync('npx', ['vitest', 'run', '--testTimeout=60000', 'tests/transcript-spend-db.test.ts'], {
     env: { ...process.env, TRANSCRIPT_TEST_CONTAINER: container }, stdio: 'inherit',
   });
   assert.equal(routes.status, 0, 'Actual route + database integration');

@@ -1,4 +1,4 @@
-import { listOrEmpty, trimmed } from '@/lib/fields';
+// Stock questions fill gaps on screen. The lint rules keep this module out of server code, so they can never be saved as a video's own.
 const questions = [
   "What evidence backs the main claim?",
   "How do the key steps connect?",
@@ -11,18 +11,9 @@ const questions = [
   "Which statement deserves closer scrutiny?"
 ];
 
-/** Stock questions fill gaps on screen. They are never saved as a video's own. */
-export function withoutStockQuestions(list: string[]) {
-  return list.filter(text => !questions.includes(text));
-}
-
-export function questionList(value: unknown[] | null | undefined) {
-  return listOrEmpty(value).map(trimmed).filter(Boolean);
-}
-
 export function buildSuggestedQuestionFallbacks(
   count = 3, exclude: Iterable<string> = [], existing: Iterable<string> = [],
 ) {
   const used = new Set([...exclude, ...existing].map(text => text.trim().toLowerCase()));
-  return questions.filter(text => !used.has(text.toLowerCase())).slice(0, count);
+  return questions.filter(text => !used.has(text.toLowerCase())).slice(0, Math.max(0, count));
 }

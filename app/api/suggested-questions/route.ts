@@ -1,4 +1,4 @@
-import { stringValue, trimmed } from '@/lib/fields';
+import { questionList, stringValue, trimmed } from '@/lib/fields';
 import { NextRequest, NextResponse } from 'next/server';
 import { hasCaptions } from '@/lib/validation';
 import { apiError } from '@/lib/api-error';
@@ -8,8 +8,8 @@ import { SECURITY_PRESETS, withSecurity } from '@/lib/security-middleware';
 import { RATE_LIMITS } from '@/lib/rate-limiter';
 import { generateAIResponse } from '@/lib/ai-client';
 import { suggestedQuestionsSchema } from '@/lib/schemas';
-import { buildSuggestedQuestionFallbacks, questionList, withoutStockQuestions } from '@/lib/suggested-question-fallback';
-import { fillMissing, sharedVideo } from '@/lib/shared-analysis';
+import { serverMade } from '@/lib/server-made';
+import { shareQuestions, sharedVideo } from '@/lib/shared-analysis';
 
 async function handler(request: NextRequest) {
   try {
@@ -73,24 +73,19 @@ ${transcriptContext(transcript)}
 ]]></transcript>
 </task>`;
 
-    let questions: string[] = [];
-    try {
-      const raw = await generateAIResponse(prompt, { temperature: 0.6, zodSchema: suggestedQuestionsSchema });
-      const parsed = suggestedQuestionsSchema.parse(JSON.parse(raw));
-      questions = [...new Set(parsed.map(q => q.replace(/\s+/g, ' ').trim()))]
-        .filter(q => q && !excludeLower.has(q.toLowerCase()));
-    } catch { /* The same fallbacks fill empty and partial replies. */ }
-
-    const own = withoutStockQuestions(questions);
-    if (shared && own.length) {
-      await fillMissing(shared.id, 'suggested_questions', own).catch(() => console.error('Questions not saved'));
+    const raw = await generateAIResponse(prompt, { temperature: 0.6, zodSchema: suggestedQuestionsSchema });
+    const parsed = suggestedQuestionsSchema.parse(JSON.parse(raw));
+    const questions = serverMade([...new Set(parsed.map(q => q.replace(/\s+/g, ' ').trim()))]
+      .filter(q => q && !excludeLower.has(q.toLowerCase())));
+    if (!questions.length) return apiError(502, 'Failed to suggest questions');
+    if (shared) {
+      await shareQuestions(shared.id, questions).catch(() => console.error('Questions not saved'));
     }
-
-    const missing = requestedCount - questions.length;
-    if (missing > 0) questions.push(...buildSuggestedQuestionFallbacks(missing, uniqueExclude, questions));
+    // The page fills any gap with stock questions. This route only returns real ones.
     return NextResponse.json({ questions: questions.slice(0, requestedCount) });
-  } catch {
-    return NextResponse.json({ questions: buildSuggestedQuestionFallbacks(3) });
+  } catch (error) {
+    console.error('Question generation failed:', error instanceof Error ? error.name : 'unknown');
+    return apiError(502, 'Failed to suggest questions');
   }
 }
 

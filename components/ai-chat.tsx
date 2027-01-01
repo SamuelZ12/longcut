@@ -1,6 +1,6 @@
 "use client";
 
-import { stringValue } from '@/lib/fields';
+import { questionList, stringValue } from '@/lib/fields';
 import { toast } from 'sonner';
 import { errorMessage } from '@/lib/error-message';
 import { useState, useRef, useEffect, useCallback, Fragment, useMemo, useImperativeHandle, type Ref } from "react";
@@ -17,7 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Send, Loader2 } from "lucide-react";
-import { buildSuggestedQuestionFallbacks, questionList } from "@/lib/suggested-question-fallback";
+import { buildSuggestedQuestionFallbacks } from "@/lib/suggested-question-fallback";
 import { useTranslatedLabels } from "@/lib/hooks/use-translated-labels";
 
 const presets = {

@@ -6,6 +6,11 @@ import { parseTimestampRange } from '@/lib/timestamp-utils';
 type TopicSegment = Topic['segments'][number];
 type QuoteMatch = NonNullable<ReturnType<typeof findTextInTranscript>>;
 
+/** The fields sameCaptions and the receipts check, and nothing else a browser may have added. */
+export function captionFields(captions: TranscriptSegment[]) {
+  return captions.map(({ text, start, duration }) => ({ text, start, duration }));
+}
+
 export function sameCaptions(active: TranscriptSegment[], saved: TranscriptSegment[]) {
   return Array.isArray(saved) && saved.length === active.length && active.every(({ text, start, duration }, i) =>
     text === saved[i]?.text && start === Number(saved[i].start) && duration === Number(saved[i].duration));

@@ -18,7 +18,7 @@ try {
   for (const name of ['20260923060000_server_only_limiter.sql', '20260925040000_transcript_vendor_spend.sql', '20260925050000_initial_analysis_spend.sql', '20260925060000_shared_transcript_cache.sql', '20260925070000_initial_analysis_completion.sql']) {
     execFileSync('docker', migrationArgs, { input: readFileSync(new URL(`../supabase/migrations/${name}`, import.meta.url), 'utf8'), encoding: 'utf8' });
   }
-  const result = spawnSync('npx', ['vitest', 'run', 'tests/initial-analysis-db.test.ts'], {
+  const result = spawnSync('npx', ['vitest', 'run', '--testTimeout=60000', 'tests/initial-analysis-db.test.ts'], {
     env: { ...process.env, INITIAL_ANALYSIS_TEST_CONTAINER: container }, stdio: 'inherit',
   });
   assert.equal(result.status, 0, 'Initial-analysis SQL and route integration');

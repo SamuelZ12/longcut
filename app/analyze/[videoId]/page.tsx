@@ -1,9 +1,9 @@
 "use client";
 
-import { dateValue, listOrEmpty, trimmed } from '@/lib/fields';
+import { dateValue, listOrEmpty, questionList, trimmed } from '@/lib/fields';
 import { errorMessage } from '@/lib/error-message';
 import { getFallbackVideoInfo } from '@/lib/video-info-provider';
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { authErrorText, keepSummary, keptSummary, pendingVideo, rememberRedirect } from '@/lib/video-session';
 import { requestAnalysisIntent, takeAnalysisIntent } from '@/lib/initial-analysis-client';
 import { RightColumnTabs } from "@/components/right-column-tabs";
@@ -38,7 +38,7 @@ import { useAuth } from "@/contexts/auth-context";
 import { AbortManager, awaitWithSignal, AI_GENERATION_TIMEOUT_MS } from "@/lib/promise-utils";
 import { csrfFetch } from "@/lib/csrf-client";
 import { toast } from "sonner";
-import { buildSuggestedQuestionFallbacks, questionList } from "@/lib/suggested-question-fallback";
+import { buildSuggestedQuestionFallbacks } from "@/lib/suggested-question-fallback";
 import { DependencyUnavailableError, SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/dependency-unavailable';
 import { ServiceUnavailable } from '@/components/service-unavailable';
 import { fetchAnalysisDependency, savedProgress, fetchSavedAnalysis, postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
@@ -556,6 +556,11 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
     setThemes(listOrEmpty(data.themes));
   }
 
+  // A short list is filled up on screen only, whether it is new or saved. Chat has its own for an empty one.
+  const ownQuestions = video.questions ?? video.storedQuestions;
+  const suggestedQuestions = useMemo(() => ownQuestions?.length
+    ? [...ownQuestions, ...buildSuggestedQuestionFallbacks(3 - ownQuestions.length, [], ownQuestions)] : undefined, [ownQuestions]);
+
   // The analysis flow closes with highlights. The saved video authorizes this request instead.
   function startQuestions(topics: Topic[], saved: string[]) {
     if (video.storedQuestions?.length || video.questions?.length) return;
@@ -573,8 +578,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       signal.throwIfAborted();
       if (!data) return;
       const valid = questionList(data.questions).slice(0, 3);
-      const questions = valid.length ? valid : buildSuggestedQuestionFallbacks(3);
-      setVideo(previous => ({ ...previous, questions }));
+      setVideo(previous => ({ ...previous, questions: valid }));
     });
   }
 
@@ -968,7 +972,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
                   videoTitle={videoInfo?.title}
                   videoInfo={videoInfo}
                   showChatTab={summary !== undefined}
-                  cachedSuggestedQuestions={video.questions ?? video.storedQuestions}
+                  cachedSuggestedQuestions={suggestedQuestions}
                   {...noteActions}
                   viewerId={userId}
                   onRequestSignIn={handleAuthRequired}

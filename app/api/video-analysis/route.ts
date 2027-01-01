@@ -19,7 +19,7 @@ import { getGuestAccessState, recordGuestUsage, setGuestCookies, type GuestAcces
 import { claimVideo, lookUpVideoInfo, nameVideo, saveVideoAnalysisWithRetry } from '@/lib/video-save-utils';
 import { serverCaptions } from '@/lib/server-captions';
 import { isPlaceholderTitle } from '@/lib/video-info-provider';
-import { cachedAnalysis, findAnalysis, linkVideo, usesCaptions } from '@/lib/video-cache';
+import { cachedAnalysis, findAnalysis, linkVideo, ownCaptions, savedDetails } from '@/lib/video-cache';
 import { rethrowUnavailable, dependencyUnavailable } from '@/lib/dependency-unavailable';
 
 type Input = z.infer<typeof videoAnalysisRequestSchema>;
@@ -76,7 +76,8 @@ async function generate(input: Input, signal: AbortSignal, cached?: Cached) {
 
 async function themedHighlights(input: Input, cached: Cached, guest: GuestAccessState | null, signal: AbortSignal) {
   try {
-    const { topics } = await generate(input, signal, cached);
+    const { topics, failed } = await generate(input, signal, cached);
+    if (failed) return noCredits({ error: "We couldn't make highlights for this theme. Please try again." }, 502);
     const result = { topics, theme: input.theme, cached: false };
     if (!topics.length) {
       return NextResponse.json({ ...result, error: `No content found for theme: "${input.theme}"` });
@@ -158,18 +159,16 @@ async function handler(req: NextRequest) {
     }
 
     // Saving would replace the shared captions, so the first highlights must use them.
-    if (unfinished && !usesCaptions(unfinished, transcript)) return captionConflict(unfinished.language, videoInfo.language);
+    const own = row && ownCaptions(row, transcript);
+    if (unfinished && !own) return captionConflict(unfinished.language, videoInfo.language);
 
     // Everyone reads what is saved here, so the captions and title come from this server, not from the request.
-    const captions = row && usesCaptions(row, transcript)
-      ? { transcript, language: row.language ?? undefined, availableLanguages: row.available_languages ?? undefined, duration: row.duration }
-      : await serverCaptions(videoId, transcript, videoInfo);
+    const captions = own ?? await serverCaptions(videoId, transcript, videoInfo);
     if (!captions) return noCredits({ error: "We couldn't confirm this video's captions. Reload the page, then try again." }, 409);
     const { language, availableLanguages } = captions;
     const duration = videoLength(captions.duration, transcript);
     const unnamed = !row || isPlaceholderTitle(row.title);
-    let info = unnamed ? await lookUpVideoInfo(videoId)
-      : { title: row.title, author: row.author ?? undefined, thumbnail: row.thumbnail_url ?? undefined };
+    let info = unnamed ? await lookUpVideoInfo(videoId) : savedDetails(row);
     const source = { title: info.title, author: info.author, duration, language, availableLanguages };
 
     const { topics, candidates, modelUsed } = await generate({ ...input, videoInfo: source }, req.signal);
@@ -183,8 +182,7 @@ async function handler(req: NextRequest) {
     const named = !isPlaceholderTitle(title);
     const saved = await saveVideoAnalysisWithRetry({
       fillerTitle: row?.filler,
-      youtubeId: videoId, userId: user?.id || null, title, author: author || null, duration, thumbnailUrl: thumbnail || null,
-      transcript, topics, modelUsed, language: language || null, availableLanguages: availableLanguages || null,
+      youtubeId: videoId, userId: user?.id || null, details: info, captions, topics, modelUsed,
     });
     if (!saved.success) throw dependencyUnavailable('analysis-save');
     const videoDbId = saved.videoId;
@@ -194,7 +192,7 @@ async function handler(req: NextRequest) {
     // The highlights are saved and paid for, so neither of these may fail the request.
     const finishing = [
       user && (!row || unfinished) && claimVideo(videoDbId, user.id, topics[0].title),
-      unnamed && named && nameVideo(videoDbId, row?.title ?? 'YouTube Video', { title, author, thumbnail }),
+      unnamed && named && nameVideo(videoDbId, row?.title ?? 'YouTube Video', info),
     ];
     for (const result of await Promise.allSettled(finishing)) {
       if (result.status === 'rejected') console.error('Video details not saved');
