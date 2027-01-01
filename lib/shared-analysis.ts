@@ -29,11 +29,16 @@ function madeFrom(video: SavedVideo, { title, author, language, captions }: Prom
 
 const empty = { summary: '""', suggested_questions: '[]' };
 
-/** Adds what a shared video is missing. Never replaces what it has. */
-export async function fillMissing(id: string, column: keyof typeof empty, value: unknown) {
+// Adds what a shared video is missing. Never replaces what it has. Not exported: callers say what they save, and how it was made.
+async function fillMissing(id: string, column: keyof typeof empty, value: unknown) {
   checked(await createServiceRoleClient().from('video_analyses')
     .update({ [column]: value, updated_at: new Date().toISOString() }).eq('id', id)
     .or(`${column}.is.null,${column}.in.(null,${JSON.stringify(empty[column])})`));
+}
+
+/** Saves questions this server made from a video that sharedVideo returned. */
+export function shareQuestions(id: string, questions: string[]) {
+  return fillMissing(id, 'suggested_questions', questions);
 }
 
 /** The saved video these captions belong to, for work whose result can be shared. */

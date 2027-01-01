@@ -76,7 +76,8 @@ async function generate(input: Input, signal: AbortSignal, cached?: Cached) {
 
 async function themedHighlights(input: Input, cached: Cached, guest: GuestAccessState | null, signal: AbortSignal) {
   try {
-    const { topics } = await generate(input, signal, cached);
+    const { topics, failed } = await generate(input, signal, cached);
+    if (failed) return noCredits({ error: "We couldn't make highlights for this theme. Please try again." }, 502);
     const result = { topics, theme: input.theme, cached: false };
     if (!topics.length) {
       return NextResponse.json({ ...result, error: `No content found for theme: "${input.theme}"` });

@@ -1,6 +1,6 @@
 "use client";
 
-import { dateValue, listOrEmpty, trimmed } from '@/lib/fields';
+import { dateValue, listOrEmpty, questionList, trimmed } from '@/lib/fields';
 import { errorMessage } from '@/lib/error-message';
 import { getFallbackVideoInfo } from '@/lib/video-info-provider';
 import { useState, useRef, useEffect, useCallback } from "react";
@@ -38,7 +38,7 @@ import { useAuth } from "@/contexts/auth-context";
 import { AbortManager, awaitWithSignal, AI_GENERATION_TIMEOUT_MS } from "@/lib/promise-utils";
 import { csrfFetch } from "@/lib/csrf-client";
 import { toast } from "sonner";
-import { buildSuggestedQuestionFallbacks, questionList } from "@/lib/suggested-question-fallback";
+import { buildSuggestedQuestionFallbacks } from "@/lib/suggested-question-fallback";
 import { DependencyUnavailableError, SERVICE_UNAVAILABLE_MESSAGE } from '@/lib/dependency-unavailable';
 import { ServiceUnavailable } from '@/components/service-unavailable';
 import { fetchAnalysisDependency, savedProgress, fetchSavedAnalysis, postJson, type AnalysisFlow } from '@/lib/analysis-dependency-client';
@@ -573,7 +573,7 @@ function Workspace({ routeVideoId, normalizedUrl }: { routeVideoId: string; norm
       signal.throwIfAborted();
       if (!data) return;
       const valid = questionList(data.questions).slice(0, 3);
-      const questions = valid.length ? valid : buildSuggestedQuestionFallbacks(3);
+      const questions = [...valid, ...buildSuggestedQuestionFallbacks(3 - valid.length, [], valid)];
       setVideo(previous => ({ ...previous, questions }));
     });
   }
