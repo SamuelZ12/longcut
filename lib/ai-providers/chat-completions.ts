@@ -9,7 +9,7 @@ import {
   getProviderModelDefaults, getOpenAIBaseUrl, getProviderDefaultModel, OPENAI_API_BASE_URL,
   OPENAI_NATIVE_DEFAULT_MODEL, providerApiKey, providers, type ProviderKey,
 } from './provider-config';
-import type { ProviderAdapter, ProviderGenerateParams, ProviderGenerateResult } from './types';
+import { LocationRefusedError, type ProviderAdapter, type ProviderGenerateParams, type ProviderGenerateResult } from './types';
 
 type ChatProvider = Exclude<ProviderKey, 'gemini'>;
 type Payload = Record<string, unknown>;
@@ -223,7 +223,9 @@ export function createChatAdapter(key: ChatProvider): ProviderAdapter {
       if (response.ok) return { response, text };
       let error: ApiError = {};
       try { error = JSON.parse(text) ?? {}; } catch { /* Non-JSON errors still have a status. */ }
-      throw failure(response, error);
+      const failed = failure(response, error);
+      throw error.error?.code === 'unsupported_country_region_territory'
+        ? Object.assign(new LocationRefusedError(failed.message), failed) : failed;
     });
   }
 

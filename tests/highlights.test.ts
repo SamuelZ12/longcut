@@ -1,10 +1,11 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { generateThemesFromTranscript, generateTopicsFromTranscript } from '@/lib/ai-processing';
-import { generateAIResponse } from '@/lib/ai-client';
 
-vi.mock('@/lib/ai-client', () => ({ generateAIResponse: vi.fn() }));
+const ask = vi.hoisted(() => vi.fn<typeof import('@/lib/ai-client').generateAIResponse>());
+vi.mock('@/lib/ai-client', () => ({
+  generateAIResponse: ask, askOneProvider: (_: string, ...rest: Parameters<typeof ask>) => ask(...rest),
+}));
 
-const ask = vi.mocked(generateAIResponse);
 afterEach(() => { vi.unstubAllEnvs(); });
 const captions = [
   { start: 0, duration: 10, text: 'Welcome.' },

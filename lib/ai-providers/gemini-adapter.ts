@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { awaitWithSignal, requestDeadline } from '../promise-utils';
 import { initialAIAttempt } from '../initial-ai-context';
 import { GEMINI_MODELS, providerApiKey } from './provider-config';
-import type { ProviderAdapter, ProviderGenerateParams } from './types';
+import { LocationRefusedError, type ProviderAdapter, type ProviderGenerateParams } from './types';
 
 type JsonSchema = z.core.JSONSchema.JSONSchema;
 const scalarTypes = new Map<JsonSchema['type'], Schema>([
@@ -83,8 +83,6 @@ async function request(api: GenerativeModel, params: ProviderGenerateParams) {
   }
 }
 
-export class GeminiLocationError extends Error {}
-
 export function createGeminiAdapter(): ProviderAdapter {
   const client = new GoogleGenerativeAI(providerApiKey('gemini'));
 
@@ -115,7 +113,7 @@ export function createGeminiAdapter(): ProviderAdapter {
           params.signal?.throwIfAborted();
           if (error instanceof GoogleGenerativeAIFetchError && error.status === 400 &&
               error.message.includes('User location is not supported for the API use')) {
-            throw new GeminiLocationError('Gemini does not serve this location');
+            throw new LocationRefusedError('Gemini does not serve this location');
           }
           last = describe(error);
           if (!last.retryable) throw new Error(`Gemini API error (${last.reason}): ${last.message}`);

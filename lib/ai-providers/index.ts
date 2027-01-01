@@ -1,25 +1,19 @@
 import { errorMessage } from '../error-message';
 import { createChatAdapter } from './chat-completions';
-import { createGeminiAdapter, GeminiLocationError } from './gemini-adapter';
+import { createGeminiAdapter } from './gemini-adapter';
 import {
-  availableProviders, getEffectiveProviderKey, getProviderFallbackOrder, type ProviderKey,
+  availableProviders, getEffectiveProviderKey, getProviderFallbackOrder, providers, type ProviderKey,
 } from './provider-config';
-import type { ProviderGenerateParams } from './types';
+import { LocationRefusedError, type ProviderGenerateParams } from './types';
 
-export type { ProviderGenerateParams } from './types';
+export { LocationRefusedError, type ProviderGenerateParams } from './types';
 export {
   availableProviders, getEffectiveProviderKey, getProviderBehavior, getProviderModelDefaults, type ProviderKey,
 } from './provider-config';
 
-export function refusesLocation(error: unknown) {
-  return error instanceof GeminiLocationError
-    || (error as { code?: string } | null)?.code === 'unsupported_country_region_territory';
-}
-
-// Cloudflare serves some visitors from Hong Kong, which OpenAI and Gemini both refuse.
 export function backupProvider(failed: ProviderKey, error: unknown, available?: ProviderKey[]) {
   return getProviderFallbackOrder(failed, available)
-    .find(name => !refusesLocation(error) || !['openai', 'gemini'].includes(name));
+    .find(name => !(error instanceof LocationRefusedError && providers[name].refusesHongKong));
 }
 
 function adapter(key: ProviderKey) {
@@ -29,23 +23,26 @@ function adapter(key: ProviderKey) {
   return key === 'gemini' ? createGeminiAdapter() : createChatAdapter(key);
 }
 
-export async function generateStructuredContent({
-  provider, ...params
-}: ProviderGenerateParams & { provider?: string }) {
+/** One provider and no backup. Only highlight generation uses this: it picks its own backup, because that one needs other prompts. */
+export async function generateWithProvider(provider: string, params: ProviderGenerateParams) {
   params.signal?.throwIfAborted();
-  const key = getEffectiveProviderKey(provider);
+  return adapter(getEffectiveProviderKey(provider)).generate(params);
+}
+
+export async function generateStructuredContent(params: ProviderGenerateParams) {
+  params.signal?.throwIfAborted();
+  const key = getEffectiveProviderKey();
   const primary = adapter(key);
   try {
     return await primary.generate(params);
   } catch (error) {
     params.signal?.throwIfAborted();
-    // Explicit provider choices manage their own retries, including highlight generation.
+    const refused = error instanceof LocationRefusedError;
     const status = (error as { status?: number } | null)?.status;
     const retryable = status && status >= 400
       ? [408, 429, 500, 502, 503, 504].includes(status)
       : /rate limit|\b(?:408|429|50[0234])\b|service unavailable|time(?:d )?out|overload/i.test(errorMessage(error));
-    if (provider || !(retryable || refusesLocation(error))) throw error;
-    const next = backupProvider(key, error, availableProviders());
+    const next = retryable || refused ? backupProvider(key, error, availableProviders()) : undefined;
     if (!next) throw error;
     try {
       return await adapter(next).generate({ ...params, model: undefined });
@@ -53,7 +50,7 @@ export async function generateStructuredContent({
       params.signal?.throwIfAborted();
       console.error(`Fallback provider ${next} failed`);
       // After a location refusal, only the backup read the request, so only its answer explains the failure.
-      throw refusesLocation(error) ? backupError : error;
+      throw refused ? backupError : error;
     }
   }
 }

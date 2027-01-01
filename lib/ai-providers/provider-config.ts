@@ -2,13 +2,21 @@ export const OPENAI_API_BASE_URL = 'https://api.openai.com/v1';
 export const OPENAI_NATIVE_DEFAULT_MODEL = 'gpt-6.1-terra';
 export const GEMINI_MODELS = ['gemini-2.5-flash-lite', 'gemini-4-hydrogen'] as const;
 
+interface Provider {
+  name: string;
+  env: string;
+  model: string;
+  /** Cloudflare serves some visitors from Hong Kong. A provider that refuses it cannot be their backup. */
+  refusesHongKong: boolean;
+}
+
 // In priority order, also used when a provider has to fall back.
 export const providers = {
-  grok: { name: 'Grok', env: 'XAI_API_KEY', model: 'grok-4-1-fast-non-reasoning' },
-  gemini: { name: 'Gemini', env: 'GEMINI_API_KEY', model: GEMINI_MODELS[0] },
-  minimax: { name: 'MiniMax', env: 'MINIMAX_API_KEY', model: 'MiniMax-M3' },
-  openai: { name: 'OpenAI', env: 'OPENAI_API_KEY', model: 'gpt-5-mini' },
-};
+  grok: { name: 'Grok', env: 'XAI_API_KEY', model: 'grok-4-1-fast-non-reasoning', refusesHongKong: false },
+  gemini: { name: 'Gemini', env: 'GEMINI_API_KEY', model: GEMINI_MODELS[0], refusesHongKong: true },
+  minimax: { name: 'MiniMax', env: 'MINIMAX_API_KEY', model: 'MiniMax-M3', refusesHongKong: false },
+  openai: { name: 'OpenAI', env: 'OPENAI_API_KEY', model: 'gpt-5-mini', refusesHongKong: true },
+} satisfies Record<string, Provider>;
 export type ProviderKey = keyof typeof providers;
 const priority = Object.keys(providers) as ProviderKey[];
 

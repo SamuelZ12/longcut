@@ -1,11 +1,11 @@
 import { listOrEmpty } from './fields';
 import type { TranscriptSegment, Topic, TopicCandidate, VideoInfo, TopicGenerationMode } from '@/lib/types';
 import { quoteKey, normalizeForMatching, buildTranscriptIndex, findTextInTranscript, type TranscriptIndex } from '@/lib/quote-matcher';
-import { generateAIResponse } from '@/lib/ai-client';
+import { askOneProvider, generateAIResponse } from '@/lib/ai-client';
 import { initialAIContext } from '@/lib/initial-ai-context';
 import {
   availableProviders, backupProvider, getProviderBehavior, getEffectiveProviderKey,
-  getProviderModelDefaults, refusesLocation, type ProviderKey,
+  getProviderModelDefaults, LocationRefusedError, type ProviderKey,
 } from '@/lib/ai-providers';
 import { topicGenerationSchema } from '@/lib/schemas';
 import { formatMinutes, parseTimestampRange } from '@/lib/timestamp-utils';
@@ -252,7 +252,7 @@ async function askForList<T>(
 ): Promise<T[]> {
   try {
     signal?.throwIfAborted();
-    const response = await generateAIResponse(prompt, { provider, model, temperature, zodSchema, signal });
+    const response = await askOneProvider(provider, prompt, { model, temperature, zodSchema, signal });
     const parsed = response && safeJsonParse(response);
     // A damaged final row should not discard earlier, complete selections.
     const rows = (parsed as { items?: unknown })?.items ?? parsed;
@@ -261,7 +261,7 @@ async function askForList<T>(
   } catch (error) {
     signal?.throwIfAborted();
     // Asking again with other prompts would only use up the attempts that a backup needs.
-    if (refusesLocation(error)) throw error;
+    if (error instanceof LocationRefusedError) throw error;
     console.error('Highlight generation failed:', error);
     return [];
   }

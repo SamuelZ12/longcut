@@ -6,7 +6,7 @@ import {
   getProviderBackedTopicModel,
   retryProviderBackedTopicGeneration,
 } from '../ai-processing';
-import { generateStructuredContent } from '../ai-providers';
+import { generateWithProvider } from '../ai-providers';
 
 function withEnv<T>(
   values: Record<string, string | undefined>,
@@ -85,7 +85,7 @@ test('retryProviderBackedTopicGeneration keeps the primary provider when it succ
   assert.deepEqual(result.result, ['usable-topic']);
 });
 
-test('generateStructuredContent keeps explicit provider attempts on one provider', async () => {
+test('generateWithProvider keeps explicit provider attempts on one provider', async () => {
   const requestedUrls: string[] = [];
 
   await withEnv(
@@ -112,8 +112,7 @@ test('generateStructuredContent keeps explicit provider attempts on one provider
         async () => {
           await assert.rejects(
             () =>
-              generateStructuredContent({
-                provider: 'minimax',
+              generateWithProvider('minimax', {
                 prompt: 'Return JSON only',
               }),
             (error: unknown) => {
